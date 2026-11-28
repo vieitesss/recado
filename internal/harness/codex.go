@@ -106,9 +106,9 @@ func (c *Codex) HookSettings() (skill.Hooks, error) {
 			// the pending messages and prints them as the decision that starts
 			// the next turn instead of pushing into the running one.
 			{Event: "Stop", Command: codexHookCommandPrefix + " turn-end --hold"},
-			// Stop never runs on an interrupted turn, so without this entry the
-			// turn would stay busy and no message would reach the session until
-			// a later turn ended.
+			// Stop never runs on an interrupted turn, so this entry records the
+			// aborted turn as busy and drains nothing; the next Stop hands the
+			// backlog over.
 			{Event: "Interrupt", Command: codexHookCommandPrefix + " interrupt"},
 		},
 	}, nil

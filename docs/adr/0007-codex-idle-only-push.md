@@ -48,10 +48,10 @@ and `Detect` apply this rule. `SessionStart` reads `session_id` from stdin, and
 ## Interrupt keeps the session busy
 
 When a user interrupts an active turn with `Esc`, Codex fires `Interrupt` and
-never runs `Stop`. Without an `Interrupt` hook, `UserPromptSubmit` leaves the
-session marked `busy` until a later turn finishes and stalls idle pushes.
-`recado hook codex interrupt` rewrites the hook plan to `turn-end` with
-`StayBusy = true` and prints nothing.
+never runs `Stop`. Without an `Interrupt` hook, nothing records that the turn
+was aborted, so `recado hook codex interrupt` rewrites the hook plan to
+`turn-end` with `StayBusy = true` and prints nothing: the session stays `busy`
+until the next `Stop`, with no push attempted.
 
 An interrupted turn is not an ended turn: Codex keeps the thread looking busy
 to its client and parks a queued message until the human types again, so
