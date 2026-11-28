@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -446,6 +447,52 @@ func TestHookSessionStartKeepsTheIDsOfAProcessThatServesSeveralSessions(t *testi
 		}
 		if !a.Live() {
 			t.Errorf("%s was retired, though this harness serves several sessions per process", id)
+		}
+	}
+}
+
+// TestCodexSessionsShareTheAppServerPIDWithoutRetiringEachOther drives the real
+// adapter through the delivery service. Codex spawns every session's hooks from
+// one app-server, so the sessions record the same pid: a new session id must
+// leave the other live, or two terminals retire each other's mailboxes.
+func TestCodexSessionsShareTheAppServerPIDWithoutRetiringEachOther(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex := &harness.Codex{Home: t.TempDir()}
+	svc := &Service{Store: st, Harnesses: harness.Set{codex}}
+	start := func(thread string) {
+		t.Helper()
+		plan, err := codex.PrepareHook(harness.HookRequest{
+			Event: "session-start",
+			Store: true,
+			Input: strings.NewReader(`{"session_id":"` + thread + `","cwd":"/tmp/one-project"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Hook(store.Agent{ID: plan.AgentID, Harness: "codex"}, plan, io.Discard, false, writePending); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("01a2231d-2d78-7922-9df2-27c155547f35")
+	start("01a2231d-b7a5-75c2-bc9e-e34da12e2b17")
+
+	first, err := st.Lookup("55547f35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.Lookup("a12e2b17")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.PID != second.PID {
+		t.Fatalf("pids = %d and %d, want one shared app-server pid: the two sessions are not sharing", first.PID, second.PID)
+	}
+	for _, a := range []store.Agent{first, second} {
+		if !a.Live() {
+			t.Errorf("%s was retired by the other session's start, though both hooks share the app-server pid", a.ID)
 		}
 	}
 }
