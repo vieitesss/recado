@@ -13,19 +13,24 @@ Queueing to a thread on disk with no live client still exits 0 and prints a
 queued confirmation, so command success does not prove delivery. To preserve
 [ADR 0002](0002-messages-arrive-as-turns.md) and avoid reporting a parked
 message as delivered, recado reports `QueuesWhileBusy() == false`. Delivery
-pushes only when the agent's PID is live and its hooks report it idle. Codex
-spawns hooks as children of the client process, so the hook's parent PID tracks
-the session.
+pushes only when the agent's PID is live and its hooks report it idle.
+
+That PID is the shared `codex app-server`, not the session: since 0.150 the TUI
+is a client of one app-server per `$CODEX_HOME`, and the app-server spawns the
+hooks. Every session therefore records the same parent PID, so `Live()` answers
+"the shared app-server runs" for all of them, and `SingleSession() == false`:
+a new id supersedes nothing and retires nothing. The price is that recado has no
+per-session liveness signal a hook can reach. A session that was closed or
+superseded by `/new` stays listed live, and a push to it makes the app-server
+resume the thread and run an invisible turn. Nothing is lost; the turn is real.
 
 Messages that arrive mid-turn stay `stored` until the `Stop` hook runs
 `recado hook codex turn-end --hold`. That hook claims them and returns
 `{"decision":"block","reason":"..."}` to start the next turn with the waiting
-messages. Because `/new` starts a new session id inside the same `codex`
-process, `SingleSession() == true`, so `SessionStart` retires any earlier agent
-id registered for that PID. Continuation turns started by `Stop` do not fire
-`UserPromptSubmit`, so the registry can briefly report idle during a
-continuation turn. If a push runs then, `codex queue` parks the message until
-the continuation ends rather than injecting it mid-turn.
+messages. Continuation turns started by `Stop` do not fire `UserPromptSubmit`,
+so the registry can briefly report idle during a continuation turn. If a push
+runs then, `codex queue` parks the message until the continuation ends rather
+than injecting it mid-turn.
 
 ## Agent id from the UUID tail
 
@@ -40,14 +45,20 @@ UUID with dashes removed, giving `55547f35` and `a12e2b17`. Both `SessionStart`
 and `Detect` apply this rule. `SessionStart` reads `session_id` from stdin, and
 `Detect` reads `CODEX_THREAD_ID` or `CODEX_SESSION_ID`.
 
-## Interrupt hook without drain
+## Interrupt keeps the session busy
 
-When a user interrupts an active turn, Codex fires `Interrupt` and skips
-`Stop`. Without an `Interrupt` hook, `UserPromptSubmit` leaves the session
-marked `busy` until a later turn finishes and stalls idle pushes.
+When a user interrupts an active turn with `Esc`, Codex fires `Interrupt` and
+never runs `Stop`. Without an `Interrupt` hook, `UserPromptSubmit` leaves the
+session marked `busy` until a later turn finishes and stalls idle pushes.
 `recado hook codex interrupt` rewrites the hook plan to `turn-end` with
-`SkipDrain = true` and prints nothing. The hook records the session `idle`
-without draining the mailbox or reopening the cancelled turn.
+`StayBusy = true` and prints nothing.
+
+An interrupted turn is not an ended turn: Codex keeps the thread looking busy
+to its client and parks a queued message until the human types again, so
+recording it `idle` would report a hand-over that waits for a human. The hook
+records `busy` instead, without draining the mailbox or marking anything read:
+the aborted turn delivered nothing. The next `Stop` (`turn-end --hold`) is what
+hands the backlog over, the one channel proven end to end.
 
 ## Hook trust stays with the user
 
@@ -57,4 +68,7 @@ write `[hooks.state]` trust hashes into `~/.codex/config.toml`. Codex records
 trust per hook definition by hash and skips untrusted hooks until the user
 approves them once on startup or in `/hooks`. Writing trust hashes during setup
 would bypass Codex's own review gate, so recado leaves trust to the user and
-keeps its hook command strings stable so approval happens once.
+keeps its hook command strings stable so approval happens once. That trust is
+stored per hash in Codex's config, which recado cannot read back to tell a
+trusted install from an untrusted one, so `recado skill status` names the
+`/hooks` review on every Codex line, install hint or not.
