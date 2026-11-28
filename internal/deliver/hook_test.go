@@ -273,6 +273,55 @@ func TestHookHoldHandsOverBacklogWithoutPushing(t *testing.T) {
 	}
 }
 
+func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentIdle)
+	waiting := f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)
+	if err := f.st.Append("worker", waiting); err != nil {
+		t.Fatal(err)
+	}
+
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", StayBusy: true}, io.Discard, false, writePending); err != nil {
+		t.Fatal(err)
+	}
+	registered, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registered.State != store.AgentBusy {
+		t.Fatalf("state after an interrupted turn = %q, want %q: the harness parks a pushed message until the next human turn", registered.State, store.AgentBusy)
+	}
+	if got := f.state(t, "worker", waiting.ID); got != store.StateStored {
+		t.Fatalf("message after an interrupted turn = %q, want %q", got, store.StateStored)
+	}
+
+	sent, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "after the interrupt", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.Pushed {
+		t.Error("the message was reported pushed, though the interrupted session takes no turn until the human types again")
+	}
+	if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != 0 {
+		t.Fatalf("pushes = %+v, %v; want none while the session is busy", pushes, err)
+	}
+
+	// The next turn end is the one channel that hands the backlog over.
+	var out bytes.Buffer
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", HoldTurn: true}, &out, false, writePending); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "waiting\nafter the interrupt\n" {
+		t.Fatalf("hold output = %q, want both messages in order", got)
+	}
+	for _, id := range []string{waiting.ID, sent.Message.Envelope.ID} {
+		if got := f.state(t, "worker", id); got != store.StateQueued {
+			t.Errorf("%s state after hold = %q, want %q", id, got, store.StateQueued)
+		}
+	}
+}
+
 func TestHookSessionStartKeepsUnpushableBacklog(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", deadPID, store.AgentBusy)
