@@ -24,6 +24,7 @@ type HookPlan struct {
 	Configure     func(*store.Agent) error
 	KeepPending   bool // release messages a session start cannot hand over
 	HoldTurn      bool // claim messages without pushing into the ending turn
+	StayBusy      bool // the turn ended without the session becoming pushable
 	SkipDrain     bool // record idle at turn end without draining or pushing
 	WriteResponse func(w io.Writer, pushed, pending []store.Message, json bool) error
 }

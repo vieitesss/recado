@@ -248,6 +248,7 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 		wantEvent     string
 		wantKeep      bool
 		wantHold      bool
+		wantStayBusy  bool
 		wantSkipDrain bool
 		wantWriter    bool
 	}{
@@ -280,10 +281,10 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			wantEvent: "turn-end",
 		},
 		{
-			name:          "interrupt records idle as a turn end",
-			req:           HookRequest{Event: "interrupt"},
-			wantEvent:     "turn-end",
-			wantSkipDrain: true,
+			name:         "interrupt keeps the session busy",
+			req:          HookRequest{Event: "interrupt"},
+			wantEvent:    "turn-end",
+			wantStayBusy: true,
 		},
 	}
 	for _, c := range cases {
@@ -302,6 +303,9 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			}
 			if plan.HoldTurn != c.wantHold {
 				t.Errorf("HoldTurn = %v, want %v", plan.HoldTurn, c.wantHold)
+			}
+			if plan.StayBusy != c.wantStayBusy {
+				t.Errorf("StayBusy = %v, want %v", plan.StayBusy, c.wantStayBusy)
 			}
 			if plan.SkipDrain != c.wantSkipDrain {
 				t.Errorf("SkipDrain = %v, want %v", plan.SkipDrain, c.wantSkipDrain)
