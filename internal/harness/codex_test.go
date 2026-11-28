@@ -348,6 +348,15 @@ func TestCodexHookInputWithoutASessionID(t *testing.T) {
 		if plan.AgentID != "" {
 			t.Errorf("PrepareHook(%q) AgentID = %q, want none: the input named no session", input, plan.AgentID)
 		}
+		// A payload without a session id must not wipe the thread id a push
+		// queues into, which only the session-start hook can record.
+		agent := store.Agent{ID: "55547f35", Harness: "codex", Endpoint: "01a2231d-2d78-7922-9df2-27c155547f35"}
+		if err := plan.Configure(&agent); err != nil {
+			t.Fatal(err)
+		}
+		if want := "01a2231d-2d78-7922-9df2-27c155547f35"; agent.Endpoint != want {
+			t.Errorf("PrepareHook(%q) endpoint = %q, want the recorded %q kept", input, agent.Endpoint, want)
+		}
 	}
 }
 
