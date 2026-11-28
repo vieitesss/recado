@@ -224,7 +224,10 @@ func (c *Codex) Push(agent store.Agent, msg Outgoing) error {
 // Check reports whether this machine can receive messages in Codex: the release
 // carries the hooks and `codex queue`, and recado's hooks are installed and
 // current. It also names the one-time trust review: Codex runs none of the
-// entries until the user trusts them.
+// entries until the user trusts them, and it records that trust per hook
+// definition hash in its own config, which recado cannot read back, so the
+// reminder is unconditional rather than tied to a trust state recado might get
+// wrong.
 func (c *Codex) Check() error {
 	path, err := exec.LookPath("codex")
 	if err != nil {
@@ -255,7 +258,7 @@ func (c *Codex) Check() error {
 	if state != skill.Current {
 		return fmt.Errorf("%s: recado's hooks are %s; run recado skill setup, then trust them once in Codex (/hooks): untrusted hooks do not run", hooks.Path, state)
 	}
-	return nil
+	return fmt.Errorf("%s: recado's hooks are current; trust them once in Codex (/hooks) if you have not: Codex runs no hook it has not reviewed", hooks.Path)
 }
 
 // homeDir is the Codex home: the explicit one, then $CODEX_HOME, then ~/.codex.
