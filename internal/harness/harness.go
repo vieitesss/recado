@@ -134,7 +134,7 @@ type EndpointCapturer interface {
 type Set []Harness
 
 // Default is the harnesses built into recado.
-func Default() Set { return Set{&Pi{}, &Claude{}, &OpenCode{}, &Agy{}} }
+func Default() Set { return Set{&Pi{}, &Claude{}, &OpenCode{}, &Agy{}, &Codex{}} }
 
 // Lookup finds the harness with this name.
 func (s Set) Lookup(name string) (Harness, bool) {
