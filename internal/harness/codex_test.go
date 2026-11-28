@@ -490,8 +490,12 @@ func TestCodexCheck(t *testing.T) {
 		if err := hooks.Install(); err != nil {
 			t.Fatal(err)
 		}
-		if err := codex.Check(); err != nil {
-			t.Fatalf("Check with current hooks = %v, want nil", err)
+		err = codex.Check()
+		if err == nil || !strings.Contains(err.Error(), "trust") || !strings.Contains(err.Error(), "/hooks") {
+			t.Fatalf("Check with current hooks = %v, want the trust reminder: Codex runs no hook it has not reviewed", err)
+		}
+		if strings.Contains(err.Error(), "recado skill setup") {
+			t.Errorf("Check with current hooks = %v, want no install hint: the hooks are installed", err)
 		}
 	})
 
