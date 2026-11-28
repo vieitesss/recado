@@ -41,3 +41,108 @@ func TestSingleSessionIsAPerHarnessCapability(t *testing.T) {
 		}
 	}
 }
+
+// ancestorChain is a process table where names[i] is closer to the calling
+// process than names[i+1]: the caller sits at pid 400 and each file up the
+// chain is 100 lower.
+func ancestorChain(names ...string) map[int]process {
+	table := make(map[int]process)
+	for i, name := range names {
+		pid := 400 - 100*i
+		parent := 1
+		if i+1 < len(names) {
+			parent = 400 - 100*(i+1)
+		}
+		table[pid] = process{parent: parent, command: "/usr/local/bin/" + name}
+	}
+	return table
+}
+
+// TestDetectPrefersTheInnermostHarness pins the tie-break ADR 0006 needs: when
+// two harnesses recognise the environment, the one hosting the calling process
+// is the answer, because an inherited identity is not yours.
+func TestDetectPrefersTheInnermostHarness(t *testing.T) {
+	const (
+		// Both ids are the ones the symptom exported; each harness names a
+		// session by its own convention: agy keeps the first 8 hex digits,
+		// Codex the last 8.
+		codexID    = "01a22336-0000-7000-8000-969a76713fa4"
+		codexShort = "76713fa4"
+		agyID      = "11111111-1111-1111-1111-111111111111"
+		agyShort   = "11111111"
+	)
+	both := []string{
+		"ANTIGRAVITY_CONVERSATION_ID=" + agyID,
+		"CODEX_THREAD_ID=" + codexID,
+	}
+
+	for _, tc := range []struct {
+		name   string
+		chain  map[int]process
+		except string
+		want   string
+		wantID string
+	}{
+		{
+			name:   "codex inside agy keeps the codex id",
+			chain:  ancestorChain("recado", "sh", "codex", "agy"),
+			want:   "codex",
+			wantID: codexShort,
+		},
+		{
+			name:   "agy inside codex keeps the agy id",
+			chain:  ancestorChain("recado", "sh", "agy", "codex"),
+			want:   "agy",
+			wantID: agyShort,
+		},
+		{
+			name:   "no harness ancestor falls back to Default order",
+			chain:  ancestorChain("recado", "sh", "launchd"),
+			want:   "agy",
+			wantID: agyShort,
+		},
+		{
+			name:   "except still leaves out the named harness",
+			chain:  ancestorChain("recado", "sh", "launchd"),
+			except: "codex",
+			want:   "agy",
+			wantID: agyShort,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ps := 0
+			h, id, ok := Default().detectOther(both, tc.except, 400, func() map[int]process {
+				ps++
+				return tc.chain
+			})
+			if !ok || h == nil {
+				t.Fatalf("detectOther(%v, %q) found no harness; want %s", both, tc.except, tc.want)
+			}
+			if h.Name() != tc.want || id != tc.wantID {
+				t.Errorf("detectOther(%v, %q) = %s %q; want %s %q", both, tc.except, h.Name(), id, tc.want, tc.wantID)
+			}
+			if ps > 1 {
+				t.Errorf("detecting read the process table %d times; want at most one", ps)
+			}
+		})
+	}
+}
+
+// TestDetectReadsNoProcessTableForOneHarness keeps the common case free of the
+// ps(1) call: a tie-break that is never needed must not be paid for.
+func TestDetectReadsNoProcessTableForOneHarness(t *testing.T) {
+	ps := 0
+	h, id, ok := Default().detectOther(
+		[]string{"CODEX_THREAD_ID=01a22336-0000-7000-8000-969a76713fa4"}, "", 400,
+		func() map[int]process {
+			ps++
+			return nil
+		},
+	)
+	if !ok || h.Name() != "codex" || id != "76713fa4" {
+		t.Fatalf("detectOther(codex only) = %v %q %v; want codex 76713fa4", h, id, ok)
+	}
+	if ps != 0 {
+		t.Errorf("detecting one harness read the process table %d times; want none", ps)
+	}
+}

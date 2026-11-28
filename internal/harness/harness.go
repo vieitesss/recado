@@ -3,6 +3,7 @@ package harness
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -156,13 +157,73 @@ func (s Set) Detect(env []string) (Harness, string, bool) {
 // agent spawns, so a command inside a child harness first asks the harnesses
 // that natively recognise the session, and only then trusts the exported name.
 func (s Set) DetectOther(env []string, except string) (Harness, string, bool) {
+	return s.detectOther(env, except, os.Getppid(), processTable)
+}
+
+// detectOther is DetectOther with the process table deferred, so a lookup that
+// cannot need it never runs ps(1), and with an injectable start pid.
+func (s Set) detectOther(env []string, except string, start int, table func() map[int]process) (Harness, string, bool) {
+	var found []detection
 	for _, h := range s {
 		if h.Name() == except {
 			continue
 		}
 		if id, ok := h.Detect(env); ok {
-			return h, id, true
+			found = append(found, detection{harness: h, id: id})
 		}
 	}
-	return nil, "", false
+	switch len(found) {
+	case 0:
+		return nil, "", false
+	case 1:
+		return found[0].harness, found[0].id, true
+	}
+	// More than one harness recognises the environment: an identity a child
+	// harvested from its parent is not its own (ADR 0006), so the harness
+	// nearest the caller wins. Default order is the fallback when the process
+	// chain names none of them, as for hooks and background jobs.
+	innermost := found[0]
+	processAncestor(start, table(), func(command string) bool {
+		for _, d := range found {
+			if matchesHarnessProcess(d.harness.Name(), command) {
+				innermost = d
+				return true
+			}
+		}
+		return false
+	})
+	return innermost.harness, innermost.id, true
+}
+
+// detection is one harness that recognised the environment, with its id.
+type detection struct {
+	harness Harness
+	id      string
+}
+
+// harnessProcesses names the executables each harness runs as, so detection
+// can tell which of several detecting harnesses hosts the calling process.
+// A harness missing here simply never wins the tie-break.
+var harnessProcesses = map[string]func(string) bool{
+	"pi":       func(command string) bool { return isProcess(command, "pi") },
+	"claude":   isClaudeProcess,
+	"opencode": func(command string) bool { return isProcess(command, "opencode") },
+	"agy":      isAgyProcess,
+	"codex":    func(command string) bool { return isProcess(command, "codex") },
+}
+
+func matchesHarnessProcess(name, command string) bool {
+	match, ok := harnessProcesses[name]
+	return ok && match(command)
+}
+
+// isProcess reports whether command's executable file is one of names.
+func isProcess(command string, names ...string) bool {
+	base := filepath.Base(strings.TrimSpace(command))
+	for _, name := range names {
+		if base == name {
+			return true
+		}
+	}
+	return false
 }
