@@ -139,10 +139,11 @@ func (c *Codex) PrepareHook(req HookRequest) (HookPlan, error) {
 	}
 	switch {
 	case req.Event == "interrupt":
-		// Codex ignores an interrupt hook's output, and the turn it interrupted
-		// leaves messages for the next one, so record idle without draining.
+		// An interrupted turn never reaches Stop and Codex parks a queued
+		// message until the human types again, so the turn is over but the
+		// session is not pushable: keep it busy and let its next Stop hand over.
 		plan.Event = "turn-end"
-		plan.SkipDrain = true
+		plan.StayBusy = true
 	case req.Event == "turn-end" && req.Hold:
 		plan.HoldTurn = true
 		plan.WriteResponse = writeCodexStop
