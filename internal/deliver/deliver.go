@@ -274,3 +274,16 @@ func (s *Service) markIdle(id string) error {
 	defer release()
 	return s.Store.SetState(id, store.AgentIdle)
 }
+
+// markBusy records the agent busy for a turn that ended without the session
+// becoming pushable, such as an interrupt a harness parks messages for. It
+// marks nothing read: the turn it ended delivered nothing, so whatever waited
+// stays stored for the next drain.
+func (s *Service) markBusy(id string) error {
+	release, err := s.Store.LockDelivery(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.Store.SetState(id, store.AgentBusy)
+}

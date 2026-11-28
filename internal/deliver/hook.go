@@ -73,6 +73,8 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 			return err
 		}
 		switch {
+		case plan.StayBusy:
+			err = s.markBusy(id)
 		case plan.SkipDrain:
 			err = s.markIdle(id)
 		case plan.HoldTurn:
