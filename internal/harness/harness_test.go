@@ -102,8 +102,10 @@ func TestDetectPrefersTheInnermostHarness(t *testing.T) {
 			wantID: agyShort,
 		},
 		{
+			// Codex is the innermost harness, so the tie-break would pick it if
+			// except were ignored; leaving it out hands the answer to agy.
 			name:   "except still leaves out the named harness",
-			chain:  ancestorChain("recado", "sh", "launchd"),
+			chain:  ancestorChain("recado", "sh", "codex", "launchd"),
 			except: "codex",
 			want:   "agy",
 			wantID: agyShort,
