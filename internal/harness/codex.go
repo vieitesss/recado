@@ -73,10 +73,11 @@ func (c *Codex) Detect(env []string) (string, bool) {
 // hand over messages that arrived mid-turn.
 func (c *Codex) QueuesWhileBusy() bool { return false }
 
-// SingleSession reports that Codex opens /new and /resume as a new session id
-// in the same process, so the ids that process registered before belong to no
-// session any more.
-func (c *Codex) SingleSession() bool { return true }
+// SingleSession reports that a process of this harness runs one session. Codex
+// runs them all: hooks are spawned by the shared `codex app-server`, so every
+// session's hook records the same parent pid, and a new session id supersedes
+// nothing.
+func (c *Codex) SingleSession() bool { return false }
 
 // FailOpen reports that a broken hook must not block the user's Codex session.
 func (c *Codex) FailOpen() bool { return true }
@@ -171,16 +172,21 @@ func writeCodexStop(w io.Writer, _ []store.Message, pending []store.Message, _ b
 }
 
 // start records what only the session-start hook can see: the thread id a push
-// queues into, the workspace Codex reports, and the codex process liveness
-// follows. Codex spawns a hook as a child of the client process, so the hook's
-// parent is the session. It also records the fresh session idle, so a message
-// sent to it is pushed at once instead of waiting for a first turn to end.
+// queues into, the workspace Codex reports, and the app-server pid liveness
+// follows. Codex spawns hooks from one `codex app-server` per $CODEX_HOME, so
+// the hook's parent is that app-server: Live() answers "the shared app-server
+// runs" for every session, and delivery never depends on it, because queueing
+// into a thread with no client makes the app-server resume it. It also records
+// the fresh session idle, so a message sent to it is pushed at once instead of
+// waiting for a first turn to end.
 func (c *Codex) start(agent *store.Agent, in codexHookInput) error {
 	if in.CWD != "" {
 		agent.CWD = in.CWD
 		agent.Name = store.DeriveName(in.CWD)
 	}
-	agent.Endpoint = strings.TrimSpace(in.SessionID)
+	if endpoint := strings.TrimSpace(in.SessionID); endpoint != "" {
+		agent.Endpoint = endpoint
+	}
 	if pid := os.Getppid(); pid > 0 {
 		agent.PID = pid
 	}
