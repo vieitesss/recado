@@ -403,7 +403,7 @@ func fakeCodex(t *testing.T, stdout, stderr string, exit int) string {
 			t.Fatal(err)
 		}
 	}
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" > %q\nwhile IFS= read -r line || [ -n \"$line\" ]; do printf '%%s\\n' \"$line\"; done < %q\nwhile IFS= read -r line || [ -n \"$line\" ]; do printf '%%s\\n' \"$line\" >&2; done < %q\nexit %d\n", logFile, outFile, errFile, exit)
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\nwhile IFS= read -r line || [ -n \"$line\" ]; do printf '%%s\\n' \"$line\"; done < %q\nwhile IFS= read -r line || [ -n \"$line\" ]; do printf '%%s\\n' \"$line\" >&2; done < %q\nexit %d\n", logFile, outFile, errFile, exit)
 	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,9 @@ func TestCodexPushQueuesIntoTheThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "queue --thread 01a2231d-2d78-7922-9df2-27c155547f35 --message hello from recado\n"
+	// One argument per line, so a message Codex would split on whitespace shows
+	// up as extra arguments instead of passing as one.
+	want := "queue\n--thread\n01a2231d-2d78-7922-9df2-27c155547f35\n--message\nhello from recado\n"
 	if string(got) != want {
 		t.Errorf("codex argv = %q, want %q", got, want)
 	}
