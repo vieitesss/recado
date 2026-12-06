@@ -11,6 +11,15 @@ import (
 	"time"
 )
 
+// TestMain keeps the suite out of the Rex terminal it may run in: the CLI these
+// tests spawn inherits the environment, and an inherited REX_BLOCK would make
+// its session-start hook ask the real rex about it.
+func TestMain(m *testing.M) {
+	os.Unsetenv("REX_SESSION")
+	os.Unsetenv("REX_BLOCK")
+	os.Exit(m.Run())
+}
+
 // The shims are JavaScript, and some of what they promise exists only there:
 // the acknowledgement a push waits for, which session a shell belongs to, which
 // identity a replacement session gets, and the mode of recado's run directory.

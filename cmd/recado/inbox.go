@@ -144,10 +144,10 @@ id that tells them apart. A name is exact enough to send to when it names one
 live agent. The cwd is the session-start snapshot. A local text listing
 writes $HOME as ~; a remote listing and --json keep it absolute.
 
-An entry started in Rex records its Rex block, and REX_SESSION when set. A
-live entry's Rex session and its label are resolved when listing, because a
-session can be renamed. --rex-session keeps the entries whose Rex session id
-or label is NAME.
+An entry started in Rex records its Rex block and its session, from REX_SESSION
+or looked up from the block. A live entry's label is resolved when listing,
+because a session can be renamed. --rex-session keeps the entries whose Rex
+session id or label is NAME.
 
 --machine NAME lists the agents on a configured machine, through the same
 transport send uses. That machine's registry decides liveness, names and Rex

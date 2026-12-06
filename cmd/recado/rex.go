@@ -11,8 +11,12 @@ import (
 )
 
 // rexTimeout bounds each rex call a listing makes, so a wedged rex cannot hang
-// recado.
-const rexTimeout = 3 * time.Second
+// recado. rexWaitDelay bounds how long the call then waits for a rex that left
+// a child holding its stdout, which the timeout alone would not stop.
+const (
+	rexTimeout   = 3 * time.Second
+	rexWaitDelay = 100 * time.Millisecond
+)
 
 // rexSession is a Rex session as a listing shows it.
 type rexSession struct {
@@ -129,5 +133,7 @@ func (a *app) runRex(args ...string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), rexTimeout)
 	defer cancel()
-	return osexec.CommandContext(ctx, path, args...).Output()
+	cmd := osexec.CommandContext(ctx, path, args...)
+	cmd.WaitDelay = rexWaitDelay
+	return cmd.Output()
 }

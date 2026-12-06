@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -558,7 +559,9 @@ func TestHookRecordsRexSessionAndBlock(t *testing.T) {
 	t.Setenv("REX_SESSION", "")
 	t.Setenv("REX_BLOCK", "block-2")
 	startSession(t, a, "sub-2")
-	a.rex = nil // the recorded session, not a listing-time lookup
+	// A rex that answers no listing lookup: the session must be the one recorded
+	// at session start, not one resolved while listing.
+	a.rex = rexStub("", nil)
 	if got := string(agentsByID(t, a)["sub-2"]["rex_session"]); got != `"session:def"` {
 		t.Errorf("rex_session = %s, want \"session:def\" looked up from the block", got)
 	}
@@ -570,6 +573,27 @@ func TestHookRecordsRexSessionAndBlock(t *testing.T) {
 		if raw, ok := agentsByID(t, a)["sub-3"][key]; ok {
 			t.Errorf("sub-3 records %s=%s with Rex unset", key, raw)
 		}
+	}
+}
+
+// A rex that leaves a child holding its stdout must not keep a listing or a
+// session-start hook waiting past rexTimeout.
+func TestRunRexGivesUpWaitingForStdoutAfterTimeout(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "rex")
+	body := "#!/bin/sh\nsleep 10 &\necho '{\"session_id\":\"session:abc\"}'\nwait\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	a := &app{}
+	start := time.Now()
+	if _, err := a.runRex("session", "inspect", "block-1", "--json"); err == nil {
+		t.Error("runRex = nil, want the timeout to fail it")
+	}
+	if waited := time.Since(start); waited > rexTimeout+2*time.Second {
+		t.Errorf("runRex waited %s for stdout, want it to give up near rexTimeout=%s", waited, rexTimeout)
 	}
 }
 
