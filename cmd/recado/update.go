@@ -16,8 +16,13 @@ const installURL = "https://recado.vieitesss.eu/install"
 // a failed download fails the command instead of feeding sh an empty script.
 const defaultInstallCmd = `set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL ` + installURL + ` -o "$f"; sh "$f"`
 
+// mainInstallCmd builds main from source into GOBIN, which the update sets to
+// the running binary's directory.
+const mainInstallCmd = "go install github.com/vieitesss/recado/cmd/recado@main"
+
 func (a *app) newUpdateCmd() *cobra.Command {
-	return &cobra.Command{
+	var fromMain bool
+	update := &cobra.Command{
 		Use:     "update",
 		Aliases: []string{"upgrade"},
 		Short:   "Install the latest recado and refresh its skill and shims",
@@ -26,7 +31,11 @@ with the new binary so the skill stubs, shims and hooks match it.
 
 The install command is $RECADO_INSTALL_CMD, else the install script at
 ` + installURL + `. It runs with RECADO_INSTALL_DIR set to the running
-binary's directory.`,
+binary's directory.
+
+With --main the install command is ` + mainInstallCmd + ` instead, so
+the binary is built from the main branch and needs the Go toolchain on
+PATH. $RECADO_INSTALL_CMD overrides both.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
@@ -34,12 +43,22 @@ binary's directory.`,
 			if err != nil {
 				return err
 			}
+			dir := filepath.Dir(bin)
 			install := os.Getenv("RECADO_INSTALL_CMD")
 			if install == "" {
 				install = defaultInstallCmd
+				if fromMain {
+					if _, err := osexec.LookPath("go"); err != nil {
+						return fmt.Errorf("--main builds recado from source and needs the Go toolchain: %w", err)
+					}
+					install = mainInstallCmd
+				}
 			}
 			c := osexec.Command("sh", "-c", install)
-			c.Env = append(os.Environ(), "RECADO_INSTALL_DIR="+filepath.Dir(bin), "RECADO_UPDATING=1")
+			c.Env = append(os.Environ(), "RECADO_INSTALL_DIR="+dir, "RECADO_UPDATING=1")
+			if fromMain {
+				c.Env = append(c.Env, "GOBIN="+dir)
+			}
 			c.Stdout, c.Stderr = out, cmd.ErrOrStderr()
 			if err := a.runCmd(c); err != nil {
 				return fmt.Errorf("install failed (%s): %w", install, err)
@@ -53,6 +72,8 @@ binary's directory.`,
 			return nil
 		}),
 	}
+	update.Flags().BoolVar(&fromMain, "main", false, "build and install the main branch from source (needs Go)")
+	return update
 }
 
 func (a *app) runCmd(c *osexec.Cmd) error {

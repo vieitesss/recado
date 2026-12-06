@@ -161,6 +161,7 @@ reasons are in [docs/adr](docs/adr); the vocabulary is in
 
 ```sh
 recado update          # install the latest release over this binary, then rerun skill setup
+recado update --main   # build the main branch from source instead (needs Go)
 recado skill remove    # remove the skill, shims and hooks
 rm "$(command -v recado)"
 ```

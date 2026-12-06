@@ -56,6 +56,69 @@ func TestUpdateDefaultsToTheInstallScript(t *testing.T) {
 	}
 }
 
+func TestUpdateMainBuildsFromSource(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "")
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+	var ran []string
+	var gobin string
+	a.execCmd = func(c *osexec.Cmd) error {
+		ran = append(ran, strings.Join(c.Args, " "))
+		if c.Args[0] == "sh" {
+			gobin = lastEnv(c.Env, "GOBIN")
+		}
+		return nil
+	}
+	out, err := exec(t, a, "", "update", "--main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sh -c go install github.com/vieitesss/recado/cmd/recado@main", "/opt/bin/recado skill setup"}
+	if !slices.Equal(ran, want) {
+		t.Fatalf("ran %q, want %q", ran, want)
+	}
+	if gobin != "/opt/bin" {
+		t.Fatalf("GOBIN = %q, want /opt/bin", gobin)
+	}
+	if !strings.Contains(out, "updated  /opt/bin/recado") {
+		t.Fatalf("out = %q", out)
+	}
+}
+
+func TestUpdateMainStillHonoursInstallCmd(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "install-it")
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+	var ran []string
+	a.execCmd = func(c *osexec.Cmd) error {
+		ran = append(ran, strings.Join(c.Args, " "))
+		return nil
+	}
+	if _, err := exec(t, a, "", "update", "--main"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sh -c install-it", "/opt/bin/recado skill setup"}
+	if !slices.Equal(ran, want) {
+		t.Fatalf("ran %q, want %q", ran, want)
+	}
+}
+
+func TestUpdateMainNeedsGo(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "")
+	t.Setenv("PATH", "")
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+	n := 0
+	a.execCmd = func(*osexec.Cmd) error { n++; return nil }
+	_, err := exec(t, a, "", "update", "--main")
+	if err == nil || !strings.Contains(err.Error(), "Go") {
+		t.Fatalf("err = %v, want a Go toolchain error", err)
+	}
+	if n != 0 {
+		t.Fatalf("commands run = %d, want 0", n)
+	}
+}
+
 func TestUpdateStopsWhenInstallFails(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "boom")
 	a, _ := newTestApp(t, false)
