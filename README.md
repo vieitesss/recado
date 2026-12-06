@@ -107,8 +107,9 @@ recado agents --rex-session login   # only the agents in that Rex session
 ```
 
 `--rex-session` takes a session id or label, and also works with
-`--machine`. The label is looked up through `rex ls` when listing, so a renamed
-session shows its new label; without `rex` on `PATH` the listing just omits it.
+`--machine`. The session is looked up from the block when the agent starts, and
+its label through `rex ls` when listing, so a renamed session shows its new
+label; without `rex` on `PATH` the listing just omits it.
 
 ## Across machines
 

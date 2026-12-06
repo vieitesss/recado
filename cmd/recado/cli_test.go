@@ -17,6 +17,30 @@ import (
 	"github.com/vieitesss/recado/internal/machine"
 )
 
+// TestMain keeps the suite out of the Rex terminal it may run in: an inherited
+// REX_BLOCK would make every session-start hook ask the real rex about it.
+func TestMain(m *testing.M) {
+	os.Unsetenv("REX_SESSION")
+	os.Unsetenv("REX_BLOCK")
+	os.Exit(m.Run())
+}
+
+// rexStub answers `rex ls --json` with ls and `rex session inspect BLOCK --json`
+// with the session in sessions under BLOCK; anything else fails.
+func rexStub(ls string, sessions map[string]string) func(...string) ([]byte, error) {
+	return func(args ...string) ([]byte, error) {
+		switch {
+		case len(args) == 2 && args[0] == "ls" && ls != "":
+			return []byte(ls), nil
+		case len(args) == 4 && args[0] == "session" && args[1] == "inspect":
+			if out, ok := sessions[args[2]]; ok {
+				return []byte(out), nil
+			}
+		}
+		return nil, fmt.Errorf("rex %s: not found", strings.Join(args, " "))
+	}
+}
+
 func newTestApp(t *testing.T, queues bool) (*app, *harness.Fake) {
 	t.Helper()
 	// The suite may run inside a shim, which exports its own harness and
@@ -517,6 +541,7 @@ const deadPID = 1 << 22
 
 func TestHookRecordsRexSessionAndBlock(t *testing.T) {
 	a, _ := newTestApp(t, false)
+	a.rex = rexStub("", map[string]string{"block-2": `{"session_id":"session:def","label":"other"}`})
 	t.Setenv("REX_SESSION", "session:abc")
 	t.Setenv("REX_BLOCK", "block-1")
 	startSession(t, a, "sub-1")
@@ -529,12 +554,21 @@ func TestHookRecordsRexSessionAndBlock(t *testing.T) {
 		t.Errorf("rex_block = %s, want \"block-1\"", got)
 	}
 
+	// Rex exports only REX_BLOCK: the hook looks the session up from it.
+	t.Setenv("REX_SESSION", "")
+	t.Setenv("REX_BLOCK", "block-2")
+	startSession(t, a, "sub-2")
+	a.rex = nil // the recorded session, not a listing-time lookup
+	if got := string(agentsByID(t, a)["sub-2"]["rex_session"]); got != `"session:def"` {
+		t.Errorf("rex_session = %s, want \"session:def\" looked up from the block", got)
+	}
+
 	t.Setenv("REX_SESSION", "")
 	t.Setenv("REX_BLOCK", "")
-	startSession(t, a, "sub-2")
+	startSession(t, a, "sub-3")
 	for _, key := range []string{"rex_session", "rex_block"} {
-		if raw, ok := agentsByID(t, a)["sub-2"][key]; ok {
-			t.Errorf("sub-2 records %s=%s with Rex unset", key, raw)
+		if raw, ok := agentsByID(t, a)["sub-3"][key]; ok {
+			t.Errorf("sub-3 records %s=%s with Rex unset", key, raw)
 		}
 	}
 }
@@ -543,9 +577,7 @@ func TestAgentsShowRexLabel(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	writeAgent(t, a, "sub-1", `{"harness":"fake","pid":1,"rex_session":"session:abc"}`)
 	writeAgent(t, a, "old", `{"harness":"fake","pid":1}`)
-	a.rexList = func() ([]byte, error) {
-		return []byte(`{"sessions":[{"session_id":"session:abc","label":"personal_sb"},{"session_id":"session:def","label":"elsewhere"}]}`), nil
-	}
+	a.rex = rexStub(`{"sessions":[{"session_id":"session:abc","label":"personal_sb"},{"session_id":"session:def","label":"elsewhere"}]}`, nil)
 
 	text := mustExec(t, a, "", "agents")
 	if got := cell(text, "sub-1", "REX"); got != "personal_sb" {
@@ -560,21 +592,64 @@ func TestAgentsShowRexLabel(t *testing.T) {
 	}
 }
 
+// An entry that recorded only its block, as one registered before the hook
+// looked sessions up, is resolved from the block while it is live.
+func TestAgentsResolveRexSessionFromBlock(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	writeAgent(t, a, "live", `{"harness":"fake","pid":1,"rex_block":"block-1"}`)
+	writeAgent(t, a, "gone", fmt.Sprintf(`{"harness":"fake","pid":%d,"rex_block":"block-2"}`, deadPID))
+	var asked []string
+	stub := rexStub("", map[string]string{
+		"block-1": `{"session_id":"session:abc","label":"personal_slots","windows":[]}`,
+		"block-2": `{"session_id":"session:def","label":"other"}`,
+	})
+	a.rex = func(args ...string) ([]byte, error) {
+		asked = append(asked, strings.Join(args, " "))
+		return stub(args...)
+	}
+
+	if got := cell(mustExec(t, a, "", "agents"), "live", "REX"); got != "personal_slots" {
+		t.Errorf("live REX = %q, want personal_slots", got)
+	}
+	byID := agentsByID(t, a)
+	if got := string(byID["live"]["rex_session"]); got != `"session:abc"` {
+		t.Errorf("live rex_session = %s, want \"session:abc\"", got)
+	}
+	if got, ok := byID["gone"]["rex_session"]; ok {
+		t.Errorf("gone entry got rex_session %s", got)
+	}
+	for _, call := range asked {
+		if strings.Contains(call, "block-2") {
+			t.Errorf("listing asked rex about a gone entry's block: %q", call)
+		}
+	}
+	if out := mustExec(t, a, "", "agents", "--rex-session", "personal_slots"); !strings.Contains(out, "live") {
+		t.Errorf("agents --rex-session personal_slots = %q, want live", out)
+	}
+}
+
 func TestAgentsRexLabelFailureIsSilent(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	writeAgent(t, a, "sub-1", `{"harness":"fake","pid":1,"rex_session":"session:abc"}`)
-	stubs := map[string]func() ([]byte, error){
-		"rex failed":       func() ([]byte, error) { return nil, errors.New("exec: rex: not found") },
-		"rex printed junk": func() ([]byte, error) { return []byte("not json"), nil },
+	writeAgent(t, a, "sub-2", `{"harness":"fake","pid":1,"rex_block":"block-1"}`)
+	stubs := map[string]func(...string) ([]byte, error){
+		"rex failed":       func(...string) ([]byte, error) { return nil, errors.New("exec: rex: not found") },
+		"rex printed junk": func(...string) ([]byte, error) { return []byte("not json"), nil },
 	}
 	for name, stub := range stubs {
 		t.Run(name, func(t *testing.T) {
-			a.rexList = stub
+			a.rex = stub
 			if out := mustExec(t, a, "", "agents", "--json"); strings.Contains(out, "rex_label") {
 				t.Errorf("agents --json = %s, want no rex_label", out)
 			}
-			if out := mustExec(t, a, "", "agents"); cell(out, "sub-1", "REX") != "-" {
-				t.Errorf("agents = %q, want no rex", out)
+			if got, ok := agentsByID(t, a)["sub-2"]["rex_session"]; ok {
+				t.Errorf("sub-2 rex_session = %s, want none when rex fails", got)
+			}
+			out := mustExec(t, a, "", "agents")
+			for _, id := range []string{"sub-1", "sub-2"} {
+				if cell(out, id, "REX") != "-" {
+					t.Errorf("agents = %q, want no rex for %s", out, id)
+				}
 			}
 		})
 	}
@@ -584,7 +659,7 @@ func TestAgentsCallRexOnlyWhenAnEntryHasASession(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	writeAgent(t, a, "old", `{"harness":"fake","pid":1}`)
 	called := false
-	a.rexList = func() ([]byte, error) { called = true; return nil, nil }
+	a.rex = func(...string) ([]byte, error) { called = true; return nil, nil }
 	mustExec(t, a, "", "agents")
 	if called {
 		t.Error("agents ran rex with no rex_session to resolve")
@@ -595,9 +670,7 @@ func TestAgentsFilterByRexSession(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	writeAgent(t, a, "sub-1", `{"harness":"fake","pid":1,"rex_session":"session:abc"}`)
 	writeAgent(t, a, "sub-2", `{"harness":"fake","pid":1,"rex_session":"session:def"}`)
-	a.rexList = func() ([]byte, error) {
-		return []byte(`{"sessions":[{"session_id":"session:abc","label":"personal_sb"},{"session_id":"session:def","label":"other"}]}`), nil
-	}
+	a.rex = rexStub(`{"sessions":[{"session_id":"session:abc","label":"personal_sb"},{"session_id":"session:def","label":"other"}]}`, nil)
 
 	for _, query := range []string{"personal_sb", "session:abc"} {
 		out := mustExec(t, a, "", "agents", "--rex-session", query, "--json")

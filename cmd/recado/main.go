@@ -95,10 +95,10 @@ type app struct {
 	Root       string // state root; empty means store.DefaultRoot()
 	Harnesses  harness.Set
 	Machines   *machine.Registry
-	startRelay func(string) error      // tests can avoid starting a subprocess
-	execCmd    func(*osexec.Cmd) error // tests can avoid running update's commands
-	executable func() (string, error)  // tests can stub the running binary's path
-	rexList    func() ([]byte, error)  // tests can stub `rex ls --json`
+	startRelay func(string) error              // tests can avoid starting a subprocess
+	execCmd    func(*osexec.Cmd) error         // tests can avoid running update's commands
+	executable func() (string, error)          // tests can stub the running binary's path
+	rex        func(...string) ([]byte, error) // tests can stub rex
 }
 
 func newApp() *app { return &app{Harnesses: harness.Default()} }
@@ -355,7 +355,7 @@ func (a *app) target(as string) (addr.Address, error) {
 // registry is the entry a session-start hook writes.
 func (a *app) registry(h harness.Harness, id string) store.Agent {
 	cwd, _ := os.Getwd()
-	return store.Agent{
+	ag := store.Agent{
 		ID:         id,
 		Harness:    h.Name(),
 		PID:        agentPID(),
@@ -366,6 +366,15 @@ func (a *app) registry(h harness.Harness, id string) store.Agent {
 		Name:       store.DeriveName(cwd),
 		Started:    time.Now().UTC(),
 	}
+	// Rex exports only REX_BLOCK to its terminals; REX_SESSION is set only by
+	// whoever starts the harness. Look the session up once here, so a listing
+	// does not have to ask Rex about every block.
+	if ag.RexSession == "" && ag.RexBlock != "" {
+		if s, ok := a.rexBlockSession(ag.RexBlock); ok {
+			ag.RexSession = s.ID
+		}
+	}
+	return ag
 }
 
 // agentPID is the process liveness is checked against. A hook exits at once,
