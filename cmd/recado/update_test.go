@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	osexec "os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -73,7 +74,7 @@ func TestUpdateMainBuildsFromSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sh -c go install github.com/vieitesss/recado/cmd/recado@main", "/opt/bin/recado skill setup"}
+	want := []string{"sh -c " + mainInstallCmd, "/opt/bin/recado skill setup"}
 	if !slices.Equal(ran, want) {
 		t.Fatalf("ran %q, want %q", ran, want)
 	}
@@ -82,6 +83,70 @@ func TestUpdateMainBuildsFromSource(t *testing.T) {
 	}
 	if !strings.Contains(out, "updated  /opt/bin/recado") {
 		t.Fatalf("out = %q", out)
+	}
+}
+
+// A caller GOOS/GOARCH or GOFLAGS in the shell must not reach the build: a
+// cross-compiled one cannot install into GOBIN, and -mod=vendor cannot query
+// a module at all.
+func TestUpdateMainBuildsForTheRunningPlatform(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "")
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "amd64")
+	t.Setenv("GOFLAGS", "-mod=vendor")
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+	var env []string
+	a.execCmd = func(c *osexec.Cmd) error {
+		if c.Args[0] == "sh" {
+			env = c.Env
+		}
+		return nil
+	}
+	if _, err := exec(t, a, "", "update", "--main"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := lastEnv(env, "GOOS"), runtime.GOOS; got != want {
+		t.Fatalf("GOOS = %q, want %q", got, want)
+	}
+	if got, want := lastEnv(env, "GOARCH"), runtime.GOARCH; got != want {
+		t.Fatalf("GOARCH = %q, want %q", got, want)
+	}
+	// Not just unset: an empty GOFLAGS falls back to a "go env -w" value.
+	if got, want := lastEnv(env, "GOFLAGS"), "-mod=mod"; got != want {
+		t.Fatalf("GOFLAGS = %q, want %q", got, want)
+	}
+}
+
+// go install into the install dir itself overwrites a running binary in place
+// when the directory is not writable, and macOS then kills it. The build goes
+// to a temp GOBIN in that directory and is moved over the binary.
+func TestUpdateMainMovesTheBuildIntoPlace(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "")
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+	var install string
+	a.execCmd = func(c *osexec.Cmd) error {
+		if c.Args[0] == "sh" {
+			install = c.Args[2]
+		}
+		return nil
+	}
+	if _, err := exec(t, a, "", "update", "--main"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(install, "set -e;") {
+		t.Fatalf("install = %q, want it to run with set -e", install)
+	}
+	for _, want := range []string{
+		`mktemp -d "$RECADO_INSTALL_DIR/.recado.XXXXXX"`,
+		`trap 'rm -rf "$d"' EXIT`,
+		`GOBIN="$d" go install github.com/vieitesss/recado/cmd/recado@main`,
+		`mv -f "$d/recado" "$RECADO_INSTALL_DIR/recado"`,
+	} {
+		if !strings.Contains(install, want) {
+			t.Fatalf("install = %q, want it to contain %q", install, want)
+		}
 	}
 }
 
