@@ -56,6 +56,15 @@ The short-lived process that brings messages back from a remote machine to the
 agents on this one.
 _Avoid_: daemon, proxy
 
+**Upstream**:
+The machine that reached this one through a command prefix. Replies to it go
+through the Outbox.
+_Avoid_: parent, origin
+
+**Outbox**:
+The append-only file where a machine stores messages bound for its Upstream.
+_Avoid_: queue, spool
+
 ## Messages
 
 **Message**:
@@ -80,3 +89,8 @@ _Avoid_: prefix, handle
 Every message sent to one agent, kept until delivered and afterwards. `inbox`
 is only the name of the command that lists it.
 _Avoid_: inbox, queue
+
+**Stored / queued / read**:
+The three message states. Stored means waiting, queued means handed to the
+harness, and read means drained into a turn.
+_Avoid_: pending, sent, delivered
