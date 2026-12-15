@@ -27,9 +27,6 @@ func DeriveName(cwd string) string {
 	return sanitise(filepath.Base(dir))
 }
 
-// workTree is the closest directory at or above cwd holding a .git entry. It
-// reads the filesystem and runs no git binary: a plain checkout marks its root
-// with a directory, a worktree or a submodule with a file.
 func workTree(cwd string) string {
 	for dir := filepath.Clean(cwd); ; dir = filepath.Dir(dir) {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
@@ -41,11 +38,9 @@ func workTree(cwd string) string {
 	}
 }
 
-// sanitise makes base an agent id: lower case, invalid runs replaced with one
-// "-", and trimmed. A base that leaves nothing usable is no name.
 func sanitise(base string) string {
 	var b strings.Builder
-	dash := true // drop whatever cannot start an id
+	dash := true
 	for _, r := range strings.ToLower(base) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
 			b.WriteRune(r)
@@ -65,10 +60,6 @@ func sanitise(base string) string {
 	return s
 }
 
-// nameAgents fills Display for each agent: its stored base name, except that
-// live agents sharing a base each get the shortest suffix of their id (at
-// least two characters) that tells them apart. A gone entry shows its base and
-// never forces a suffix on a live one.
 func nameAgents(agents []Agent) {
 	display := make(map[string]string, len(agents))
 	groups := map[string][]Agent{}
@@ -91,9 +82,6 @@ func nameAgents(agents []Agent) {
 	}
 }
 
-// tellingSuffix is the shortest suffix of id, at least two characters, that no
-// other live agent of the same base shares. The whole id always tells them
-// apart, because ids are unique.
 func tellingSuffix(id string, peers []Agent) string {
 	for n := 2; n < len(id); n++ {
 		suffix := id[len(id)-n:]
