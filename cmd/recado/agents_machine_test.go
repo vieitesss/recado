@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/remote"
 )
 
 type agentEntry struct {
@@ -200,7 +200,7 @@ func TestRemoteCommandsReportRejectedInput(t *testing.T) {
 	for _, args := range [][]string{{"agents", "--machine", "rpi"}, {"send", "rpi/worker", "hi"}} {
 		t.Run(args[0], func(t *testing.T) {
 			_, err := exec(t, a, "", args...)
-			if exitCode(err) != 2 || !errors.Is(err, deliver.ErrRemoteUsage) {
+			if exitCode(err) != 2 || !errors.Is(err, remote.ErrRemoteUsage) {
 				t.Fatalf("remote input rejection: exit %d: %v, want ErrRemoteUsage and exit 2", exitCode(err), err)
 			}
 			if want := `remote recado rejected input on machine "rpi": invalid input`; err.Error() != want {

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -14,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vieitesss/recado/internal/addr"
-	"github.com/vieitesss/recado/internal/deliver"
+	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -103,19 +101,7 @@ short id send printed belongs to the recipient's mailbox.`,
 	}
 }
 
-type agent struct {
-	ID         string `json:"id"`
-	Address    string `json:"address"`
-	Name       string `json:"name,omitempty"`
-	Harness    string `json:"harness"`
-	PID        int    `json:"pid"`
-	Live       bool   `json:"live"`
-	State      string `json:"state,omitempty"`
-	CWD        string `json:"cwd,omitempty"`
-	RexSession string `json:"rex_session,omitempty"`
-	RexBlock   string `json:"rex_block,omitempty"`
-	RexLabel   string `json:"rex_label,omitempty"`
-}
+type agent = remote.Agent
 
 func (a *app) newAgentsCmd() *cobra.Command {
 	var (
@@ -229,33 +215,7 @@ func (a *app) remoteAgents(machine string, withGone bool) ([]agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"agents", "--json"}
-	if withGone {
-		args = append(args, "--all")
-	}
-	remote, err := deliver.RemoteCommand(registry, machine, args...)
-	if err != nil {
-		return nil, err
-	}
-	var stderr bytes.Buffer
-	remote.Stderr = &stderr
-	out, err := remote.Output()
-	if err != nil {
-		return nil, deliver.RemoteFailure(machine, err, stderr.String())
-	}
-	var response struct {
-		Agents []agent `json:"agents"`
-	}
-	if err := json.Unmarshal(out, &response); err != nil {
-		return nil, fmt.Errorf("machine %q: invalid agents response: %w", machine, err)
-	}
-	for i := range response.Agents {
-		if id := response.Agents[i].ID; !addr.ValidID(id) {
-			return nil, fmt.Errorf("machine %q: invalid agents response: agent id %q", machine, id)
-		}
-		response.Agents[i].Address = addr.Address{Machine: machine, Agent: response.Agents[i].ID}.String()
-	}
-	return response.Agents, nil
+	return remote.Client{Machines: registry}.Agents(machine, withGone)
 }
 
 func printAgents(w io.Writer, agents []agent, local bool) error {

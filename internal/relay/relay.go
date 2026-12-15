@@ -17,6 +17,7 @@ import (
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -156,7 +157,7 @@ func writeCursor(base string, n int64) error {
 // Run holds the instance lock and reconnects until the outbox is caught up and
 // none of this machine's recorded senders is live.
 func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
-	if _, err := deliver.RemoteCommand(r.Delivery.Machines, machine, "outbox"); err != nil {
+	if err := (remote.Client{Machines: r.Delivery.Machines}).Validate(machine); err != nil {
 		return err
 	}
 	base, err := paths(r.Delivery.Store.Root(), machine)
@@ -236,9 +237,20 @@ type relayInstance struct {
 
 // mayExitBeforePull reports whether the Relay may exit before reading the
 // outbox: at least one Sender was recorded for this Machine and none is live.
-// On exit it releases the instance lock while still holding the senders lock,
-// so an enrollment that arrives after this check starts a new Relay.
 func (r *relayInstance) mayExitBeforePull() (bool, error) {
+	return r.mayExit(func(enrolled, live bool) bool { return enrolled && !live })
+}
+
+// mayExitAtWatermark reports whether the Relay may exit once the outbox is
+// caught up: no recorded Sender is live.
+func (r *relayInstance) mayExitAtWatermark() (bool, error) {
+	return r.mayExit(func(_, live bool) bool { return !live })
+}
+
+// mayExit checks the recorded Senders under the senders lock. On exit it
+// releases the instance lock while still holding the senders lock, so an
+// enrollment that arrives after this check starts a new Relay.
+func (r *relayInstance) mayExit(shouldExit func(enrolled, live bool) bool) (bool, error) {
 	f, err := r.lockSenders()
 	if err != nil {
 		return false, err
@@ -248,27 +260,7 @@ func (r *relayInstance) mayExitBeforePull() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !enrolled || live {
-		return false, nil
-	}
-	r.releaseInstanceLock()
-	return true, nil
-}
-
-// mayExitAtWatermark reports whether the Relay may exit once the outbox is
-// caught up: no recorded Sender is live. It hands off the instance lock the
-// same way as mayExitBeforePull.
-func (r *relayInstance) mayExitAtWatermark() (bool, error) {
-	f, err := r.lockSenders()
-	if err != nil {
-		return false, err
-	}
-	defer store.Unlock(f)
-	_, live, err := liveSenders(f, r.relay.Delivery.Store)
-	if err != nil {
-		return false, err
-	}
-	if live {
+	if !shouldExit(enrolled, live) {
 		return false, nil
 	}
 	r.releaseInstanceLock()
@@ -319,28 +311,11 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 }
 
 func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, log *os.File, mayExit func() (bool, error)) (bool, bool, error) {
-	cmd, err := deliver.RemoteCommand(svc.Machines, machine, "outbox", "--follow", "--host", host, "--after", strconv.FormatInt(*cursor, 10), "--json")
+	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, host, *cursor, log)
 	if err != nil {
 		return false, false, err
 	}
-	cmd.Stderr = log
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return false, false, err
-	}
-	if err = cmd.Start(); err != nil {
-		return false, false, err
-	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = cmd.Process.Kill()
-		case <-done:
-		}
-	}()
+	defer stream.Close()
 	consumer := store.OutboxConsumer{
 		Cursor: cursor,
 		Deliver: func(env envelope.Envelope) error {
@@ -349,7 +324,7 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 		SaveCursor: func(n int64) error { return writeCursor(base, n) },
 		CaughtUp:   mayExit,
 	}
-	return consumer.Consume(stdout)
+	return consumer.Consume(stream.Stdout)
 }
 
 func deliverOutbox(svc *deliver.Service, machine, host string, env envelope.Envelope) error {
