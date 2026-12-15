@@ -106,7 +106,11 @@ func TestWhoami(t *testing.T) {
 	t.Setenv("FAKE_AGENT_ID", "")
 
 	t.Setenv("RECADO_ADDR", "asker")
-	if got := strings.TrimSpace(mustExec(t, a, "", "whoami")); got != "recado://local/asker" {
+	out, err := exec(t, a, "", "whoami")
+	if err != nil || exitCode(err) != 0 {
+		t.Errorf("whoami: exit %d, want 0 (err %v)", exitCode(err), err)
+	}
+	if got := strings.TrimSpace(out); got != "recado://local/asker" {
 		t.Errorf("whoami = %q, want recado://local/asker", got)
 	}
 
