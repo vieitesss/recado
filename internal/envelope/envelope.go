@@ -138,8 +138,6 @@ func Decode(line []byte) (Envelope, error) {
 	return env, nil
 }
 
-// validKind keeps a kind one header token: no control characters, so a
-// delivered message cannot gain lines.
 func validKind(kind string) error {
 	for _, r := range kind {
 		if r < ' ' || r == 0x7f {
@@ -149,7 +147,6 @@ func validKind(kind string) error {
 	return nil
 }
 
-// validMeta keeps metadata renderable as k=v pairs on one line.
 func validMeta(meta map[string]string) error {
 	for k, v := range meta {
 		if k == "" {

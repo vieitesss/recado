@@ -64,7 +64,6 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		if err := s.ensureHookAgent(agent, plan.Configure); err != nil {
 			return err
 		}
-		// A turn start drains nothing, but the shim still reads its answer.
 		if err := s.turnStart(id, plan.TurnPrompt); err != nil {
 			return err
 		}
@@ -108,13 +107,9 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	return nil
 }
 
-// refuseForeignAgent rejects a hook naming an id another harness's live session
-// owns. The harness that owns the live session is the only one that may handle
-// its events, so a child harness can neither register over it, nor report its
-// turns, nor drain its mailbox.
 func (s *Service) refuseForeignAgent(agent store.Agent) error {
 	if agent.Harness == "" {
-		return nil // a caller that names no harness claims nothing
+		return nil
 	}
 	owner, err := s.Store.Lookup(agent.ID)
 	if errors.Is(err, store.ErrUnknownAgent) {
@@ -129,11 +124,6 @@ func (s *Service) refuseForeignAgent(agent store.Agent) error {
 	return ForeignAgent{ID: agent.ID, Harness: agent.Harness, Owner: owner.Harness}
 }
 
-// retirePrior marks the ids this agent's process registered before retired,
-// for a harness that runs one session at a time: the session that just started
-// supersedes them, so an idle push or a relay sender check never reaches an old
-// id through the shared pid. A harness that serves several sessions from one
-// process retires nothing.
 func (s *Service) retirePrior(agent store.Agent) error {
 	h, ok := s.Harnesses.Lookup(agent.Harness)
 	if !ok {
@@ -145,7 +135,6 @@ func (s *Service) retirePrior(agent store.Agent) error {
 	return s.Store.RetireOthers(agent.PID, agent.Harness, agent.ID)
 }
 
-// ensureHookAgent registers the agent if this is the first hook it fired.
 func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent) error) error {
 	_, err := s.Store.Lookup(agent.ID)
 	if err == nil {

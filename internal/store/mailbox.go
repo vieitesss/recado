@@ -56,9 +56,7 @@ var (
 
 // Store is a recado state directory.
 type Store struct {
-	root string
-	// write appends one receipt batch; a test replaces it to make the disk
-	// fail partway through a claim. Nil writes the batch as it is.
+	root  string
 	write func(f *os.File, data []byte) (int, error)
 }
 
@@ -87,7 +85,6 @@ func Open(root string) (*Store, error) {
 	return &Store{root: root}, nil
 }
 
-// ensureDir creates a directory recado owns and keeps its mode at DirMode.
 func ensureDir(path string) error {
 	if err := os.MkdirAll(path, DirMode); err != nil {
 		return err
@@ -403,8 +400,6 @@ func resolve(msgs []Message, query string) (Message, error) {
 	}
 }
 
-// lockMailbox opens id's inbox (creating the mailbox) and takes the mailbox
-// lock: every read and write of the mailbox goes through it.
 func (s *Store) lockMailbox(id string, how int) (*os.File, error) {
 	dir, err := s.mailboxDir(id)
 	if err != nil {
@@ -445,7 +440,6 @@ func LockFile(path string, flag, how int) (*os.File, error) {
 	return f, nil
 }
 
-// mailboxDir creates id's mailbox directory and returns it.
 func (s *Store) mailboxDir(id string) (string, error) {
 	if !addr.ValidID(id) {
 		return "", fmt.Errorf("bad agent id %q", id)
@@ -466,8 +460,6 @@ func Unlock(f *os.File) {
 	_ = f.Close()
 }
 
-// readInbox reads complete lines from the locked inbox. A torn trailing line
-// is what a crashed writer leaves behind; it is not a message.
 func readInbox(f *os.File) ([]envelope.Envelope, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
@@ -495,9 +487,6 @@ func readInbox(f *os.File) ([]envelope.Envelope, error) {
 	return envs, sc.Err()
 }
 
-// states reads the receipts of id's mailbox: the last state recorded per
-// message wins. Reading is lenient: a state recado does not know is reported
-// as recorded, so one bad receipt cannot make a mailbox unreadable.
 func (s *Store) states(id string) (map[string]MessageState, error) {
 	data, err := os.ReadFile(s.receiptsPath(id))
 	if errors.Is(err, os.ErrNotExist) {
@@ -506,7 +495,6 @@ func (s *Store) states(id string) (map[string]MessageState, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A crashed writer leaves a torn last line; it is not a receipt.
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		data = data[:bytes.LastIndexByte(data, '\n')+1]
 	}
@@ -524,21 +512,16 @@ func (s *Store) states(id string) (map[string]MessageState, error) {
 	return states, nil
 }
 
-// receipt is one state change in receipts.jsonl.
 type receipt struct {
 	ID    string       `json:"id"`
 	State MessageState `json:"state"`
 	TS    string       `json:"ts"`
 }
 
-// appendReceipt records one state change. The caller holds the mailbox lock.
 func (s *Store) appendReceipt(id, msgID string, state MessageState) error {
 	return s.appendReceipts(id, []receipt{{ID: msgID, State: state, TS: envelope.FormatTime(time.Now())}})
 }
 
-// appendReceipts records a batch of state changes in one append, or none at
-// all: a partial write is truncated away, so a failed claim leaves no message
-// queued with nobody to deliver it. The caller holds the mailbox lock.
 func (s *Store) appendReceipts(id string, receipts []receipt) error {
 	if len(receipts) == 0 {
 		return nil
@@ -579,7 +562,6 @@ func (s *Store) appendReceipts(id string, receipts []receipt) error {
 	return nil
 }
 
-// writeReceipts appends one receipt batch to f.
 func (s *Store) writeReceipts(f *os.File, data []byte) (int, error) {
 	if s.write == nil {
 		return f.Write(data)
@@ -609,8 +591,6 @@ func TrimTail(f *os.File) error {
 	return f.Truncate(int64(bytes.LastIndexByte(data, '\n') + 1))
 }
 
-// messagesLocked reads a mailbox the caller has already locked. It assembles
-// every view of a mailbox: the envelopes, their states and their short ids.
 func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
 	envs, err := readInbox(f)
 	if err != nil {
@@ -628,8 +608,6 @@ func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
 		}
 		msgs[i] = Message{Envelope: env, State: state}
 	}
-	// Count suffixes across the full mailbox, including messages a view may
-	// later filter out, so every short id remains unambiguous in the mailbox.
 	counts := make(map[string]int)
 	for _, msg := range msgs {
 		id := strings.ToLower(msg.Envelope.ID)
@@ -651,7 +629,6 @@ func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
 	return msgs, nil
 }
 
-// find returns the message with exactly this id.
 func find(msgs []Message, msgID string) (Message, error) {
 	for _, m := range msgs {
 		if m.Envelope.ID == msgID {

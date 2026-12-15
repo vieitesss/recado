@@ -9,7 +9,6 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
-// outboxFrame is the JSON-lines protocol shared by the producer and consumer.
 type outboxFrame struct {
 	Offset   int64           `json:"offset"`
 	Envelope json.RawMessage `json:"envelope,omitempty"`
