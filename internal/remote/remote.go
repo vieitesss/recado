@@ -105,7 +105,8 @@ type Delivered struct {
 
 // Deliver sends env to machine as the local agent in from and checks the
 // response names the same Envelope and a local recipient.
-func (c Client) Deliver(machineName string, env envelope.Envelope, from, to addr.Address) (Delivered, error) {
+func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered, error) {
+	machineName := to.Machine
 	cmd, err := c.command(machineName, "deliver", "--json")
 	if err != nil {
 		return Delivered{}, err
@@ -156,7 +157,7 @@ func (c Client) Deliver(machineName string, env envelope.Envelope, from, to addr
 // Validate reports whether machine is configured and its transport has a
 // command prefix.
 func (c Client) Validate(machineName string) error {
-	_, err := c.command(machineName, "outbox")
+	_, err := c.command(machineName)
 	return err
 }
 

@@ -144,7 +144,7 @@ func TestDeliverAcceptsOnlyItsOwnLocalDelivery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			env, from, to := deliverInput(t)
 			r := fakeRegistry(t, "printf '%s' '"+tc.payload+"'")
-			got, err := remote.Client{Machines: r}.Deliver(to.Machine, env, from, to)
+			got, err := remote.Client{Machines: r}.Deliver(env, from, to)
 			if tc.want != "" {
 				if err == nil {
 					t.Fatalf("Deliver succeeded with %+v, want %q", got, tc.want)

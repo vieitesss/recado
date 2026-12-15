@@ -8,7 +8,7 @@ import (
 )
 
 func (s *Service) deliverRemote(env envelope.Envelope, from, to addr.Address) (Result, error) {
-	delivered, err := remote.Client{Machines: s.Machines}.Deliver(to.Machine, env, from, to)
+	delivered, err := remote.Client{Machines: s.Machines}.Deliver(env, from, to)
 	if err != nil {
 		return Result{}, err
 	}

@@ -250,7 +250,7 @@ func (r *relayInstance) mayExitAtWatermark() (bool, error) {
 // mayExit checks the recorded Senders under the senders lock. On exit it
 // releases the instance lock while still holding the senders lock, so an
 // enrollment that arrives after this check starts a new Relay.
-func (r *relayInstance) mayExit(gone func(enrolled, live bool) bool) (bool, error) {
+func (r *relayInstance) mayExit(shouldExit func(enrolled, live bool) bool) (bool, error) {
 	f, err := r.lockSenders()
 	if err != nil {
 		return false, err
@@ -260,7 +260,7 @@ func (r *relayInstance) mayExit(gone func(enrolled, live bool) bool) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	if !gone(enrolled, live) {
+	if !shouldExit(enrolled, live) {
 		return false, nil
 	}
 	r.releaseInstanceLock()
