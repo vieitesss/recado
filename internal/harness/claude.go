@@ -69,7 +69,7 @@ func DefaultHook(req HookRequest) HookPlan {
 	plan := HookPlan{Event: req.Event, KeepPending: req.Event == "session-start" && req.Store}
 	if req.Event == "turn-end" && req.Hold {
 		plan.HoldTurn = true
-		plan.WriteResponse = writeClaudeStop
+		plan.Response = blockHandover
 	}
 	return plan
 }
@@ -103,25 +103,6 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		}
 	}
 	return plan, nil
-}
-
-func writeClaudeStop(w io.Writer, _ []store.Message, pending []store.Message, _ bool) error {
-	if len(pending) == 0 {
-		return nil
-	}
-	texts := make([]string, len(pending))
-	for i, msg := range pending {
-		texts[i] = envelope.Render(msg.Envelope, msg.Short)
-	}
-	out, err := json.Marshal(struct {
-		Decision string `json:"decision"`
-		Reason   string `json:"reason"`
-	}{"block", strings.Join(texts, "\n\n")})
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(w, string(out))
-	return err
 }
 
 // FailOpen reports that Claude Code blocks a prompt or a stop when a hook

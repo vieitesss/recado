@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vieitesss/recado/internal/addr"
-	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/skill"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -230,7 +228,7 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 		wantHold      bool
 		wantStayBusy  bool
 		wantSkipDrain bool
-		wantWriter    bool
+		wantResponse  HookResponse
 	}{
 		{
 			name:      "session start",
@@ -249,11 +247,11 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			wantEvent: "turn-start",
 		},
 		{
-			name:       "stop holds the turn",
-			req:        HookRequest{Event: "turn-end", Hold: true},
-			wantEvent:  "turn-end",
-			wantHold:   true,
-			wantWriter: true,
+			name:         "stop holds the turn",
+			req:          HookRequest{Event: "turn-end", Hold: true},
+			wantEvent:    "turn-end",
+			wantHold:     true,
+			wantResponse: HookResponse{StopDecision: "block"},
 		},
 		{
 			name:      "stop without --hold drains",
@@ -290,8 +288,8 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			if plan.SkipDrain != c.wantSkipDrain {
 				t.Errorf("SkipDrain = %v, want %v", plan.SkipDrain, c.wantSkipDrain)
 			}
-			if (plan.WriteResponse != nil) != c.wantWriter {
-				t.Errorf("WriteResponse set = %v, want %v", plan.WriteResponse != nil, c.wantWriter)
+			if plan.Response != c.wantResponse {
+				t.Errorf("Response = %+v, want %+v", plan.Response, c.wantResponse)
 			}
 			if plan.AgentID != "55547f35" {
 				t.Errorf("AgentID = %q, want the session tail 55547f35", plan.AgentID)
@@ -335,44 +333,6 @@ func TestCodexHookInputWithoutASessionID(t *testing.T) {
 		if want := "01a2231d-2d78-7922-9df2-27c155547f35"; agent.Endpoint != want {
 			t.Errorf("PrepareHook(%q) endpoint = %q, want the recorded %q kept", input, agent.Endpoint, want)
 		}
-	}
-}
-
-func TestCodexStopHandsBackWaitingMessages(t *testing.T) {
-	env := envelope.Envelope{
-		V:    1,
-		ID:   "abc123",
-		From: addr.Local("asker"),
-		To:   addr.Local("55547f35"),
-		Kind: envelope.KindMessage,
-		Body: "please look",
-	}
-	pending := []store.Message{{Envelope: env, Short: "v6t7"}}
-
-	var out strings.Builder
-	if err := writeCodexStop(&out, nil, pending, false); err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		Decision string `json:"decision"`
-		Reason   string `json:"reason"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &got); err != nil {
-		t.Fatalf("Stop output %q is not JSON: %v", out.String(), err)
-	}
-	if got.Decision != "block" {
-		t.Errorf("decision = %q, want block: anything else ends the turn and drops the message", got.Decision)
-	}
-	if !strings.Contains(got.Reason, pending[0].Envelope.Body) || !strings.Contains(got.Reason, "[recado]") {
-		t.Errorf("reason = %q, want the rendered message", got.Reason)
-	}
-
-	out.Reset()
-	if err := writeCodexStop(&out, nil, nil, false); err != nil {
-		t.Fatal(err)
-	}
-	if out.Len() != 0 {
-		t.Errorf("Stop with nothing pending wrote %q, want silence", out.String())
 	}
 }
 

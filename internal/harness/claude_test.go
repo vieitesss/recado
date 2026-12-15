@@ -326,3 +326,29 @@ func TestClaudeHookReadsTheSessionFromItsInput(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeHookDialect(t *testing.T) {
+	claude := &Claude{}
+	for _, tc := range []struct {
+		name     string
+		req      HookRequest
+		want     HookResponse
+		wantHold bool
+	}{
+		{"session start", HookRequest{Event: "session-start", Store: true}, HookResponse{}, false},
+		{"turn start", HookRequest{Event: "turn-start"}, HookResponse{}, false},
+		{"stop holds the turn", HookRequest{Event: "turn-end", Hold: true}, HookResponse{StopDecision: "block"}, true},
+		{"stop without --hold", HookRequest{Event: "turn-end"}, HookResponse{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.req.Input = strings.NewReader(`{"session_id":"abcd1234"}`)
+			plan, err := claude.PrepareHook(tc.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.Response != tc.want || plan.HoldTurn != tc.wantHold {
+				t.Errorf("plan = response %+v hold %v, want response %+v hold %v", plan.Response, plan.HoldTurn, tc.want, tc.wantHold)
+			}
+		})
+	}
+}

@@ -139,13 +139,14 @@ func TestHookDoesNotHoldDeliveryLockDuringResponse(t *testing.T) {
 	}
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
 	started, resume := make(chan struct{}), make(chan struct{})
-	plan := harness.HookPlan{Event: "turn-end", HoldTurn: true, WriteResponse: func(io.Writer, []store.Message, []store.Message, bool) error {
+	plan := harness.HookPlan{Event: "turn-end", HoldTurn: true}
+	blocking := func(io.Writer, []store.Message, []store.Message, bool) error {
 		close(started)
 		<-resume
 		return nil
-	}}
+	}
 	hookDone := make(chan error, 1)
-	go func() { hookDone <- f.svc.Hook(agent, plan, io.Discard, false, writePending) }()
+	go func() { hookDone <- f.svc.Hook(agent, plan, io.Discard, false, blocking) }()
 	select {
 	case <-started:
 	case err := <-hookDone:
@@ -188,15 +189,12 @@ func TestHookTurnStartMarksHeldMessagesReadAndUsesAdapterResponse(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	plan := harness.HookPlan{Event: "turn-start", WriteResponse: func(w io.Writer, _, _ []store.Message, json bool) error {
-		_, err := fmt.Fprintf(w, "started json=%t\n", json)
-		return err
-	}}
+	plan := harness.HookPlan{Event: "turn-start", Response: harness.HookResponse{Empty: "{}"}}
 	var out bytes.Buffer
 	if err := f.svc.Hook(agent, plan, &out, true, writePending); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); got != "started json=true\n" {
+	if got := out.String(); got != "{}\n" {
 		t.Fatalf("turn-start response = %q", got)
 	}
 	if got := f.state(t, "worker", msg.Message.Envelope.ID); got != store.StateRead {
@@ -208,7 +206,7 @@ func TestHookTurnStartMarksHeldMessagesReadAndUsesAdapterResponse(t *testing.T) 
 	}
 
 	out.Reset()
-	plan.WriteResponse = nil
+	plan.Response = harness.HookResponse{}
 	standard := func(w io.Writer, pushed, pending []store.Message, json bool) error {
 		_, err := fmt.Fprintf(w, "standard pushed=%d pending=%d json=%t\n", len(pushed), len(pending), json)
 		return err
