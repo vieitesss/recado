@@ -17,8 +17,6 @@ import (
 //go:embed guide.md
 var Guide string
 
-// stubVersion changes whenever Stub's text does, so setup can tell an
-// outdated stub of ours from a skill someone else wrote.
 const stubVersion = "2"
 
 const stubMarker = "recado-stub:"
@@ -112,7 +110,6 @@ type Target struct {
 	Dir    string // the recado skill directory
 }
 
-// installed is the SKILL.md this target holds.
 func (t Target) installed() File {
 	return File{
 		Path:    filepath.Join(t.Dir, "SKILL.md"),
@@ -160,7 +157,6 @@ func Remove(t Target) (bool, error) {
 	if err != nil || !removed {
 		return removed, err
 	}
-	// Leave the directory if the user keeps anything else in it.
 	if entries, err := os.ReadDir(t.Dir); err != nil || len(entries) > 0 {
 		return true, err
 	}

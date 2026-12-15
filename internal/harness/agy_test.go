@@ -216,8 +216,6 @@ func TestAgyPushInvokesAgentAPIWithRecipientEnv(t *testing.T) {
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate another agy session sending to this recipient: its own env must
-	// not override the recipient's LS address or CSRF token.
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:11111")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "sender-token")
 

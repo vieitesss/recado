@@ -76,8 +76,6 @@ func (f *Fake) Check() error { return nil }
 // PushesPath is where the fake records pushes.
 func (f *Fake) PushesPath() string { return filepath.Join(f.Dir, "pushes.jsonl") }
 
-// pushed is one line of pushes.jsonl: the envelope and the text the harness
-// was asked to hand the agent.
 type pushed struct {
 	Envelope envelope.Envelope `json:"envelope"`
 	Text     string            `json:"text"`

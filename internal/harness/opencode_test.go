@@ -10,7 +10,6 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// frame decodes one socket line the OpenCode plugin accepts.
 type frame struct {
 	Agent string `json:"agent"`
 	Text  string `json:"text"`
@@ -109,7 +108,6 @@ func TestOpenCodeShims(t *testing.T) {
 	}
 }
 
-// fakeOpenCode puts an opencode binary that prints version on PATH.
 func fakeOpenCode(t *testing.T, version string) {
 	t.Helper()
 	bin := t.TempDir()

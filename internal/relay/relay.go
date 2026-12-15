@@ -154,11 +154,6 @@ func Run(ctx context.Context, svc *deliver.Service, machine string) (resultErr e
 	if err != nil {
 		return err
 	}
-	// idle releases the instance lock while holding the senders lock, so a
-	// sender enrollment cannot race the final check. requireEnrolled stops a
-	// relay whose recorded senders are all dead even before it catches up;
-	// without it a manual relay with no recorded senders drains once and exits
-	// at the watermark.
 	idle := func(requireEnrolled bool) (bool, error) {
 		f, err := store.LockFile(base+".senders", os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
 		if err != nil {
@@ -215,7 +210,7 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	for {
 		line, err := r.ReadString('\n')
 		if errors.Is(err, io.EOF) {
-			return enrolled, false, nil // a trailing partial record is not a sender
+			return enrolled, false, nil
 		}
 		if err != nil {
 			return false, false, err
@@ -252,7 +247,6 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 		return false, false, err
 	}
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	// Closing the pipe on cancellation also unblocks a stalled transport.
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -273,7 +267,6 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 	return consumer.Consume(stdout)
 }
 
-// deliverOutbox validates the return route before delivering to the local mailbox.
 func deliverOutbox(svc *deliver.Service, machine, host string, env envelope.Envelope) error {
 	if !env.From.IsLocal() {
 		return fmt.Errorf("invalid remote sender %q", env.From)

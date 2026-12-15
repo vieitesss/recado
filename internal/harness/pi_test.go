@@ -24,9 +24,6 @@ func socketDir(t *testing.T) string {
 	return dir
 }
 
-// collect listens on sock and acknowledges every line it receives, the way an
-// installed shim does, so a push that waits for an acknowledgement gets one. It
-// reports the lines of the first connection once that connection closes.
 func collect(t *testing.T, sock string) <-chan []string {
 	t.Helper()
 	ln, err := net.Listen("unix", sock)
@@ -59,7 +56,6 @@ func collect(t *testing.T, sock string) <-chan []string {
 	return lines
 }
 
-// onlyText decodes one socket line and reports the text it carries.
 func onlyText(t *testing.T, line string) string {
 	t.Helper()
 	var got map[string]any
@@ -173,7 +169,6 @@ func TestPiShims(t *testing.T) {
 	}
 }
 
-// fakePi puts a pi binary that prints version on PATH.
 func fakePi(t *testing.T, version string) {
 	t.Helper()
 	bin := t.TempDir()

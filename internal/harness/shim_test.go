@@ -11,21 +11,12 @@ import (
 	"time"
 )
 
-// TestMain keeps the suite out of the Rex terminal it may run in: the CLI these
-// tests spawn inherits the environment, and an inherited REX_BLOCK would make
-// its session-start hook ask the real rex about it.
 func TestMain(m *testing.M) {
 	os.Unsetenv("REX_SESSION")
 	os.Unsetenv("REX_BLOCK")
 	os.Exit(m.Run())
 }
 
-// The shims are JavaScript, and some of what they promise exists only there:
-// the acknowledgement a push waits for, which session a shell belongs to, which
-// identity a replacement session gets, and the mode of recado's run directory.
-// These tests run the installed shim under node against a mocked harness object
-// and check what it does. node strips the extension's TypeScript types, so no
-// separate TypeScript runner is needed; they skip when node is missing.
 func requireNode(t *testing.T) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
@@ -35,8 +26,6 @@ func requireNode(t *testing.T) string {
 	return node
 }
 
-// fakeRecado writes a recado the shim can call: it answers a hook with the
-// pending messages the scenario asks for, fails, or never returns.
 func fakeRecado(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -69,18 +58,12 @@ func shimRoot(t *testing.T) string {
 	return dir
 }
 
-// runShim runs the installed shim under node with a throwaway state root and
-// home, and returns what its runner printed on the RESULT line. A run that
-// outlives timeout fails the test: a shim that waits on recado forever freezes
-// the human's session.
 func runShim(t *testing.T, shimName string, shim []byte, runner string, env map[string]string, timeout time.Duration) map[string]any {
 	t.Helper()
 	root := shimRoot(t)
 	return runShimIn(t, root, shimName, shim, runner, env, timeout)
 }
 
-// runShimIn is runShim in a directory the test prepared, for the cases that
-// need recado's state tree to exist before the shim starts.
 func runShimIn(t *testing.T, root, shimName string, shim []byte, runner string, env map[string]string, timeout time.Duration) map[string]any {
 	t.Helper()
 	node := requireNode(t)
@@ -132,8 +115,6 @@ func runShimIn(t *testing.T, root, shimName string, shim []byte, runner string, 
 	return nil
 }
 
-// piRunner drives the Pi extension with a mocked Pi: the events it registers,
-// sendUserMessage, and a session manager that names the session.
 const piRunner = `
 import { pathToFileURL } from "node:url";
 import * as fs from "node:fs";
@@ -150,8 +131,6 @@ const pi = {
 	on(event, fn) { handlers[event] = fn; },
 	sendUserMessage(text, opts) {
 		if (process.env.REFUSE === "1") throw new Error("the session is not taking a turn");
-		// Pi's extension API returns void and catches the session's asynchronous
-		// rejection itself, so the caller cannot catch a compaction refusal.
 		if (compacting) {
 			Promise.reject(new Error("Cannot submit a prompt while compaction is in progress")).catch(() => {});
 			return;
@@ -169,7 +148,6 @@ const ctxFor = (session) => ({
 const fire = async (event, ctx) => { await handlers[event]({}, ctx); };
 const result = (value) => console.log("RESULT " + JSON.stringify(value));
 
-// push writes one frame the way recado's Pi.Push does and reads the answer.
 function push(text) {
 	return new Promise((resolve) => {
 		const sock = net.createConnection(process.env.RECADO_STATE_DIR + "/run/pi-" + process.pid + ".sock", () =>
@@ -278,10 +256,6 @@ switch (scenario) {
 process.exit(0);
 `
 
-// TestPiExtensionKeepsTheLauncherAddressOutOfTheDerivedIDs: /new and /resume
-// keep the Pi process, so the address the extension writes for the agent's
-// shell must follow the session instead of repeating the first one, and must
-// repeat the launcher's choice instead of replacing it.
 func TestPiExtensionKeepsTheLauncherAddressOutOfTheDerivedIDs(t *testing.T) {
 	t.Run("derived from each session id", func(t *testing.T) {
 		got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{"SCENARIO": "identity"}, 60*time.Second)
@@ -326,8 +300,6 @@ func TestPiExtensionKeepsTheLauncherAddressOutOfTheDerivedIDs(t *testing.T) {
 	})
 }
 
-// Reload reevaluates the extension in the same process, then a later session
-// must still derive its own address unless the launcher supplied one.
 func TestPiExtensionReloadKeepsLauncherAndSessionAddressesSeparate(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -353,7 +325,6 @@ func TestPiExtensionReloadKeepsLauncherAndSessionAddressesSeparate(t *testing.T)
 	}
 }
 
-// realRecado builds the CLI for tests that exercise a shim's own socket.
 func realRecado(t *testing.T, root string) (string, func(string, string, ...string) string) {
 	t.Helper()
 	bin := filepath.Join(root, "bin")
@@ -379,8 +350,6 @@ func realRecado(t *testing.T, root string) (string, func(string, string, ...stri
 	return bin, run
 }
 
-// TestPiSessionStartDeliversBacklogOnce exercises the real CLI and socket on
-// the same event loop: a synchronous hook cannot service its own push.
 func TestPiSessionStartDeliversBacklogOnce(t *testing.T) {
 	requireNode(t)
 	root := shimRoot(t)
@@ -403,8 +372,6 @@ func TestPiSessionStartDeliversBacklogOnce(t *testing.T) {
 	}
 }
 
-// A refused push, including one attempted by a lifecycle drain, remains
-// stored and can be admitted on a later session start.
 func TestPiRefusedBacklogRemainsStoredUntilRetry(t *testing.T) {
 	requireNode(t)
 	root := shimRoot(t)
@@ -436,8 +403,6 @@ func TestPiRefusedBacklogRemainsStoredUntilRetry(t *testing.T) {
 	}
 }
 
-// Pi's extension API swallows a manual-compaction rejection asynchronously.
-// A backlog pushed during compaction must remain stored for the next start.
 func TestPiAsyncCompactionRefusalRemainsStoredUntilRetry(t *testing.T) {
 	requireNode(t)
 	root := shimRoot(t)
@@ -469,9 +434,6 @@ func TestPiAsyncCompactionRefusalRemainsStoredUntilRetry(t *testing.T) {
 	}
 }
 
-// TestPiExtensionAnswersEachPush: recado records a message queued only when the
-// session admitted it, so the extension answers every frame, and a frame it
-// could not turn into a turn comes back as a refusal recado can retry.
 func TestPiExtensionAnswersEachPush(t *testing.T) {
 	t.Run("accepted", func(t *testing.T) {
 		got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{"SCENARIO": "ack"}, 60*time.Second)
@@ -557,8 +519,6 @@ func TestPiExtensionAnswersEachPush(t *testing.T) {
 	}
 }
 
-// TestPiExtensionHandsOverWhatTheHookCouldNotPush: the messages a hook returns
-// as pending have to reach the session, because recado no longer pushes them.
 func TestPiExtensionHandsOverWhatTheHookCouldNotPush(t *testing.T) {
 	got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{
 		"SCENARIO":    "pending",
@@ -573,8 +533,6 @@ func TestPiExtensionHandsOverWhatTheHookCouldNotPush(t *testing.T) {
 	}
 }
 
-// TestPiExtensionGivesUpOnAWedgeRecado: a hook runs on the thread the human
-// types on, so a recado that never answers must cost a notice, not the session.
 func TestPiExtensionGivesUpOnAWedgeRecado(t *testing.T) {
 	got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{
 		"SCENARIO":    "timeout",
@@ -591,9 +549,6 @@ func TestPiExtensionGivesUpOnAWedgeRecado(t *testing.T) {
 	}
 }
 
-// TestPiExtensionCompletesALifecycleWithTheRealCLI: every event the extension
-// reports must return what its hook expects, or the human sees a failure notice
-// on a hook that worked. Only the real CLI can break that contract.
 func TestPiExtensionCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	requireNode(t)
 	root := shimRoot(t)
@@ -608,8 +563,6 @@ func TestPiExtensionCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	}
 }
 
-// TestPiExtensionNamesWhyAHookFailed: the notice is all the human gets, so each
-// failure says what went wrong instead of blaming PATH for all of them.
 func TestPiExtensionNamesWhyAHookFailed(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -642,9 +595,6 @@ func TestPiExtensionNamesWhyAHookFailed(t *testing.T) {
 	}
 }
 
-// TestShimsEnforceTheRunDirectoryMode: Node ignores the mode of a directory that
-// already exists, and recado promises its state directories are 0700, so a run/
-// left at 0755 by an earlier install has to be corrected.
 func TestShimsEnforceTheRunDirectoryMode(t *testing.T) {
 	cases := []struct {
 		name, shim, runner string

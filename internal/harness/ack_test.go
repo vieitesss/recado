@@ -11,9 +11,6 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// replyShim listens on sock, reads one pushed line and answers it with reply,
-// then closes. An empty reply closes without answering, the way a shim does
-// when it dies mid-push.
 func replyShim(t *testing.T, sock, reply string) {
 	t.Helper()
 	ln, err := net.Listen("unix", sock)
@@ -36,10 +33,6 @@ func replyShim(t *testing.T, sock, reply string) {
 	}()
 }
 
-// TestPushWaitsForTheShimsAcknowledgement: a push counts as delivered only
-// once the shim says its harness took the message, so a refused or unanswering
-// shim returns an error and the message goes back to stored instead of being
-// recorded queued.
 func TestPushWaitsForTheShimsAcknowledgement(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -63,8 +56,6 @@ func TestPushWaitsForTheShimsAcknowledgement(t *testing.T) {
 	}
 }
 
-// TestOpenCodePushWaitsForTheShimsAcknowledgement is the same contract for the
-// OpenCode plugin, whose frame names the agent it is for.
 func TestOpenCodePushWaitsForTheShimsAcknowledgement(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -98,8 +89,6 @@ func checkPush(t *testing.T, name string, err error, want string) {
 	}
 }
 
-// TestAwaitAckGivesUpOnASilentShim: a shim that never answers must not hold the
-// sender, because the message is stored and a later drain retries it.
 func TestAwaitAckGivesUpOnASilentShim(t *testing.T) {
 	recado, shim := net.Pipe()
 	defer recado.Close()
