@@ -27,7 +27,7 @@ func TestAgentSendAndReplyLocallyDoNotEnroll(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
+	r := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		t.Fatalf("started relay for local route: %s", machine)
 		return nil
 	}}
@@ -35,10 +35,10 @@ func TestAgentSendAndReplyLocallyDoNotEnroll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sender.Send(question); err != nil {
+	if _, err := r.Send(question); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sender.Reply(addr.Local("worker"), question.ID, "answer"); err != nil {
+	if _, err := r.Reply(addr.Local("worker"), question.ID, "answer"); err != nil {
 		t.Fatal(err)
 	}
 	messages, err := svc.Store.Messages("manager")
@@ -67,7 +67,7 @@ func TestAgentSendAndReplyUpstreamDoNotEnroll(t *testing.T) {
 	if _, err := svc.Deliver(question); err != nil {
 		t.Fatal(err)
 	}
-	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
+	r := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		t.Fatalf("started relay for upstream route: %s", machine)
 		return nil
 	}}
@@ -75,10 +75,10 @@ func TestAgentSendAndReplyUpstreamDoNotEnroll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sender.Send(message); err != nil {
+	if _, err := r.Send(message); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sender.Reply(addr.Local("worker"), question.ID, "answer"); err != nil {
+	if _, err := r.Reply(addr.Local("worker"), question.ID, "answer"); err != nil {
 		t.Fatal(err)
 	}
 	out := mustExec(t, a, "", "outbox", "--host", "host", "--json")
@@ -168,7 +168,7 @@ func TestAgentSendDoesNotEnrollAfterRemoteDeliveryFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
+	r := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		t.Fatalf("started relay after delivery failure: %s", machine)
 		return nil
 	}}
@@ -176,7 +176,7 @@ func TestAgentSendDoesNotEnrollAfterRemoteDeliveryFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sender.Send(env); err == nil {
+	if _, err := r.Send(env); err == nil {
 		t.Fatal("send to missing machine succeeded")
 	}
 	if _, err := os.Stat(filepath.Join(a.Root, "relay")); !os.IsNotExist(err) {
@@ -247,11 +247,11 @@ func TestAgentReplyEnrollsRemoteSender(t *testing.T) {
 		t.Fatal(err)
 	}
 	var started []string
-	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
+	r := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		started = append(started, machine)
 		return nil
 	}}
-	result, err := sender.Reply(addr.Local("worker"), question.ID, "answer")
+	result, err := r.Reply(addr.Local("worker"), question.ID, "answer")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestAgentSendEnrollsRemoteSendersOncePerRunningRelay(t *testing.T) {
 			store.Unlock(lock)
 		}
 	})
-	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
+	r := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		started = append(started, machine)
 		lock, err := store.LockFile(filepath.Join(local.Root, "relay", machine+".lock"), os.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -311,7 +311,7 @@ func TestAgentSendEnrollsRemoteSendersOncePerRunningRelay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := sender.Send(env); err != nil {
+		if _, err := r.Send(env); err != nil {
 			t.Fatalf("send from %s to %s: %v", tc.from, tc.machine, err)
 		}
 	}

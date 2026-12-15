@@ -1,0 +1,226 @@
+// Package remote runs recado operations on configured Machines over their
+// transport.
+package remote
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+
+	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/machine"
+)
+
+// ErrRemoteUsage means remote recado rejected an address or other input.
+var ErrRemoteUsage = errors.New("remote recado rejected input")
+
+// Client runs recado operations on Machines from a machine registry.
+type Client struct {
+	Machines *machine.Registry
+}
+
+// Agent is one entry in a remote machine's agent listing.
+type Agent struct {
+	ID         string `json:"id"`
+	Address    string `json:"address"`
+	Name       string `json:"name,omitempty"`
+	Harness    string `json:"harness"`
+	PID        int    `json:"pid"`
+	Live       bool   `json:"live"`
+	State      string `json:"state,omitempty"`
+	CWD        string `json:"cwd,omitempty"`
+	RexSession string `json:"rex_session,omitempty"`
+	RexBlock   string `json:"rex_block,omitempty"`
+	RexLabel   string `json:"rex_label,omitempty"`
+}
+
+func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
+	if c.Machines == nil {
+		return nil, fmt.Errorf("machine registry not configured")
+	}
+	m, err := c.Machines.Lookup(machineName)
+	if err != nil {
+		return nil, err
+	}
+	prefix := c.Machines.Kinds[m.Kind](m.Target)
+	if len(prefix) == 0 {
+		return nil, fmt.Errorf("empty command prefix for machine %q", machineName)
+	}
+	argv := append(append([]string{}, prefix[1:]...), "recado")
+	argv = append(argv, args...)
+	return exec.Command(prefix[0], argv...), nil
+}
+
+func run(machineName string, cmd *exec.Cmd, stdin []byte) ([]byte, error) {
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, failure(machineName, err, stderr.String())
+	}
+	return out, nil
+}
+
+// failure reports a failed operation on machine: recado missing there, the
+// remote rejecting the input, or the transport itself failing. Every
+// command sent over a machine transport says it the same way.
+func failure(machineName string, err error, stderr string) error {
+	detail := strings.TrimSpace(stderr)
+	var exit *exec.ExitError
+	if (errors.As(err, &exit) && exit.ExitCode() == 127) || (strings.Contains(detail, "recado") && (strings.Contains(detail, "executable file not found") || strings.Contains(detail, "command not found") || strings.Contains(detail, "not found"))) {
+		return fmt.Errorf("machine %q: recado is not installed or not on PATH: %s", machineName, detail)
+	}
+	if errors.As(err, &exit) && exit.ExitCode() == 2 {
+		return fmt.Errorf("%w on machine %q: %s", ErrRemoteUsage, machineName, detail)
+	}
+	if detail != "" {
+		return fmt.Errorf("machine %q transport failed: %w: %s", machineName, err, detail)
+	}
+	return fmt.Errorf("machine %q transport failed: %w", machineName, err)
+}
+
+func decode(machineName, operation string, data []byte, out any) error {
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("machine %q: invalid %s response: %w", machineName, operation, err)
+	}
+	return nil
+}
+
+// Delivered is the remote machine's record of one delivered Envelope.
+type Delivered struct {
+	Short  string
+	Pushed bool
+}
+
+// Deliver sends env to machine as the local agent in from and checks the
+// response names the same Envelope and a local recipient.
+func (c Client) Deliver(machineName string, env envelope.Envelope, from, to addr.Address) (Delivered, error) {
+	cmd, err := c.command(machineName, "deliver", "--json")
+	if err != nil {
+		return Delivered{}, err
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		return Delivered{}, fmt.Errorf("get local hostname: %w", err)
+	}
+	upstream := addr.Address{Machine: host, Agent: from.Agent, Upstream: true}
+	if _, err := addr.Parse(upstream.String()); err != nil {
+		return Delivered{}, fmt.Errorf("local hostname %q cannot be used in an upstream address: %w", host, err)
+	}
+	wire := env
+	wire.From = upstream
+	wire.To = addr.Local(to.Agent)
+	line, err := wire.Line()
+	if err != nil {
+		return Delivered{}, err
+	}
+	out, err := run(machineName, cmd, line)
+	if err != nil {
+		return Delivered{}, err
+	}
+	var response struct {
+		Delivered []struct {
+			ID     string `json:"id"`
+			Short  string `json:"short"`
+			To     string `json:"to"`
+			Pushed bool   `json:"pushed"`
+		} `json:"delivered"`
+	}
+	if err := decode(machineName, "deliver", out, &response); err != nil {
+		return Delivered{}, err
+	}
+	if len(response.Delivered) != 1 {
+		return Delivered{}, fmt.Errorf("machine %q: invalid deliver response", machineName)
+	}
+	r := response.Delivered[0]
+	if r.ID != env.ID || r.Short == "" {
+		return Delivered{}, fmt.Errorf("machine %q: invalid deliver response", machineName)
+	}
+	if delivered, err := addr.Parse(r.To); err != nil || !delivered.IsLocal() {
+		return Delivered{}, fmt.Errorf("machine %q: invalid deliver response", machineName)
+	}
+	return Delivered{Short: r.Short, Pushed: r.Pushed}, nil
+}
+
+// Validate reports whether machine is configured and its transport has a
+// command prefix.
+func (c Client) Validate(machineName string) error {
+	_, err := c.command(machineName, "outbox")
+	return err
+}
+
+// Stream is a running remote recado operation whose stdout is consumed.
+type Stream struct {
+	Stdout io.ReadCloser
+	cmd    *exec.Cmd
+	stop   func() bool
+}
+
+// Close kills the remote command and waits for it.
+func (s *Stream) Close() {
+	if s.stop != nil {
+		s.stop()
+	}
+	_ = s.cmd.Process.Kill()
+	_ = s.cmd.Wait()
+}
+
+// OutboxStream starts recado outbox --follow on machine, streaming JSON
+// frames from stdout and writing remote stderr to stderr.
+func (c Client) OutboxStream(ctx context.Context, machineName, host string, after int64, stderr io.Writer) (*Stream, error) {
+	cmd, err := c.command(machineName, "outbox", "--follow", "--host", host, "--after", strconv.FormatInt(after, 10), "--json")
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
+	return &Stream{Stdout: stdout, cmd: cmd, stop: stop}, nil
+}
+
+// Agents lists the agents registered on machine, including gone ones when
+// withGone is true.
+func (c Client) Agents(machineName string, withGone bool) ([]Agent, error) {
+	args := []string{"agents", "--json"}
+	if withGone {
+		args = append(args, "--all")
+	}
+	cmd, err := c.command(machineName, args...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := run(machineName, cmd, nil)
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Agents []Agent `json:"agents"`
+	}
+	if err := decode(machineName, "agents", out, &response); err != nil {
+		return nil, err
+	}
+	for i := range response.Agents {
+		if id := response.Agents[i].ID; !addr.ValidID(id) {
+			return nil, fmt.Errorf("machine %q: invalid agents response: agent id %q", machineName, id)
+		}
+		response.Agents[i].Address = addr.Address{Machine: machineName, Agent: response.Agents[i].ID}.String()
+	}
+	return response.Agents, nil
+}

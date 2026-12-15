@@ -20,6 +20,7 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -64,7 +65,7 @@ func classify(err error) error {
 		return err
 	}
 	switch {
-	case errors.Is(err, deliver.ErrRemoteUsage),
+	case errors.Is(err, remote.ErrRemoteUsage),
 		errors.Is(err, deliver.ErrNonLocalSender),
 		errors.Is(err, store.ErrInvalidOutboxOffset),
 		errors.Is(err, machine.ErrUnknownMachine),

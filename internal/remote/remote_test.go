@@ -1,0 +1,169 @@
+package remote_test
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/remote"
+)
+
+func fakeRegistry(t *testing.T, script string) *machine.Registry {
+	t.Helper()
+	r := &machine.Registry{Path: filepath.Join(t.TempDir(), "machines.toml"), Kinds: map[string]machine.Kind{
+		"fake": func(string) []string { return []string{"sh", "-c", script} },
+	}}
+	if err := r.Add("rpi", "fake", "rpi"); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestAgentsListsMachineAndAddressesEntries(t *testing.T) {
+	r := fakeRegistry(t, `printf '{"agents":[{"id":"sub-1","name":"sb","harness":"fake","pid":7,"live":true,"state":"idle","cwd":"/work"}]}'`)
+
+	agents, err := remote.Client{Machines: r}.Agents("rpi", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agents) != 1 || agents[0].ID != "sub-1" || agents[0].Address != "recado://rpi/sub-1" || agents[0].Name != "sb" || agents[0].Live != true || agents[0].State != "idle" || agents[0].CWD != "/work" {
+		t.Fatalf("agents = %+v", agents)
+	}
+}
+
+func TestAgentsRejectsAnInvalidResponse(t *testing.T) {
+	r := fakeRegistry(t, `printf '{"agents":[{"id":"../etc"}]}'`)
+	_, err := remote.Client{Machines: r}.Agents("rpi", false)
+	if want := `machine "rpi": invalid agents response: agent id "../etc"`; err == nil || err.Error() != want {
+		t.Fatalf("invalid id error = %v, want %q", err, want)
+	}
+
+	r = fakeRegistry(t, `printf 'not json'`)
+	_, err = remote.Client{Machines: r}.Agents("rpi", false)
+	if err == nil || !strings.HasPrefix(err.Error(), `machine "rpi": invalid agents response: `) {
+		t.Fatalf("bad JSON error = %v, want an invalid agents response", err)
+	}
+}
+
+func TestFailuresClassifyTransportErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		script  string
+		want    string
+		isUsage bool
+	}{
+		{
+			name:   "missing recado",
+			script: `printf 'recado: command not found\n' >&2; exit 127`,
+			want:   `machine "rpi": recado is not installed or not on PATH: recado: command not found`,
+		},
+		{
+			name:    "usage rejection",
+			script:  `printf 'invalid input\n' >&2; exit 2`,
+			want:    `remote recado rejected input on machine "rpi": invalid input`,
+			isUsage: true,
+		},
+		{
+			name:   "transport failure",
+			script: `printf 'connection-refused\n' >&2; exit 255`,
+			want:   `machine "rpi" transport failed: exit status 255: connection-refused`,
+		},
+		{
+			name:   "transport failure without stderr",
+			script: `exit 255`,
+			want:   `machine "rpi" transport failed: exit status 255`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := remote.Client{Machines: fakeRegistry(t, tc.script)}.Agents("rpi", false)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if errors.Is(err, remote.ErrRemoteUsage) != tc.isUsage {
+				t.Fatalf("ErrRemoteUsage = %v, want %v", errors.Is(err, remote.ErrRemoteUsage), tc.isUsage)
+			}
+		})
+	}
+}
+
+func deliverInput(t *testing.T) (envelope.Envelope, addr.Address, addr.Address) {
+	t.Helper()
+	from, err := addr.Parse("recado://local/manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := addr.Parse("recado://rpi/worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := envelope.New(from, to, envelope.KindMessage, "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+	return env, from, to
+}
+
+func TestDeliverAcceptsOnlyItsOwnLocalDelivery(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{
+			name:    "accepted",
+			payload: `{"delivered":[{"id":"01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7","short":"v6t7","to":"recado://local/worker","pushed":true}]}`,
+		},
+		{
+			name:    "empty",
+			payload: `{"delivered":[]}`,
+			want:    `machine "rpi": invalid deliver response`,
+		},
+		{
+			name:    "other id",
+			payload: `{"delivered":[{"id":"01JB7Q4W2Z6ZC9M1Z3X4Y5V6T8","short":"v6t8","to":"recado://local/worker"}]}`,
+			want:    `machine "rpi": invalid deliver response`,
+		},
+		{
+			name:    "not local",
+			payload: `{"delivered":[{"id":"01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7","short":"v6t7","to":"recado://rpi/worker"}]}`,
+			want:    `machine "rpi": invalid deliver response`,
+		},
+		{
+			name:    "bad JSON",
+			payload: `not json`,
+			want:    `machine "rpi": invalid deliver response: `,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, from, to := deliverInput(t)
+			r := fakeRegistry(t, "printf '%s' '"+tc.payload+"'")
+			got, err := remote.Client{Machines: r}.Deliver(to.Machine, env, from, to)
+			if tc.want != "" {
+				if err == nil {
+					t.Fatalf("Deliver succeeded with %+v, want %q", got, tc.want)
+				}
+				if tc.name == "bad JSON" {
+					if !strings.HasPrefix(err.Error(), tc.want) {
+						t.Fatalf("error = %q, want prefix %q", err, tc.want)
+					}
+				} else if err.Error() != tc.want {
+					t.Fatalf("error = %q, want %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Short != "v6t7" || !got.Pushed {
+				t.Fatalf("delivery = %+v, want short v6t7 pushed", got)
+			}
+		})
+	}
+}
