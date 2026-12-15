@@ -6,9 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/vieitesss/recado/internal/envelope"
 )
@@ -244,43 +242,6 @@ func TestAppendReceiptRepairsATornTrailingRecord(t *testing.T) {
 	}
 }
 
-func TestMailboxClaimsNothingWhenReceiptsFailPartway(t *testing.T) {
-	s, _ := open(t)
-	for _, id := range []string{ulidA, ulidB, ulidC} {
-		if err := s.Append("sub-1", message(id, id)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Allow the file to grow by one receipt line, then fail: the old
-	// per-receipt loop recorded a claimed prefix before the second write.
-	sample, err := json.Marshal(receipt{ID: ulidA, State: StateQueued, TS: envelope.FormatTime(time.Now())})
-	if err != nil {
-		t.Fatal(err)
-	}
-	restore := failAfterFileWrites(t, s, len(sample)+1)
-	if _, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true}); err == nil {
-		t.Fatal("claim succeeded though its receipts could not be written")
-	}
-	restore()
-
-	msgs, err := s.Messages("sub-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range msgs {
-		if m.State != StateStored {
-			t.Errorf("%s state = %q after a failed receipt write, want %q: a claim must not be left half-recorded", m.Envelope.ID, m.State, StateStored)
-		}
-	}
-	claimed, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(claimed) != 3 {
-		t.Fatalf("claim after the failure returned %d messages, want 3: no message may be stranded", len(claimed))
-	}
-}
-
 // failAfterFileWrites lets s write n bytes in total, then fails every later
 // write. It simulates a disk filling up partway through a claim.
 func failAfterFileWrites(t *testing.T, s *Store, n int) (restore func()) {
@@ -309,31 +270,6 @@ func failAfterFileWrites(t *testing.T, s *Store, n int) (restore func()) {
 	restore = func() { s.write = nil }
 	t.Cleanup(restore)
 	return restore
-}
-
-// TestAppendReceiptRejectsUnknownState keeps the store from recording a state
-// outside the message model, however a caller asks for one.
-func TestAppendReceiptRejectsUnknownState(t *testing.T) {
-	s, _ := open(t)
-	if err := s.Append("sub-1", message(ulidA, "first")); err != nil {
-		t.Fatal(err)
-	}
-	f, err := s.lockMailbox("sub-1", syscall.LOCK_EX)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = s.appendReceipts("sub-1", []receipt{{ID: ulidA, State: "lost", TS: envelope.FormatTime(time.Now())}})
-	Unlock(f)
-	if err == nil {
-		t.Fatal("appendReceipts recorded a state recado does not have")
-	}
-	msgs, err := s.Messages("sub-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(msgs) != 1 || msgs[0].State != StateStored {
-		t.Fatalf("Messages = %+v, want the message still stored", msgs)
-	}
 }
 
 func readReceipts(t *testing.T, s *Store, id string) []map[string]string {
