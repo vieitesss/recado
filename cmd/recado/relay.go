@@ -24,7 +24,6 @@ func (a *app) sender() (relay.Sender, error) {
 	return relay.Sender{Delivery: svc, Start: a.startRelay}, nil
 }
 
-// startDetachedRelay lets tests avoid starting a subprocess.
 func (a *app) startDetachedRelay(root, machine string) error {
 	if a.startRelay != nil {
 		return a.startRelay(machine)
@@ -32,9 +31,6 @@ func (a *app) startDetachedRelay(root, machine string) error {
 	return relay.Start(root, machine)
 }
 
-// enrollConfiguredMachines records a live local agent for every configured
-// machine and starts each relay whose lock is free. Enrollment failures do not
-// fail the hook that triggered them.
 func (a *app) enrollConfiguredMachines(svc *deliver.Service, id string) {
 	if svc.Machines == nil {
 		return
@@ -48,8 +44,6 @@ func (a *app) enrollConfiguredMachines(svc *deliver.Service, id string) {
 	}
 }
 
-// enrollMachineForCaller records the local agent named by RECADO_ADDR, when it
-// is live, as a sender for machine and starts the relay if its lock is free.
 func (a *app) enrollMachineForCaller(machine string) {
 	self, ok, err := envAddr()
 	if err != nil || !ok || !self.IsLocal() {

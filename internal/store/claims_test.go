@@ -173,7 +173,6 @@ func TestMessagesCarryTheirMailboxShortID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The two ids share their last four characters, so each needs one more.
 	if len(msgs) != 2 || msgs[0].Short != "5v6t7" || msgs[1].Short != "4v6t7" {
 		t.Fatalf("Messages = %+v, want each message to carry its own short id", msgs)
 	}
@@ -189,7 +188,6 @@ func TestAppendRepairsATornTrailingInboxRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// What a writer that crashed mid-append leaves behind.
 	if _, err := f.WriteString(`{"v":1,"id":"01JB`); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +227,6 @@ func TestAppendReceiptRepairsATornTrailingRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Releasing appends another receipt; it must repair the torn one first.
 	if err := s.Release("sub-1", ulidA); err != nil {
 		t.Fatal(err)
 	}
@@ -242,8 +239,6 @@ func TestAppendReceiptRepairsATornTrailingRecord(t *testing.T) {
 	}
 }
 
-// failAfterFileWrites lets s write n bytes in total, then fails every later
-// write. It simulates a disk filling up partway through a claim.
 func failAfterFileWrites(t *testing.T, s *Store, n int) (restore func()) {
 	t.Helper()
 	written := 0

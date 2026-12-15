@@ -17,7 +17,7 @@ import (
 func TestMachineCommands(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	a, _ := newTestApp(t, false)
-	a.Machines = nil // exercise the XDG registry
+	a.Machines = nil
 	added := decode[machine.Machine](t, mustExec(t, a, "", "machine", "add", "rpi", "ssh", "pi@rpi", "--json"))
 	if added.Name != "rpi" || added.Kind != "ssh" || added.Target != "pi@rpi" {
 		t.Fatalf("machine add --json = %+v", added)
@@ -90,7 +90,6 @@ func TestMachineConcurrentAddsAcrossProcesses(t *testing.T) {
 	}
 }
 
-// The transport invokes the test binary as a separate remote recado process.
 func TestRemoteDeliverHelper(t *testing.T) {
 	if os.Getenv("RECADO_TEST_REMOTE") != "1" {
 		return
@@ -112,7 +111,6 @@ func TestRemoteDeliverHelper(t *testing.T) {
 	os.Exit(0)
 }
 
-// remoteTestRegistry runs remote commands in a separate test process.
 func remoteTestRegistry(t *testing.T) *machine.Registry {
 	t.Helper()
 	r := &machine.Registry{Path: filepath.Join(t.TempDir(), "machines.toml"), Kinds: map[string]machine.Kind{
@@ -168,7 +166,6 @@ func TestRemoteSendDeliversRewrittenEnvelope(t *testing.T) {
 	}
 }
 
-// registerNamed registers an agent entry with a readable name on a remote app.
 func registerNamed(t *testing.T, a *app, id, name, cwd string) {
 	t.Helper()
 	st, err := a.store()
@@ -227,7 +224,7 @@ func TestSendUnknownMachineListsNames(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("RECADO_ADDR", "manager")
 	a, _ := newTestApp(t, false)
-	a.Machines = nil // use this test's XDG registry for both machine add and send
+	a.Machines = nil
 	mustExec(t, a, "", "machine", "add", "web", "docker", "web")
 	mustExec(t, a, "", "machine", "add", "rpi", "ssh", "rpi")
 	_, err := exec(t, a, "", "send", "nas/worker", "hello")
@@ -258,7 +255,7 @@ func TestMissingRemoteRecadoFailsImmediately(t *testing.T) {
 func TestMachineAddRejectsInvalidArgumentsAsUsage(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	a, _ := newTestApp(t, false)
-	a.Machines = nil // exercise the XDG registry
+	a.Machines = nil
 	for _, args := range [][]string{{"local", "ssh", "host"}, {"rpi", "bad", "host"}, {"rpi", "ssh", "-oBad"}} {
 		_, err := exec(t, a, "", append([]string{"machine", "add"}, args...)...)
 		if exitCode(err) != 2 {

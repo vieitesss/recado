@@ -103,7 +103,7 @@ func (s *Store) Register(a Agent) error {
 // already retired is left alone.
 func (s *Store) RetireOthers(pid int, harnessName, keepID string) error {
 	if pid <= 0 {
-		return nil // no process identity, so nothing is superseded
+		return nil
 	}
 	agents, err := s.List()
 	if err != nil {

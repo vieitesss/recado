@@ -54,8 +54,6 @@ func RemoteFailure(machine string, err error, stderr string) error {
 	return fmt.Errorf("machine %q transport failed: %w", machine, err)
 }
 
-// deliverRemote sends one rewritten envelope over the configured transport.
-// A successful remote deliver reports the recipient's short id and push state.
 func (s *Service) deliverRemote(env envelope.Envelope, from, to addr.Address) (Result, error) {
 	cmd, err := RemoteCommand(s.Machines, to.Machine, "deliver", "--json")
 	if err != nil {
@@ -97,9 +95,6 @@ func (s *Service) deliverRemote(env envelope.Envelope, from, to addr.Address) (R
 	if len(response.Delivered) != 1 || response.Delivered[0].ID != env.ID || response.Delivered[0].Short == "" {
 		return Result{}, fmt.Errorf("machine %q: invalid deliver response", to.Machine)
 	}
-	// A recipient name is resolved on the machine that owns the registry, so
-	// the remote may report another id than the one asked for. It must still
-	// be one on that machine.
 	if delivered, err := addr.Parse(response.Delivered[0].To); err != nil || !delivered.IsLocal() {
 		return Result{}, fmt.Errorf("machine %q: invalid deliver response", to.Machine)
 	}

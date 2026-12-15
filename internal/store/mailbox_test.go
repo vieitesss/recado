@@ -13,8 +13,6 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
-// Two ULIDs that share their last four characters, so their short ids must be
-// one character longer. Differing at index 21 keeps the rest identical.
 const (
 	ulidA = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
 	ulidB = "01JB7Q4W2Z6ZC9M1Z3X4Y4V6T7"
@@ -158,9 +156,9 @@ func TestShortIDIsShortestUniqueSuffix(t *testing.T) {
 	}
 
 	for _, c := range []struct{ id, want string }{
-		{ulidA, "5v6t7"}, // ulidB shares the last four characters
+		{ulidA, "5v6t7"},
 		{ulidB, "4v6t7"},
-		{ulidC, "w6t7"}, // unique in four
+		{ulidC, "w6t7"},
 	} {
 		got, err := s.ShortID("sub-1", c.id)
 		if err != nil {

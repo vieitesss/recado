@@ -209,8 +209,6 @@ func TestHookTurnStartMarksHeldMessagesReadAndUsesAdapterResponse(t *testing.T) 
 
 	out.Reset()
 	plan.WriteResponse = nil
-	// Without an adapter response a turn start still answers in the standard
-	// format, with nothing drained: shims read every hook's output.
 	standard := func(w io.Writer, pushed, pending []store.Message, json bool) error {
 		_, err := fmt.Fprintf(w, "standard pushed=%d pending=%d json=%t\n", len(pushed), len(pending), json)
 		return err
@@ -308,7 +306,6 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 		t.Fatalf("pushes = %+v, %v; want none while the session is busy", pushes, err)
 	}
 
-	// The next turn end is the one channel that hands the backlog over.
 	var out bytes.Buffer
 	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", HoldTurn: true}, &out, false, writePending); err != nil {
 		t.Fatal(err)
@@ -451,10 +448,6 @@ func TestHookSessionStartKeepsTheIDsOfAProcessThatServesSeveralSessions(t *testi
 	}
 }
 
-// TestCodexSessionsShareTheAppServerPIDWithoutRetiringEachOther drives the real
-// adapter through the delivery service. Codex spawns every session's hooks from
-// one app-server, so the sessions record the same pid: a new session id must
-// leave the other live, or two terminals retire each other's mailboxes.
 func TestCodexSessionsShareTheAppServerPIDWithoutRetiringEachOther(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
 	if err != nil {

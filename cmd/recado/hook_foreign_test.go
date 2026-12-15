@@ -12,11 +12,8 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// foreignConvID is the conversation id Antigravity exports to hook input.
 const foreignConvID = "1208f8ee-309e-4f0b-bf0c-6a0aa1262060"
 
-// newForeignApp is an app holding Pi, Claude Code and Antigravity, so a test can
-// run one harness as the child of a parent that exported its own identity.
 func newForeignApp(t *testing.T) (*app, string) {
 	t.Helper()
 	for _, name := range []string{
@@ -52,16 +49,10 @@ func newForeignApp(t *testing.T) (*app, string) {
 	}, pushLog
 }
 
-// TestForeignHarnessHookLeavesTheParentAgentAlone: a harness exports
-// RECADO_HARNESS and RECADO_ADDR to everything it spawns, so a harness started
-// as a child inherits the parent's identity. Its hooks must register and drain
-// the child's own session instead of overwriting the parent's entry and taking
-// the parent's messages.
 func TestForeignHarnessHookLeavesTheParentAgentAlone(t *testing.T) {
 	a, pushLog := newForeignApp(t)
 	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
 
-	// A live Pi Manager reports itself busy and has a message waiting.
 	t.Setenv("RECADO_HARNESS", "pi")
 	t.Setenv("RECADO_ADDR", "pi-manager")
 	mustExec(t, a, "", "hook", "pi", "session-start")
@@ -70,8 +61,6 @@ func TestForeignHarnessHookLeavesTheParentAgentAlone(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(strings.Fields(mustExec(t, a, "", "ask", "pi-manager", "still there?"))[0])
 
-	// The Manager runs `agy`, which inherits the Pi identity and reports its own
-	// conversation.
 	t.Setenv("RECADO_HARNESS", "pi")
 	t.Setenv("RECADO_ADDR", "pi-manager")
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", foreignConvID)
@@ -82,7 +71,6 @@ func TestForeignHarnessHookLeavesTheParentAgentAlone(t *testing.T) {
 	stop := fmt.Sprintf(`{"conversationId":%q,"terminationReason":"NO_TOOL_CALL"}`, foreignConvID)
 	mustExec(t, a, stop, "hook", "agy", "turn-end", "--hold")
 
-	// The child registered under its own id and harness.
 	st, err := a.store()
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +83,6 @@ func TestForeignHarnessHookLeavesTheParentAgentAlone(t *testing.T) {
 		t.Errorf("child harness = %q, want agy", child.Harness)
 	}
 
-	// The Manager's entry still belongs to Pi and is still busy.
 	mgr, err := st.Lookup("pi-manager")
 	if err != nil {
 		t.Fatal(err)
@@ -107,20 +94,15 @@ func TestForeignHarnessHookLeavesTheParentAgentAlone(t *testing.T) {
 		t.Errorf("the agy hook rewrote the Pi agent's state to %q, want busy", mgr.State)
 	}
 
-	// The Manager's question is still waiting for the Manager.
 	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" stored" {
 		t.Errorf("the Manager's message after the agy hooks = %q, want it still stored", got)
 	}
 
-	// Nothing was pushed into the parent's session on the child's behalf.
 	if data, err := os.ReadFile(pushLog); err == nil {
 		t.Errorf("the agy hooks pushed through agentapi: %q", data)
 	}
 }
 
-// TestForeignHarnessClaudeHookUsesItsOwnSessionID: Claude Code names its session
-// in the hook input, so an inherited address from a parent does not become the
-// agent its hooks register and drain.
 func TestForeignHarnessClaudeHookUsesItsOwnSessionID(t *testing.T) {
 	a, _ := newForeignApp(t)
 	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
@@ -131,8 +113,6 @@ func TestForeignHarnessClaudeHookUsesItsOwnSessionID(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(strings.Fields(mustExec(t, a, "", "ask", "pi-manager", "still there?"))[0])
 
-	// Claude Code starts as the Manager's child and inherits its identity, but
-	// its hook input names the session it really runs.
 	input := `{"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee","cwd":"/tmp/child-repo"}`
 	t.Setenv("RECADO_HARNESS", "pi")
 	t.Setenv("RECADO_ADDR", "pi-manager")
@@ -161,8 +141,6 @@ func TestForeignHarnessClaudeHookUsesItsOwnSessionID(t *testing.T) {
 	}
 }
 
-// TestLauncherAddressOverridesTheHarnessSession: a launcher that names the
-// agent keeps that name, whether or not it also declares the harness it runs.
 func TestLauncherAddressOverridesTheHarnessSession(t *testing.T) {
 	for _, marker := range []string{"", "agy"} {
 		t.Run("marker="+marker, func(t *testing.T) {
@@ -186,9 +164,6 @@ func TestLauncherAddressOverridesTheHarnessSession(t *testing.T) {
 	}
 }
 
-// TestWhoamiPrefersAHarnessThatSeesTheSession: RECADO_HARNESS names the harness
-// that exported the environment, not necessarily the one hosting this process.
-// When another harness natively reports the session, that id is ours.
 func TestWhoamiPrefersAHarnessThatSeesTheSession(t *testing.T) {
 	a, _ := newForeignApp(t)
 
@@ -199,15 +174,11 @@ func TestWhoamiPrefersAHarnessThatSeesTheSession(t *testing.T) {
 		t.Errorf("whoami inside a child agy = %q, want the conversation id", got)
 	}
 
-	// The parent's own shell has no other harness to ask, so the exported
-	// address stays.
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
 	if got := strings.TrimSpace(mustExec(t, a, "", "whoami")); got != "recado://local/pi-manager" {
 		t.Errorf("whoami outside agy = %q, want the exported address", got)
 	}
 
-	// A launcher's address outranks a detected harness session, whether or not
-	// the launcher also names that harness.
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", foreignConvID)
 	t.Setenv("RECADO_ADDR", "subagent-1")
 	for _, marker := range []string{"", "agy"} {
@@ -218,9 +189,6 @@ func TestWhoamiPrefersAHarnessThatSeesTheSession(t *testing.T) {
 	}
 }
 
-// TestForeignMalformedAddrIsIgnored: a malformed or remote RECADO_ADDR
-// inherited from a foreign harness is ignored by both hook and whoami rather
-// than failing before the child harness can identify its own session.
 func TestForeignMalformedAddrIsIgnored(t *testing.T) {
 	for _, bad := range []string{"Nope!", "rpi/pi-manager"} {
 		t.Run("addr="+bad, func(t *testing.T) {
@@ -256,9 +224,6 @@ func TestForeignMalformedAddrIsIgnored(t *testing.T) {
 	}
 }
 
-// TestHookRefusesAnotherHarnessLiveAgent: a hook may not handle an agent id a
-// different harness's live session owns: registering would take that session's
-// entry and mailbox over.
 func TestHookRefusesAnotherHarnessLiveAgent(t *testing.T) {
 	a, _ := newForeignApp(t)
 	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
@@ -271,8 +236,6 @@ func TestHookRefusesAnotherHarnessLiveAgent(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(strings.Fields(mustExec(t, a, "", "ask", "worker", "waiting"))[0])
 
-	// A Claude Code hook claims the live Pi id; Claude's hooks fail open, so the
-	// session keeps going while recado refuses the takeover.
 	t.Setenv("RECADO_HARNESS", "claude")
 	t.Setenv("RECADO_ADDR", "worker")
 	for _, args := range [][]string{
@@ -305,7 +268,6 @@ func TestHookRefusesAnotherHarnessLiveAgent(t *testing.T) {
 		t.Errorf("after the refused hooks, status = %q; want the message still stored", got)
 	}
 
-	// Once the owning session is gone, its id belongs to whoever claims it next.
 	mgr.PID = deadPID
 	if err := st.Register(mgr); err != nil {
 		t.Fatal(err)

@@ -35,7 +35,6 @@ func TestRemoteSendStartsRelayAndReturnsReply(t *testing.T) {
 	if err = remote.Register(store.Agent{ID: "worker"}); err != nil {
 		t.Fatal(err)
 	}
-	// The first follow drops; the detached relay must reconnect over the same transport.
 	script := fmt.Sprintf(`#!/bin/sh
 while [ "$#" -gt 0 ]; do
   case "$1" in

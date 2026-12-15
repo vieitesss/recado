@@ -180,7 +180,6 @@ func TestDrainDeliversStoredMessagesInOrder(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
 
-	// Stored while the agent was busy, as a mid-turn send leaves them.
 	for _, body := range []string{"first", "second"} {
 		if err := f.st.Append("worker", f.env(t, "asker", "worker", envelope.KindMessage, body, nil)); err != nil {
 			t.Fatal(err)
@@ -426,13 +425,12 @@ func TestReplyToUnknownID(t *testing.T) {
 }
 
 func TestDeliverPushesOlderStoredMessagesFirst(t *testing.T) {
-	f := setup(t, false) // this harness cannot queue mid-turn
+	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	older := f.env(t, "asker", "worker", envelope.KindMessage, "older", nil)
 	if err := f.st.Append("worker", older); err != nil {
 		t.Fatal(err)
 	}
-	// The agent is idle now, but an older message is still stored.
 	if err := f.st.SetState("worker", store.AgentIdle); err != nil {
 		t.Fatal(err)
 	}
@@ -458,8 +456,6 @@ func TestDeliverPushesOlderStoredMessagesFirst(t *testing.T) {
 	}
 }
 
-// gatedHarness is a Fake whose Push blocks until release, so a test can hold a
-// delivery in flight. failFirst rejects the first push after release.
 type gatedHarness struct {
 	harness.Fake
 	started   chan struct{}
@@ -524,8 +520,6 @@ func TestTurnEndWaitsForInFlightFailedPush(t *testing.T) {
 
 	select {
 	case got := <-turnEnd:
-		// The turn end ran while the failed push was still in flight: the
-		// agent goes idle with the message stranded in stored.
 		close(h.release)
 		if err := <-delivered; err != nil {
 			t.Fatal(err)
@@ -534,7 +528,6 @@ func TestTurnEndWaitsForInFlightFailedPush(t *testing.T) {
 			t.Fatalf("the turn-end drain delivered %d messages, want the one released by the failed push", len(got.drained.Pushed)+len(got.drained.Pending))
 		}
 	case <-time.After(200 * time.Millisecond):
-		// The turn end waited for the delivery, so it sees the released message.
 		close(h.release)
 		if err := <-delivered; err != nil {
 			t.Fatal(err)
@@ -549,8 +542,6 @@ func TestTurnEndWaitsForInFlightFailedPush(t *testing.T) {
 	}
 }
 
-// queueGate is a harness whose QueuesWhileBusy blocks, so a test can hold a
-// delivery between reading the recipient's state and pushing.
 type queueGate struct {
 	harness.Fake
 	entered chan struct{}
@@ -590,8 +581,6 @@ func TestTurnStartWaitsForInFlightDelivery(t *testing.T) {
 
 	select {
 	case err := <-turnDone:
-		// The old code recorded busy while the delivery was still deciding,
-		// then pushed to a harness that cannot take messages mid-turn.
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -603,8 +592,6 @@ func TestTurnStartWaitsForInFlightDelivery(t *testing.T) {
 			t.Fatalf("pushes = %d, %v; a non-queueing harness was pushed to after turn-start recorded busy", len(pushes), err)
 		}
 	case <-time.After(200 * time.Millisecond):
-		// The turn start waited for the delivery to finish, which is ordered
-		// before the turn; releasing the gate lets the push complete.
 		close(h.resume)
 		if err := <-delivered; err != nil {
 			t.Fatal(err)
@@ -641,7 +628,6 @@ func TestDeliverRendersTheMessageForTheRecipient(t *testing.T) {
 func TestDrainReportsEachMessageItHandedOver(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
-	// Stored while the agent was busy, as a mid-turn send leaves them.
 	var second string
 	for _, body := range []string{"first", "second"} {
 		env := f.env(t, "asker", "worker", envelope.KindMessage, body, nil)
@@ -652,7 +638,7 @@ func TestDrainReportsEachMessageItHandedOver(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.fake.FailAfter = 2 // the first message is written, the second is rejected
+	f.fake.FailAfter = 2
 
 	drained, err := f.svc.drain("worker")
 	if err != nil {
@@ -672,7 +658,6 @@ func TestDrainReportsEachMessageItHandedOver(t *testing.T) {
 		t.Fatalf("pushes = %+v, want only the first message", pushes)
 	}
 
-	// The next drain retries only the rejected message, never the pushed prefix.
 	f.fake.FailAfter = 0
 	again, err := f.svc.drain("worker")
 	if err != nil {
@@ -691,7 +676,7 @@ func TestDrainReportsEachMessageItHandedOver(t *testing.T) {
 }
 
 func TestDrainLeavesMessagesForABusyNonQueueingHarness(t *testing.T) {
-	f := setup(t, false) // cannot take a message mid-turn
+	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil)); err != nil {
 		t.Fatal(err)

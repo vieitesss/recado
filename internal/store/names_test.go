@@ -15,7 +15,6 @@ func TestDeriveNameFromGitRoot(t *testing.T) {
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A worktree marks its root with a .git file, not a directory.
 	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: /elsewhere\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +53,6 @@ func TestDeriveNameSanitises(t *testing.T) {
 	}
 }
 
-// agent builds a registry entry without writing it.
 func agent(id, name string, pid int) Agent {
 	return Agent{ID: id, Name: name, Harness: "fake", PID: pid, CWD: "/work/" + id, Started: time.Now().UTC()}
 }
@@ -63,7 +61,7 @@ func TestNamesSuffixLiveAgentsSharingABase(t *testing.T) {
 	agents := []Agent{
 		agent("sub-4123", "sb", os.Getpid()),
 		agent("sub-4188", "sb", os.Getpid()),
-		agent("sub-9999", "sb", deadPID), // gone: shows its base, forces no suffix
+		agent("sub-9999", "sb", deadPID),
 		agent("manager-1", "manager", os.Getpid()),
 		agent("nameless", "", os.Getpid()),
 	}
@@ -116,7 +114,6 @@ func TestDisplayedNameIsNotStored(t *testing.T) {
 
 func TestResolveRecipientExactIDWins(t *testing.T) {
 	s, _ := open(t)
-	// A gone entry whose id is someone else's name still wins: ids are exact.
 	if err := s.Register(agent("sb", "old", deadPID)); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +163,6 @@ func TestResolveRecipientAmbiguousName(t *testing.T) {
 		t.Errorf("ambiguity error = %q, want each match as name id cwd", err)
 	}
 
-	// The displayed form names exactly one agent.
 	got, err := s.ResolveRecipient("sb-23")
 	if err != nil {
 		t.Fatalf("ResolveRecipient(sb-23): %v", err)
@@ -188,7 +184,6 @@ func TestResolveRecipientByIDPrefix(t *testing.T) {
 	if got.ID != "01a20e40-6e38-7366-a2f5-a1375264f7d4" {
 		t.Errorf("ResolveRecipient(01a20e40) = %q, want full id", got.ID)
 	}
-	// Queries shorter than 4 characters do not prefix-match.
 	if _, err := s.ResolveRecipient("01a"); !errors.Is(err, ErrUnknownAgent) {
 		t.Errorf("ResolveRecipient(01a) = %v, want ErrUnknownAgent", err)
 	}
@@ -241,7 +236,6 @@ func TestResolveRecipientIDPrefixPrefersLiveOverGone(t *testing.T) {
 	if got.ID != "01a20e40-live" {
 		t.Errorf("ResolveRecipient(01a20e40) = %q, want live agent 01a20e40-live", got.ID)
 	}
-	// When only a gone agent matches uniquely, it still resolves.
 	got, err = s.ResolveRecipient("dead")
 	if err != nil {
 		t.Fatalf("ResolveRecipient(dead): %v", err)
