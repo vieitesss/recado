@@ -33,7 +33,9 @@ type Kind func(target string) []string
 
 func DefaultKinds() map[string]Kind {
 	return map[string]Kind{
-		"ssh":    func(t string) []string { return []string{"ssh", "-o", "BatchMode=yes", t} },
+		"ssh": func(t string) []string {
+			return []string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", t}
+		},
 		"docker": func(t string) []string { return []string{"docker", "exec", "-i", t} },
 		"podman": func(t string) []string { return []string{"podman", "exec", "-i", t} },
 	}

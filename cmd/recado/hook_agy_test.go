@@ -35,8 +35,10 @@ func newAgyApp(t *testing.T) (*app, string, string) {
 		t.Fatal(err)
 	}
 	a := &app{
-		Root:      filepath.Join(t.TempDir(), "state"),
-		Harnesses: harness.Set{&harness.Agy{Home: home, AgentAPI: stub}},
+		Root:       filepath.Join(t.TempDir(), "state"),
+		Harnesses:  harness.Set{&harness.Agy{Home: home, AgentAPI: stub}},
+		Machines:   testMachines(t),
+		startRelay: testRelayStarter,
 	}
 	return a, filepath.Join(home, ".gemini", "config", "hooks.json"), pushLog
 }

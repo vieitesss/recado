@@ -32,14 +32,23 @@ func TestRemoteSendStartsRelayAndReturnsReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = local.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
 	if err = remote.Register(store.Agent{ID: "worker"}); err != nil {
 		t.Fatal(err)
 	}
 	// The first follow drops; the detached relay must reconnect over the same transport.
-	script := fmt.Sprintf("#!/bin/sh\nshift 3\nif [ \"$2\" = outbox ] && [ ! -e %q ]; then touch %q; exit 1; fi\nunset RECADO_STATE_DIR\nexport XDG_STATE_HOME=%q\nexec \"$@\"\n", filepath.Join(dir, "dropped"), filepath.Join(dir, "dropped"), remoteHome)
+	script := fmt.Sprintf(`#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) shift 2 ;;
+    *) break ;;
+  esac
+done
+shift
+if [ "$2" = outbox ] && [ ! -e %q ]; then touch %q; exit 1; fi
+unset RECADO_STATE_DIR
+export XDG_STATE_HOME=%q
+exec "$@"
+`, filepath.Join(dir, "dropped"), filepath.Join(dir, "dropped"), remoteHome)
 	if err = os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +66,9 @@ func TestRemoteSendStartsRelayAndReturnsReply(t *testing.T) {
 		return string(out)
 	}
 	run(env, "machine", "add", "rpi", "ssh", "rpi")
+	if err = local.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
 	run(env, "send", "rpi/worker", "question", "--kind", "question")
 	run(env, "send", "rpi/worker", "follow up")
 	remoteMsgs, err := remote.Messages("worker")

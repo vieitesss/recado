@@ -67,23 +67,28 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 	if err != nil {
 		return err
 	}
-	st, err := a.store()
-	if err != nil {
-		return err
-	}
 	reg := a.registry(h, id)
 	if plan.Event == "session-start" {
 		if reg.Endpoint, err = cmd.Flags().GetString("endpoint"); err != nil {
 			return err
 		}
 	}
-	svc := &deliver.Service{Store: st, Harnesses: a.Harnesses}
+	svc, err := a.service()
+	if err != nil {
+		return err
+	}
 	err = svc.Hook(reg, plan, cmd.OutOrStdout(), jsonFlag(cmd), printDrained)
 	var unknown deliver.UnknownHookEvent
 	if errors.As(err, &unknown) {
 		return usage(deliver.UnknownHookEvent(req.Event))
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if plan.Event == "session-start" {
+		a.enrollConfiguredMachines(svc, id)
+	}
+	return nil
 }
 
 // hookAgent is the agent id a hook runs for: RECADO_ADDR, the harness's

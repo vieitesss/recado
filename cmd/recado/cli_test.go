@@ -42,6 +42,13 @@ func rexStub(ls string, sessions map[string]string) func(...string) ([]byte, err
 	}
 }
 
+func testMachines(t *testing.T) *machine.Registry {
+	t.Helper()
+	return &machine.Registry{Path: filepath.Join(t.TempDir(), "recado", "machines.toml"), Kinds: machine.DefaultKinds()}
+}
+
+func testRelayStarter(string) error { return nil }
+
 func newTestApp(t *testing.T, queues bool) (*app, *harness.Fake) {
 	t.Helper()
 	// The suite may run inside a shim, which exports its own harness and
@@ -51,8 +58,8 @@ func newTestApp(t *testing.T, queues bool) (*app, *harness.Fake) {
 	return &app{
 		Root:       filepath.Join(t.TempDir(), "state"),
 		Harnesses:  harness.Set{fake},
-		Machines:   &machine.Registry{Path: filepath.Join(t.TempDir(), "recado", "machines.toml"), Kinds: machine.DefaultKinds()},
-		startRelay: func(string) error { return nil },
+		Machines:   testMachines(t),
+		startRelay: testRelayStarter,
 	}, fake
 }
 

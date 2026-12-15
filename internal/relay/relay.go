@@ -154,26 +154,39 @@ func Run(ctx context.Context, svc *deliver.Service, machine string) (resultErr e
 	if err != nil {
 		return err
 	}
+	// idle releases the instance lock while holding the senders lock, so a
+	// sender enrollment cannot race the final check. requireEnrolled stops a
+	// relay whose recorded senders are all dead even before it catches up;
+	// without it a manual relay with no recorded senders drains once and exits
+	// at the watermark.
+	idle := func(requireEnrolled bool) (bool, error) {
+		f, err := store.LockFile(base+".senders", os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
+		if err != nil {
+			return false, err
+		}
+		defer store.Unlock(f)
+		enrolled, live, err := liveSenders(f, svc.Store)
+		if err != nil {
+			return false, err
+		}
+		if live || (requireEnrolled && !enrolled) {
+			return false, nil
+		}
+		store.Unlock(lock)
+		lock = nil
+		return true, nil
+	}
 	delay := 200 * time.Millisecond
 	for {
-		idle, progressed, err := pull(ctx, svc, machine, host, base, &cursor, log, func() (bool, error) {
-			f, err := store.LockFile(base+".senders", os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
-			if err != nil {
-				return false, err
-			}
-			defer store.Unlock(f)
-			live, err := liveSenders(f, svc.Store)
-			if err != nil {
-				return false, err
-			}
-			if !live {
-				store.Unlock(lock)
-				lock = nil
-				return true, nil
-			}
-			return false, nil
-		})
-		if idle || ctx.Err() != nil {
+		idleNow, err := idle(true)
+		if err != nil {
+			return err
+		}
+		if idleNow {
+			return nil
+		}
+		done, progressed, err := pull(ctx, svc, machine, host, base, &cursor, log, func() (bool, error) { return idle(false) })
+		if done || ctx.Err() != nil {
 			return nil
 		}
 		if err != nil {
@@ -194,32 +207,33 @@ func Run(ctx context.Context, svc *deliver.Service, machine string) (resultErr e
 	}
 }
 
-func liveSenders(f *os.File, st *store.Store) (bool, error) {
+func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false, err
+		return false, false, err
 	}
 	r := bufio.NewReader(f)
 	for {
 		line, err := r.ReadString('\n')
 		if errors.Is(err, io.EOF) {
-			return false, nil // a trailing partial record is not a sender
+			return enrolled, false, nil // a trailing partial record is not a sender
 		}
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if !addr.ValidID(id) {
-			return false, fmt.Errorf("invalid sender %q", id)
+			return false, false, fmt.Errorf("invalid sender %q", id)
 		}
+		enrolled = true
 		a, err := st.Lookup(id)
 		if errors.Is(err, store.ErrUnknownAgent) {
 			continue
 		}
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		if a.Live() {
-			return true, nil
+			return true, true, nil
 		}
 	}
 }

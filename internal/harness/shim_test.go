@@ -365,10 +365,11 @@ func realRecado(t *testing.T, root string) (string, func(string, string, ...stri
 		t.Fatalf("build recado: %v\n%s", err, out)
 	}
 	state := filepath.Join(root, "state")
+	config := filepath.Join(root, "config")
 	run := func(agent, harness string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command(filepath.Join(bin, "recado"), args...)
-		cmd.Env = append(os.Environ(), "RECADO_STATE_DIR="+state, "RECADO_ADDR="+agent, "RECADO_HARNESS="+harness)
+		cmd.Env = append(os.Environ(), "RECADO_STATE_DIR="+state, "XDG_CONFIG_HOME="+config, "RECADO_ADDR="+agent, "RECADO_HARNESS="+harness)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("recado %v: %v\n%s", args, err, out)

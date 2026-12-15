@@ -47,6 +47,8 @@ func newForeignApp(t *testing.T) (*app, string) {
 			&harness.Claude{Home: home},
 			&harness.Agy{Home: home, AgentAPI: stub},
 		},
+		Machines:   testMachines(t),
+		startRelay: testRelayStarter,
 	}, pushLog
 }
 

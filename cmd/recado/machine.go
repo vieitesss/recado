@@ -28,6 +28,7 @@ func (a *app) newMachineCmd() *cobra.Command {
 			if err := r.Add(args[0], args[1], args[2]); err != nil {
 				return err
 			}
+			a.enrollMachineForCaller(args[0])
 			if jsonFlag(cmd) {
 				return printJSON(cmd.OutOrStdout(), machine.Machine{Name: args[0], Kind: args[1], Target: args[2]})
 			}
