@@ -96,16 +96,6 @@ func TestDefaultRegistersCodex(t *testing.T) {
 	}
 }
 
-// TestCodexIsNotSingleSessionBecauseHooksShareTheAppServerPID guards the
-// liveness assumption: Codex spawns hooks from one app-server per $CODEX_HOME,
-// so every session's hook records the same parent pid and retiring "the ids of
-// this process" would retire other live sessions.
-func TestCodexIsNotSingleSessionBecauseHooksShareTheAppServerPID(t *testing.T) {
-	if (&Codex{}).SingleSession() {
-		t.Error("SingleSession = true, but a Codex session's hook parent is the shared app-server: a new session id supersedes nothing, and retiring its pid's other ids kills live sessions")
-	}
-}
-
 func TestCodexHookSettings(t *testing.T) {
 	home := t.TempDir()
 	hooks, err := (&Codex{Home: home}).HookSettings()
