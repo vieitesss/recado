@@ -197,8 +197,8 @@ func TestAdapterOwnsHookDialect(t *testing.T) {
 	if !strings.HasPrefix(got, "NEXT: [recado] from sender") || !strings.Contains(got, "wait for the next turn") {
 		t.Fatalf("adapter response = %q", got)
 	}
-	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" queued" {
-		t.Fatalf("after response, status = %q; want queued", got)
+	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" read" {
+		t.Fatalf("after response, status = %q; want read: the response handed the message over", got)
 	}
 	if got := mustExec(t, a, "worker", "hook", "dialect", "finish"); got != "" {
 		t.Errorf("empty continuation response = %q", got)

@@ -130,6 +130,40 @@ func TestMarkQueuedRead(t *testing.T) {
 	}
 }
 
+func TestReconcileQueuedReadsOnlyWhatThePromptCarries(t *testing.T) {
+	s, _ := open(t)
+	for _, id := range []string{ulidA, ulidB} {
+		if err := s.Append("sub-1", message(id, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claimed, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 2 {
+		t.Fatalf("claimed = %d messages, want 2", len(claimed))
+	}
+	prompt := "Another session sent a message:\n" + envelope.Render(claimed[0].Envelope, claimed[0].Short) + "\nfooter"
+	if err := s.ReconcileQueued("sub-1", prompt); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgs[0].State != StateRead || msgs[1].State != StateStored {
+		t.Fatalf("states = %q, %q; want read then stored", msgs[0].State, msgs[1].State)
+	}
+	pending, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Envelope.ID != ulidB {
+		t.Fatalf("pending after reconcile = %+v, want only %s", pending, ulidB)
+	}
+}
+
 func TestMessagesCarryTheirMailboxShortID(t *testing.T) {
 	s, _ := open(t)
 	for _, id := range []string{ulidA, ulidB} {

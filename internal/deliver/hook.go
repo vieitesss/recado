@@ -65,7 +65,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 			return err
 		}
 		// A turn start drains nothing, but the shim still reads its answer.
-		if err := s.turnStart(id); err != nil {
+		if err := s.turnStart(id, plan.TurnPrompt); err != nil {
 			return err
 		}
 	case "turn-end":
@@ -95,6 +95,15 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	if err := write(out, drained.Pushed, drained.Pending, json); err != nil {
 		_ = s.release(id, drained.Pending)
 		return err
+	}
+	if plan.HoldTurn && len(drained.Pending) > 0 {
+		ids := make([]string, len(drained.Pending))
+		for i, msg := range drained.Pending {
+			ids[i] = msg.Envelope.ID
+		}
+		if err := s.Store.MarkRead(id, ids); err != nil {
+			return err
+		}
 	}
 	return nil
 }

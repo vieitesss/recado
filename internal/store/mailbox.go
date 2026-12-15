@@ -300,7 +300,7 @@ func (s *Store) Release(id, msgID string) error {
 }
 
 // MarkQueuedRead records read for every queued message: the harness reported
-// the turn started.
+// the turn started without naming the prompt it carried.
 func (s *Store) MarkQueuedRead(id string) error {
 	f, err := s.lockMailbox(id, syscall.LOCK_EX)
 	if err != nil {
@@ -320,6 +320,66 @@ func (s *Store) MarkQueuedRead(id string) error {
 		}
 	}
 	return nil
+}
+
+// MarkRead records read for the named queued messages: a Stop response handed
+// them to the continuation turn. Other queued messages are left alone.
+func (s *Store) MarkRead(id string, msgIDs []string) error {
+	if len(msgIDs) == 0 {
+		return nil
+	}
+	wanted := make(map[string]bool, len(msgIDs))
+	for _, msgID := range msgIDs {
+		wanted[msgID] = true
+	}
+	f, err := s.lockMailbox(id, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer Unlock(f)
+	msgs, err := s.messagesLocked(f, id)
+	if err != nil {
+		return err
+	}
+	ts := envelope.FormatTime(time.Now())
+	var receipts []receipt
+	for _, msg := range msgs {
+		if msg.State != StateQueued || !wanted[msg.Envelope.ID] {
+			continue
+		}
+		receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: StateRead, TS: ts})
+	}
+	return s.appendReceipts(id, receipts)
+}
+
+// ReconcileQueued records read for every queued message whose rendered text
+// the turn prompt contains, and returns the rest to stored so a later drain
+// hands them over. A harness whose push cannot confirm admission can leave a
+// queued message outside the turn that started; only what the prompt carries
+// reached the model.
+func (s *Store) ReconcileQueued(id, prompt string) error {
+	f, err := s.lockMailbox(id, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer Unlock(f)
+	msgs, err := s.messagesLocked(f, id)
+	if err != nil {
+		return err
+	}
+	ts := envelope.FormatTime(time.Now())
+	var receipts []receipt
+	for _, msg := range msgs {
+		if msg.State != StateQueued {
+			continue
+		}
+		state := StateStored
+		if strings.Contains(prompt, envelope.Render(msg.Envelope, msg.Short)) {
+			state = StateRead
+		}
+		receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: state, TS: ts})
+	}
+	return s.appendReceipts(id, receipts)
 }
 
 func resolve(msgs []Message, query string) (Message, error) {

@@ -93,7 +93,8 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 	plan := DefaultHook(req)
 	plan.Configure = func(agent *store.Agent) error { return c.start(agent, req.Env) }
 	var in struct {
-		SessionID string `json:"session_id"`
+		SessionID string  `json:"session_id"`
+		Prompt    *string `json:"prompt"`
 	}
 	if json.Unmarshal(input, &in) == nil {
 		// Claude names the session in every hook input. Shorten it to the id
@@ -104,6 +105,12 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		}
 		if addr.ValidID(id) {
 			plan.AgentID = id
+		}
+		// UserPromptSubmit names the prompt this turn carries. Claude Code
+		// also starts turns from task notifications without that hook, so a
+		// queued push outside this prompt must not be counted read.
+		if req.Event == "turn-start" && in.Prompt != nil {
+			plan.TurnPrompt = in.Prompt
 		}
 	}
 	return plan, nil

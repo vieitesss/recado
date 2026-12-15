@@ -209,10 +209,12 @@ func (s *Service) drainLocked(id string) (drainResult, error) {
 // hold drains id's mailbox without pushing anything, for a harness that hands
 // the messages to the agent itself. A turn-end hook is the case: the turn it
 // runs in is still running, so pushing would land the message inside that turn
-// instead of the next one. The messages come back claimed, in order, for the
-// caller to hand over; the agent is recorded idle when nothing was waiting.
-// That holds for the end of a turn a stop hook started too: recado's own
-// hand-over starts one, and leaving the agent busy then would strand every
+// instead of the next one. It returns every unread message in order: the
+// stored backlog and any queued message whose prompt never confirmed it, so a
+// push lost in a stale idle is handed back rather than stranded. A successful
+// response marks them read; the agent is recorded idle when nothing was
+// waiting. That holds for the end of a turn a stop hook started too: recado's
+// own hand-over starts one, and leaving the agent busy then would strand every
 // later message until a prompt, since no turn end would come to drain it. A
 // foreign stop hook that blocks again can make idle wrong, and a push then
 // lands in the running turn, which Claude Code takes at its next step.
@@ -225,7 +227,9 @@ func (s *Service) hold(id string) (drainResult, error) {
 	if _, err := s.Store.Lookup(id); err != nil {
 		return drainResult{}, err
 	}
-	msgs, err := s.Store.Mailbox(id, store.MailboxOptions{StoredOnly: true, Claim: true})
+	// Unread selects stored and queued: a queued message no turn prompt
+	// confirmed is still owed to the model, so Stop hands it back too.
+	msgs, err := s.Store.Mailbox(id, store.MailboxOptions{ExcludeRead: true, Claim: true})
 	if err != nil {
 		return drainResult{}, err
 	}
@@ -236,9 +240,13 @@ func (s *Service) hold(id string) (drainResult, error) {
 }
 
 // turnStart records that the harness started a turn: the agent is busy and
-// the messages handed over for this turn are read. It waits for an in-flight
-// delivery, so a non-queueing harness is never pushed to after this returns.
-func (s *Service) turnStart(id string) error {
+// the queued messages the turn carries are read. A harness whose hook reports
+// the prompt proves only those messages; ones it omits return to stored so a
+// later drain hands them over instead of losing them as read. Without a
+// reported prompt every queued message is assumed to belong to this turn. It
+// waits for an in-flight delivery, so a non-queueing harness is never pushed
+// to after this returns.
+func (s *Service) turnStart(id string, prompt *string) error {
 	release, err := s.Store.LockDelivery(id)
 	if err != nil {
 		return err
@@ -246,6 +254,9 @@ func (s *Service) turnStart(id string) error {
 	defer release()
 	if err := s.Store.SetState(id, store.AgentBusy); err != nil {
 		return err
+	}
+	if prompt != nil {
+		return s.Store.ReconcileQueued(id, *prompt)
 	}
 	return s.Store.MarkQueuedRead(id)
 }

@@ -745,7 +745,7 @@ func TestHoldHandsPendingMessagesBackWithoutPushing(t *testing.T) {
 	}
 
 	// The new turn marks them read, and a later hold finds nothing.
-	if err := f.svc.turnStart("worker"); err != nil {
+	if err := f.svc.turnStart("worker", nil); err != nil {
 		t.Fatal(err)
 	}
 	again, err := f.svc.hold("worker")
@@ -790,6 +790,9 @@ func TestHoldHandsOverAtEachTurnEnd(t *testing.T) {
 	if err != nil || len(held.Pending) != 1 || held.Pending[0].Envelope.Body != "first" {
 		t.Fatalf("first Hold = %+v, %v; want the first message handed over", held, err)
 	}
+	if err := f.st.MarkRead("worker", []string{held.Pending[0].Envelope.ID}); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "second", nil)); err != nil {
 		t.Fatal(err)
@@ -800,6 +803,9 @@ func TestHoldHandsOverAtEachTurnEnd(t *testing.T) {
 	}
 	if len(cont.Pending) != 1 || cont.Pending[0].Envelope.Body != "second" {
 		t.Fatalf("Hold = %+v, want the next message handed over by the continuation", cont)
+	}
+	if err := f.st.MarkRead("worker", []string{cont.Pending[0].Envelope.ID}); err != nil {
+		t.Fatal(err)
 	}
 	if agent, err := f.st.Lookup("worker"); err != nil || agent.State != store.AgentBusy {
 		t.Fatalf("agent state = %q, %v; want busy", agent.State, err)
