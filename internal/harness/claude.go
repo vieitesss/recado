@@ -39,22 +39,6 @@ type Claude struct {
 
 func (c *Claude) Name() string { return "claude" }
 
-// Detect reports the agent id when a Claude Code session prepared this process.
-func (c *Claude) Detect(env []string) (string, bool) {
-	if v, ok := lookupEnv(env, HarnessEnv); !ok || v != c.Name() {
-		return "", false
-	}
-	raw, ok := lookupEnv(env, "RECADO_ADDR")
-	if !ok {
-		return "", false
-	}
-	self, err := addr.Parse(raw)
-	if err != nil || !self.IsLocal() {
-		return "", false
-	}
-	return self.Agent, true
-}
-
 // QueuesWhileBusy reports Claude Code's limit: its socket hands a message to
 // the running turn at the next step, so recado never pushes mid-turn.
 func (c *Claude) QueuesWhileBusy() bool { return false }

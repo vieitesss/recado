@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/skill"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -31,22 +30,6 @@ type Pi struct {
 }
 
 func (p *Pi) Name() string { return "pi" }
-
-// Detect reports the agent id when a Pi extension prepared this process.
-func (p *Pi) Detect(env []string) (string, bool) {
-	if v, ok := lookupEnv(env, HarnessEnv); !ok || v != p.Name() {
-		return "", false
-	}
-	raw, ok := lookupEnv(env, "RECADO_ADDR")
-	if !ok {
-		return "", false
-	}
-	self, err := addr.Parse(raw)
-	if err != nil || !self.IsLocal() {
-		return "", false
-	}
-	return self.Agent, true
-}
 
 // QueuesWhileBusy reports Pi's promise: an extension message sent mid-turn is
 // queued and delivered as its own user turn once the running turn ends.

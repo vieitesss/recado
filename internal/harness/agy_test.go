@@ -11,7 +11,7 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-func TestAgyDetect(t *testing.T) {
+func TestAgySessionID(t *testing.T) {
 	agy := &Agy{}
 	cases := []struct {
 		name string
@@ -21,15 +21,14 @@ func TestAgyDetect(t *testing.T) {
 	}{
 		{"nothing", []string{"HOME=/tmp"}, "", false},
 		{"conversation uuid", []string{"ANTIGRAVITY_CONVERSATION_ID=1208f8ee-309e-4f0b-bf0c-6a0aa1262060"}, "1208f8ee", true},
-		{"explicit harness and addr", []string{"RECADO_HARNESS=agy", "RECADO_ADDR=subagent-build-1", "ANTIGRAVITY_CONVERSATION_ID=1208f8ee-309e-4f0b-bf0c-6a0aa1262060"}, "subagent-build-1", true},
-		{"other harness ignored when no conv id", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker"}, "", false},
 		{"invalid conv id", []string{"ANTIGRAVITY_CONVERSATION_ID=!!!"}, "", false},
+		{"other harness ignored when no conv id", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker"}, "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			id, ok := agy.Detect(c.env)
+			id, ok := agy.SessionID(c.env)
 			if id != c.want || ok != c.ok {
-				t.Errorf("Detect(%q) = %q, %v; want %q, %v", c.env, id, ok, c.want, c.ok)
+				t.Errorf("SessionID(%q) = %q, %v; want %q, %v", c.env, id, ok, c.want, c.ok)
 			}
 		})
 	}
@@ -333,7 +332,7 @@ func TestAgyHookDialect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := HookResponse{StopDecision: "continue", Empty: "{}"}
+			want := HookResponse{StopDecision: "continue", NonStop: "{}", EmptyStop: "{}"}
 			if plan.Response != want || plan.HoldTurn != tc.wantHold || plan.SkipDrain != tc.wantSkipDrain {
 				t.Errorf("plan = response %+v hold %v skip %v, want response %+v hold %v skip %v", plan.Response, plan.HoldTurn, plan.SkipDrain, want, tc.wantHold, tc.wantSkipDrain)
 			}

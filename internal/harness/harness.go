@@ -3,7 +3,6 @@ package harness
 
 import (
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -85,8 +84,6 @@ type Outgoing struct {
 // `recado hook <name> ...`.
 type Harness interface {
 	Name() string
-	// Detect reports the agent id when recado runs inside this harness.
-	Detect(env []string) (agentID string, ok bool)
 	// QueuesWhileBusy reports whether Push may run mid-turn.
 	QueuesWhileBusy() bool
 	// Push hands one message to the agent as a new user turn.
@@ -95,6 +92,14 @@ type Harness interface {
 	Shims() []Shim
 	// Check reports version and install health.
 	Check() error
+}
+
+// SessionSignal is the optional capability of a harness that names its Session
+// in the environment of the commands it spawns, without recado's own
+// RECADO_HARNESS and RECADO_ADDR. Antigravity exports
+// ANTIGRAVITY_CONVERSATION_ID and Codex CODEX_THREAD_ID.
+type SessionSignal interface {
+	SessionID(env []string) (agentID string, ok bool)
 }
 
 // Shim is one file a harness needs installed.
@@ -142,74 +147,4 @@ func (s Set) Lookup(name string) (Harness, bool) {
 		}
 	}
 	return nil, false
-}
-
-// Detect asks each harness in order whether recado runs inside it.
-func (s Set) Detect(env []string) (Harness, string, bool) {
-	return s.DetectOther(env, "")
-}
-
-// DetectOther asks each harness but the one named except whether recado runs
-// inside it. A shim exports its harness name and address to everything the
-// agent spawns, so a command inside a child harness first asks the harnesses
-// that natively recognise the session, and only then trusts the exported name.
-func (s Set) DetectOther(env []string, except string) (Harness, string, bool) {
-	return s.detectOther(env, except, os.Getppid(), processTable)
-}
-
-func (s Set) detectOther(env []string, except string, start int, table func() map[int]process) (Harness, string, bool) {
-	var found []detection
-	for _, h := range s {
-		if h.Name() == except {
-			continue
-		}
-		if id, ok := h.Detect(env); ok {
-			found = append(found, detection{harness: h, id: id})
-		}
-	}
-	switch len(found) {
-	case 0:
-		return nil, "", false
-	case 1:
-		return found[0].harness, found[0].id, true
-	}
-	innermost := found[0]
-	processAncestor(start, table(), func(command string) bool {
-		for _, d := range found {
-			if matchesHarnessProcess(d.harness.Name(), command) {
-				innermost = d
-				return true
-			}
-		}
-		return false
-	})
-	return innermost.harness, innermost.id, true
-}
-
-type detection struct {
-	harness Harness
-	id      string
-}
-
-var harnessProcesses = map[string]func(string) bool{
-	"pi":       func(command string) bool { return isProcess(command, "pi") },
-	"claude":   isClaudeProcess,
-	"opencode": func(command string) bool { return isProcess(command, "opencode") },
-	"agy":      isAgyProcess,
-	"codex":    func(command string) bool { return isProcess(command, "codex") },
-}
-
-func matchesHarnessProcess(name, command string) bool {
-	match, ok := harnessProcesses[name]
-	return ok && match(command)
-}
-
-func isProcess(command string, names ...string) bool {
-	base := filepath.Base(strings.TrimSpace(command))
-	for _, name := range names {
-		if base == name {
-			return true
-		}
-	}
-	return false
 }

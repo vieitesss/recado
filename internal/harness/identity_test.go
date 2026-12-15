@@ -1,0 +1,472 @@
+package harness
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/vieitesss/recado/internal/addr"
+)
+
+const (
+	identityConv    = "1208f8ee-309e-4f0b-bf0c-6a0aa1262060"
+	identityConvID  = "1208f8ee"
+	identityCodex   = "01a22336-0000-7000-8000-969a76713fa4"
+	identityCodexID = "76713fa4"
+)
+
+func TestIdentityWhoami(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		env     []string
+		want    addr.Address
+		wantErr string
+	}{
+		{
+			name:    "nothing names an Agent",
+			env:     []string{"HOME=/tmp"},
+			wantErr: "cannot tell which agent this is",
+		},
+		{
+			name: "launcher address with no marker",
+			env:  []string{"RECADO_ADDR=worker"},
+			want: addr.Local("worker"),
+		},
+		{
+			name:    "marker alone names no Agent",
+			env:     []string{"RECADO_HARNESS=pi"},
+			wantErr: "cannot tell which agent this is",
+		},
+		{
+			name: "own marker keeps the bare launcher address",
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker"},
+			want: addr.Local("worker"),
+		},
+		{
+			name: "own marker keeps the full launcher address",
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=recado://local/sub-7"},
+			want: addr.Local("sub-7"),
+		},
+		{
+			name: "another marker still leaves the launcher address standing",
+			env:  []string{"RECADO_HARNESS=claude", "RECADO_ADDR=worker"},
+			want: addr.Local("worker"),
+		},
+		{
+			name: "launcher address beats no marker's own native session",
+			env:  []string{"RECADO_ADDR=subagent-1", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local("subagent-1"),
+		},
+		{
+			name: "native session beats an inherited address under another marker",
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=pi-manager", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local(identityConvID),
+		},
+		{
+			name: "malformed inherited address is ignored when another harness sees the session",
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=Nope!", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local(identityConvID),
+		},
+		{
+			name: "remote inherited address is ignored when another harness sees the session",
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=rpi/pi-manager", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local(identityConvID),
+		},
+		{
+			name:    "malformed address fails when nothing else names an Agent",
+			env:     []string{"RECADO_ADDR=Nope!"},
+			wantErr: "RECADO_ADDR:",
+		},
+		{
+			name:    "malformed address fails even when own marker's session is present",
+			env:     []string{"RECADO_HARNESS=agy", "RECADO_ADDR=Nope!", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			wantErr: "RECADO_ADDR:",
+		},
+		{
+			name: "remote address stands when nothing else names an Agent",
+			env:  []string{"RECADO_ADDR=rpi/worker"},
+			want: addr.Address{Machine: "rpi", Agent: "worker"},
+		},
+		{
+			name: "own marker's native session names the Agent without an address",
+			env:  []string{"RECADO_HARNESS=agy", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local(identityConvID),
+		},
+		{
+			name: "native session names the Agent without a marker",
+			env:  []string{"ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local(identityConvID),
+		},
+		{
+			name: "codex native session names the Agent",
+			env:  []string{"CODEX_THREAD_ID=" + identityCodex},
+			want: addr.Local(identityCodexID),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := (Identity{Harnesses: Default(), Env: tc.env}).Whoami()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Whoami(%v) error = %v, want it to contain %q", tc.env, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Errorf("Whoami(%v) = %v, %v; want %v", tc.env, got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestIdentityHookAgent(t *testing.T) {
+	agy, _ := Default().Lookup("agy")
+	claude, _ := Default().Lookup("claude")
+	codex, _ := Default().Lookup("codex")
+	pi, _ := Default().Lookup("pi")
+	fake := &Fake{Dir: t.TempDir()}
+
+	for _, tc := range []struct {
+		name     string
+		h        Harness
+		env      []string
+		fallback string
+		want     string
+		wantErr  string
+	}{
+		{
+			name: "own marker keeps the bare launcher address",
+			h:    pi,
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker"},
+			want: "worker",
+		},
+		{
+			name: "own marker keeps the full launcher address",
+			h:    pi,
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=recado://local/sub-7"},
+			want: "sub-7",
+		},
+		{
+			name: "no marker launcher address names the Agent",
+			h:    pi,
+			env:  []string{"RECADO_ADDR=worker"},
+			want: "worker",
+		},
+		{
+			name:    "own marker rejects a remote launcher address",
+			h:       pi,
+			env:     []string{"RECADO_HARNESS=pi", "RECADO_ADDR=rpi/worker"},
+			wantErr: "recado://rpi/worker: machines not supported yet",
+		},
+		{
+			name:    "no marker rejects a remote launcher address",
+			h:       pi,
+			env:     []string{"RECADO_ADDR=rpi/worker"},
+			wantErr: "recado://rpi/worker: machines not supported yet",
+		},
+		{
+			name:     "own marker fails on a malformed address before using the payload",
+			h:        pi,
+			env:      []string{"RECADO_HARNESS=pi", "RECADO_ADDR=Nope!"},
+			fallback: "abcd1234",
+			wantErr:  "RECADO_ADDR:",
+		},
+		{
+			name:     "no marker fails on a malformed address before using the payload",
+			h:        agy,
+			env:      []string{"RECADO_ADDR=Nope!", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			fallback: "abcd1234",
+			wantErr:  "RECADO_ADDR:",
+		},
+		{
+			name:     "foreign marker ignores the launcher address and uses the payload",
+			h:        claude,
+			env:      []string{"RECADO_HARNESS=pi", "RECADO_ADDR=pi-manager"},
+			fallback: "abcd1234",
+			want:     "abcd1234",
+		},
+		{
+			name: "foreign marker ignores a malformed address and uses its native session",
+			h:    agy,
+			env: []string{
+				"RECADO_HARNESS=pi", "RECADO_ADDR=Nope!",
+				"ANTIGRAVITY_CONVERSATION_ID=" + identityConv,
+			},
+			want: identityConvID,
+		},
+		{
+			name: "foreign marker ignores a remote address and uses its native session",
+			h:    agy,
+			env: []string{
+				"RECADO_HARNESS=pi", "RECADO_ADDR=rpi/worker",
+				"ANTIGRAVITY_CONVERSATION_ID=" + identityConv,
+			},
+			want: identityConvID,
+		},
+		{
+			name:     "foreign marker prefers its native session over the payload",
+			h:        agy,
+			env:      []string{"RECADO_HARNESS=pi", "RECADO_ADDR=pi-manager", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			fallback: "ffffffff",
+			want:     identityConvID,
+		},
+		{
+			name: "own marker keeps the address over its native session",
+			h:    agy,
+			env: []string{
+				"RECADO_HARNESS=agy", "RECADO_ADDR=subagent-1",
+				"ANTIGRAVITY_CONVERSATION_ID=" + identityConv,
+			},
+			want: "subagent-1",
+		},
+		{
+			name: "launcher address overrides the native session without a marker",
+			h:    agy,
+			env: []string{
+				"RECADO_ADDR=subagent-1",
+				"ANTIGRAVITY_CONVERSATION_ID=" + identityConv,
+			},
+			want: "subagent-1",
+		},
+		{
+			name: "native agy session names the Agent",
+			h:    agy,
+			env:  []string{"ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: identityConvID,
+		},
+		{
+			name: "foreign marker ignores the launcher address and uses the codex thread",
+			h:    codex,
+			env: []string{
+				"RECADO_HARNESS=pi", "RECADO_ADDR=parent",
+				"CODEX_THREAD_ID=" + identityCodex,
+				"CODEX_SESSION_ID=01a2231d-2d78-7922-9df2-27c155547f35",
+			},
+			want: identityCodexID,
+		},
+		{
+			name: "own marker address beats the codex thread",
+			h:    codex,
+			env: []string{
+				"RECADO_HARNESS=codex", "RECADO_ADDR=worker",
+				"CODEX_THREAD_ID=" + identityCodex,
+			},
+			want: "worker",
+		},
+		{
+			name:     "payload names the Agent when nothing else does",
+			h:        claude,
+			env:      []string{"HOME=/tmp"},
+			fallback: "abcd1234",
+			want:     "abcd1234",
+		},
+		{
+			name:    "no harness id and no payload fails",
+			h:       pi,
+			env:     []string{"HOME=/tmp"},
+			wantErr: "harness pi did not report an agent id; set RECADO_ADDR",
+		},
+		{
+			name:     "bad payload id fails",
+			h:        claude,
+			env:      []string{"HOME=/tmp"},
+			fallback: "Bad!",
+			wantErr:  `harness claude detected a bad agent id "Bad!"`,
+		},
+		{
+			name:     "bad native id fails before the payload",
+			h:        fake,
+			env:      []string{"FAKE_AGENT_ID=Bad!"},
+			fallback: "abcd1234",
+			wantErr:  `harness fake detected a bad agent id "Bad!"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := (Identity{Harnesses: Default(), Env: tc.env}).HookAgent(tc.h, tc.fallback)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("HookAgent(%s, %q) error = %v, want it to contain %q", tc.h.Name(), tc.fallback, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Errorf("HookAgent(%s, %q) = %q, %v; want %q", tc.h.Name(), tc.fallback, got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestIdentityCaptureAgent(t *testing.T) {
+	agy, _ := Default().Lookup("agy")
+	pi, _ := Default().Lookup("pi")
+	fake := &Fake{Dir: t.TempDir()}
+
+	for _, tc := range []struct {
+		name string
+		h    Harness
+		env  []string
+		want string
+		ok   bool
+	}{
+		{
+			name: "launcher address with no marker",
+			h:    agy,
+			env:  []string{"RECADO_ADDR=subagent-1", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: "subagent-1",
+			ok:   true,
+		},
+		{
+			name: "launcher address with own marker",
+			h:    agy,
+			env:  []string{"RECADO_HARNESS=agy", "RECADO_ADDR=subagent-1", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: "subagent-1",
+			ok:   true,
+		},
+		{
+			name: "foreign marker ignores the launcher address",
+			h:    agy,
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=pi-worker", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: identityConvID,
+			ok:   true,
+		},
+		{
+			name: "malformed address is ignored for the native session",
+			h:    agy,
+			env:  []string{"RECADO_HARNESS=agy", "RECADO_ADDR=Nope!", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: identityConvID,
+			ok:   true,
+		},
+		{
+			name: "malformed address without a native session names no Agent",
+			h:    pi,
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=Nope!"},
+		},
+		{
+			name: "remote address is ignored for the native session",
+			h:    agy,
+			env:  []string{"RECADO_HARNESS=agy", "RECADO_ADDR=rpi/worker", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: identityConvID,
+			ok:   true,
+		},
+		{
+			name: "foreign marker with no native session names no Agent",
+			h:    pi,
+			env:  []string{"RECADO_HARNESS=claude", "RECADO_ADDR=worker"},
+		},
+		{
+			name: "native session alone names the Agent",
+			h:    agy,
+			env:  []string{"ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: identityConvID,
+			ok:   true,
+		},
+		{
+			name: "nothing names an Agent",
+			h:    agy,
+			env:  []string{"HOME=/tmp"},
+		},
+		{
+			name: "address names the Agent for a harness without a native signal",
+			h:    pi,
+			env:  []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker"},
+			want: "worker",
+			ok:   true,
+		},
+		{
+			name: "bad native id names no Agent",
+			h:    fake,
+			env:  []string{"FAKE_AGENT_ID=Bad!"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := (Identity{Harnesses: Default(), Env: tc.env}).CaptureAgent(tc.h)
+			if got != tc.want || ok != tc.ok {
+				t.Errorf("CaptureAgent(%s) = %q, %v; want %q, %v", tc.h.Name(), got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestIdentityWhoamiFindsTheFakeNativeSignal(t *testing.T) {
+	echo := &Fake{Dir: t.TempDir()}
+	got, err := (Identity{Harnesses: Set{echo}, Env: []string{"FAKE_AGENT_ID=sub-1"}}).Whoami()
+	if err != nil || got != addr.Local("sub-1") {
+		t.Errorf("Whoami(fake env) = %v, %v; want recado://local/sub-1", got, err)
+	}
+}
+
+func TestIdentityWhoamiPrefersTheInnermostHarness(t *testing.T) {
+	both := []string{
+		"ANTIGRAVITY_CONVERSATION_ID=11111111-1111-1111-1111-111111111111",
+		"CODEX_THREAD_ID=" + identityCodex,
+	}
+
+	for _, tc := range []struct {
+		name   string
+		chain  map[int]process
+		marker string
+		want   string
+	}{
+		{
+			name:  "codex inside agy keeps the codex id",
+			chain: ancestorChain("recado", "sh", "codex", "agy"),
+			want:  identityCodexID,
+		},
+		{
+			name:  "agy inside codex keeps the agy id",
+			chain: ancestorChain("recado", "sh", "agy", "codex"),
+			want:  "11111111",
+		},
+		{
+			name:  "no harness ancestor falls back to Default order",
+			chain: ancestorChain("recado", "sh", "launchd"),
+			want:  "11111111",
+		},
+		{
+			name:   "the environment marker's harness is left out",
+			chain:  ancestorChain("recado", "sh", "codex", "launchd"),
+			marker: "codex",
+			want:   "11111111",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := append([]string{}, both...)
+			if tc.marker != "" {
+				env = append(env, "RECADO_HARNESS="+tc.marker)
+			}
+			ps := 0
+			got, err := (Identity{
+				Harnesses: Default(),
+				Env:       env,
+				start:     400,
+				processes: func() map[int]process {
+					ps++
+					return tc.chain
+				},
+			}).Whoami()
+			if err != nil || got != addr.Local(tc.want) {
+				t.Fatalf("Whoami(%v) = %v, %v; want recado://local/%s", env, got, err, tc.want)
+			}
+			if ps > 1 {
+				t.Errorf("detecting read the process table %d times; want at most one", ps)
+			}
+		})
+	}
+}
+
+func TestIdentityWhoamiReadsNoProcessTableForOneHarness(t *testing.T) {
+	ps := 0
+	got, err := (Identity{
+		Harnesses: Default(),
+		Env:       []string{"CODEX_THREAD_ID=" + identityCodex},
+		start:     400,
+		processes: func() map[int]process {
+			ps++
+			return nil
+		},
+	}).Whoami()
+	if err != nil || got != addr.Local(identityCodexID) {
+		t.Fatalf("Whoami(codex only) = %v, %v; want recado://local/%s", got, err, identityCodexID)
+	}
+	if ps != 0 {
+		t.Errorf("detecting one harness read the process table %d times; want none", ps)
+	}
+}

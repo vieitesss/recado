@@ -83,33 +83,6 @@ func TestClaudePushFailsInsteadOfDropping(t *testing.T) {
 	}
 }
 
-func TestClaudeDetect(t *testing.T) {
-	claude := &Claude{}
-	cases := []struct {
-		name string
-		env  []string
-		want string
-		ok   bool
-	}{
-		{"nothing", []string{"HOME=/tmp"}, "", false},
-		{"address only", []string{"RECADO_ADDR=worker"}, "", false},
-		{"marker only", []string{"RECADO_HARNESS=claude"}, "", false},
-		{"bare address", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=worker"}, "worker", true},
-		{"full address", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=recado://local/sub-7"}, "sub-7", true},
-		{"other harness", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker"}, "", false},
-		{"bad address", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=Nope!"}, "", false},
-		{"remote address", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=rpi/worker"}, "", false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			id, ok := claude.Detect(c.env)
-			if id != c.want || ok != c.ok {
-				t.Errorf("Detect(%q) = %q, %v; want %q, %v", c.env, id, ok, c.want, c.ok)
-			}
-		})
-	}
-}
-
 func TestDefaultRegistersClaude(t *testing.T) {
 	h, ok := Default().Lookup("claude")
 	if !ok {

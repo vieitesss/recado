@@ -102,33 +102,6 @@ func TestPiPushFailsInsteadOfDropping(t *testing.T) {
 	}
 }
 
-func TestPiDetect(t *testing.T) {
-	pi := &Pi{}
-	cases := []struct {
-		name string
-		env  []string
-		want string
-		ok   bool
-	}{
-		{"nothing", []string{"HOME=/tmp"}, "", false},
-		{"address only", []string{"RECADO_ADDR=worker"}, "", false},
-		{"marker only", []string{"RECADO_HARNESS=pi"}, "", false},
-		{"bare address", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker"}, "worker", true},
-		{"full address", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=recado://local/sub-7"}, "sub-7", true},
-		{"other harness", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=worker"}, "", false},
-		{"bad address", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=Nope!"}, "", false},
-		{"remote address", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=rpi/worker"}, "", false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			id, ok := pi.Detect(c.env)
-			if id != c.want || ok != c.ok {
-				t.Errorf("Detect(%q) = %q, %v; want %q, %v", c.env, id, ok, c.want, c.ok)
-			}
-		})
-	}
-}
-
 func TestDefaultRegistersPi(t *testing.T) {
 	h, ok := Default().Lookup("pi")
 	if !ok {

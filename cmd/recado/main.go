@@ -164,6 +164,7 @@ func skipEndpointCapture(cmd *cobra.Command) bool {
 }
 
 func (a *app) refreshSessionEndpoint(env []string) {
+	identity := harness.Identity{Harnesses: a.Harnesses, Env: env}
 	for _, h := range a.Harnesses {
 		cap, ok := h.(harness.EndpointCapturer)
 		if !ok {
@@ -173,28 +174,12 @@ func (a *app) refreshSessionEndpoint(env []string) {
 		if !ok {
 			continue
 		}
-		id, ok := captureAgentID(h, env)
+		id, ok := identity.CaptureAgent(h)
 		if !ok {
 			continue
 		}
 		a.updateSessionEndpoint(h.Name(), id, endpoint, token)
 	}
-}
-
-func captureAgentID(h harness.Harness, env []string) (string, bool) {
-	marker := harness.EnvHarness(env)
-	if marker == "" || marker == h.Name() {
-		if raw := envLookup(env, "RECADO_ADDR"); raw != "" {
-			if self, err := addr.Parse(raw); err == nil && self.IsLocal() {
-				return self.Agent, true
-			}
-		}
-	}
-	id, ok := h.Detect(env)
-	if !ok || !addr.ValidID(id) {
-		return "", false
-	}
-	return id, true
 }
 
 func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
@@ -241,16 +226,6 @@ func canRefreshEndpoint(ag store.Agent, harnessName, endpoint, token string) boo
 	return ag.Endpoint != endpoint || ag.Token != token
 }
 
-func envLookup(env []string, name string) string {
-	prefix := name + "="
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, prefix); ok {
-			return v
-		}
-	}
-	return ""
-}
-
 func (a *app) service() (*deliver.Service, error) {
 	st, err := a.store()
 	if err != nil {
@@ -264,23 +239,11 @@ func (a *app) service() (*deliver.Service, error) {
 }
 
 func (a *app) whoami() (addr.Address, error) {
-	env := os.Environ()
-	if marker := harness.EnvHarness(env); marker != "" {
-		if _, id, found := a.Harnesses.DetectOther(env, marker); found {
-			return addr.Local(id), nil
-		}
-	}
-	self, ok, err := envAddr()
+	self, err := (harness.Identity{Harnesses: a.Harnesses, Env: os.Environ()}).Whoami()
 	if err != nil {
-		return self, err
+		return addr.Address{}, usage(err)
 	}
-	if ok {
-		return self, nil
-	}
-	if _, id, found := a.Harnesses.Detect(env); found {
-		return addr.Local(id), nil
-	}
-	return addr.Address{}, usagef("cannot tell which agent this is: set RECADO_ADDR or run inside a supported harness")
+	return self, nil
 }
 
 func envAddr() (addr.Address, bool, error) {

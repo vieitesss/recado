@@ -7,7 +7,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/store"
@@ -91,34 +90,11 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 }
 
 func (a *app) hookAgent(h harness.Harness, fallback string) (string, error) {
-	if !foreignHarness(h) {
-		self, ok, err := envAddr()
-		if err != nil {
-			return "", err
-		}
-		if ok {
-			if !self.IsLocal() {
-				return "", usagef("%s: machines not supported yet", self)
-			}
-			return self.Agent, nil
-		}
-	}
-	id, ok := h.Detect(os.Environ())
-	if !ok && fallback != "" {
-		id, ok = fallback, true
-	}
-	if !ok {
-		return "", usagef("harness %s did not report an agent id; set RECADO_ADDR", h.Name())
-	}
-	if !addr.ValidID(id) {
-		return "", usagef("harness %s detected a bad agent id %q", h.Name(), id)
+	id, err := (harness.Identity{Harnesses: a.Harnesses, Env: os.Environ()}).HookAgent(h, fallback)
+	if err != nil {
+		return "", usage(err)
 	}
 	return id, nil
-}
-
-func foreignHarness(h harness.Harness) bool {
-	name := harness.EnvHarness(os.Environ())
-	return name != "" && name != h.Name()
 }
 
 func printDrained(w io.Writer, pushed, pending []store.Message, json bool) error {
