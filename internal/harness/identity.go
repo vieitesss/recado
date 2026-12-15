@@ -79,10 +79,8 @@ func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 func (i Identity) CaptureAgent(h Harness) (string, bool) {
 	marker := EnvHarness(i.Env)
 	if marker == "" || marker == h.Name() {
-		if raw, ok := lookupEnv(i.Env, "RECADO_ADDR"); ok {
-			if self, err := addr.Parse(raw); err == nil && self.IsLocal() {
-				return self.Agent, true
-			}
+		if self, ok, err := i.launcherAddr(); err == nil && ok && self.IsLocal() {
+			return self.Agent, true
 		}
 	}
 	id, ok := nativeSessionID(h, i.Env)
@@ -164,11 +162,8 @@ type detection struct {
 }
 
 var harnessProcesses = map[string]func(string) bool{
-	"pi":       func(command string) bool { return isProcess(command, "pi") },
-	"claude":   isClaudeProcess,
-	"opencode": func(command string) bool { return isProcess(command, "opencode") },
-	"agy":      isAgyProcess,
-	"codex":    func(command string) bool { return isProcess(command, "codex") },
+	"agy":   isAgyProcess,
+	"codex": func(command string) bool { return isProcess(command, "codex") },
 }
 
 func matchesHarnessProcess(name, command string) bool {
