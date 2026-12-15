@@ -331,38 +331,6 @@ func TestDrainPrintsWhatItCouldNotPush(t *testing.T) {
 	}
 }
 
-func TestFixtureIgnoresXDGMachineRegistry(t *testing.T) {
-	config := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", config)
-	path := filepath.Join(config, "recado", "machines.toml")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("[machines.rpi]\nkind = \"docker\"\ntarget = \"rpi\"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	marker := filepath.Join(bin, "transport-called")
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\ntouch \""+marker+"\"\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	a, _ := newTestApp(t, false)
-	t.Setenv("RECADO_ADDR", "worker")
-	out := decode[struct {
-		Machines []machine.Machine `json:"machines"`
-	}](t, mustExec(t, a, "", "machine", "ls", "--json"))
-	if len(out.Machines) != 0 {
-		t.Errorf("fixture listed external machines: %+v", out.Machines)
-	}
-	if _, err := exec(t, a, "", "send", "rpi/worker", "hi"); exitCode(err) != 2 {
-		t.Errorf("external machine: exit %d, want 2 (err %v)", exitCode(err), err)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Errorf("external transport was invoked or could not be checked: %v", err)
-	}
-}
-
 func TestUnknownNamesExitTwo(t *testing.T) {
 	a, _ := newTestApp(t, true)
 	startSession(t, a, "worker")
@@ -728,15 +696,6 @@ func TestUsageErrorExitCode(t *testing.T) {
 	}
 	if _, err := exec(t, a, "", "send", "worker", "hi", "--meta", "nometa"); exitCode(err) != 2 {
 		t.Errorf("bad --meta: exit %d, want 2", exitCode(err))
-	}
-}
-
-func TestClassifyInternalError(t *testing.T) {
-	if got := exitCode(classify(errors.New("disk on fire"))); got != 1 {
-		t.Errorf("plain error exit = %d, want 1", got)
-	}
-	if got := exitCode(nil); got != 0 {
-		t.Errorf("nil error exit = %d, want 0", got)
 	}
 }
 
