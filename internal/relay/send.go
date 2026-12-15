@@ -10,45 +10,32 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
-// Sender delivers agent-originated messages and enrolls remote return routes.
-// A nil Start launches a detached relay; Start may provide a process adapter.
-type Sender struct {
-	Delivery *deliver.Service
-	Start    func(machine string) error
-}
-
-// Send delivers env and, for an outward remote route, enrolls its sender.
+// Send delivers env and, for an outward remote route, enrolls its Sender.
 // If enrollment fails, delivery has already succeeded and the error is returned.
-func (s Sender) Send(env envelope.Envelope) (deliver.Result, error) {
-	return s.enroll(s.Delivery.Deliver(env))
+func (r Relay) Send(env envelope.Envelope) (deliver.Result, error) {
+	return r.enroll(r.Delivery.Deliver(env))
 }
 
-// Reply answers a message and enrolls the sender for an outward remote route.
-func (s Sender) Reply(from addr.Address, query, body string) (deliver.Result, error) {
-	return s.enroll(s.Delivery.Reply(from, query, body))
+// Reply answers a message and enrolls the Sender for an outward remote route.
+func (r Relay) Reply(from addr.Address, query, body string) (deliver.Result, error) {
+	return r.enroll(r.Delivery.Reply(from, query, body))
 }
 
-func (s Sender) enroll(res deliver.Result, err error) (deliver.Result, error) {
+func (r Relay) enroll(res deliver.Result, err error) (deliver.Result, error) {
 	if err != nil {
 		return deliver.Result{}, err
 	}
 	to := res.Message.Envelope.To
 	if !to.IsLocal() && !to.Upstream {
-		err = RecordSender(s.Delivery.Store.Root(), to.Machine, res.Message.Envelope.From.Agent, func() error {
-			if s.Start != nil {
-				return s.Start(to.Machine)
-			}
-			return Start(s.Delivery.Store.Root(), to.Machine)
-		})
-		if err != nil {
+		if err = r.Enroll(to.Machine, res.Message.Envelope.From.Agent); err != nil {
 			return deliver.Result{}, err
 		}
 	}
 	return res, nil
 }
 
-// Start launches a detached relay for machine under root's state directory.
-func Start(root, machine string) error {
+// startDetached launches a detached relay for machine under root's state directory.
+func startDetached(root, machine string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err

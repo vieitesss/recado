@@ -77,11 +77,11 @@ copies its meta. Always name the message: never "the last question".`,
 			if err != nil {
 				return err
 			}
-			sender, err := a.sender()
+			r, err := a.relay()
 			if err != nil {
 				return err
 			}
-			res, err := sender.Reply(from, args[0], body)
+			res, err := r.Reply(from, args[0], body)
 			if err != nil {
 				return err
 			}
@@ -99,7 +99,7 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 	if err != nil {
 		return usage(err)
 	}
-	sender, err := a.sender()
+	r, err := a.relay()
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 	if err != nil {
 		return usage(err)
 	}
-	res, err := sender.Send(env)
+	res, err := r.Send(env)
 	if err != nil {
 		return err
 	}

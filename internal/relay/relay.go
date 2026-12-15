@@ -20,6 +20,13 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
+// Relay owns Sender enrollment and the Relay lifecycle for each Machine.
+// Start launches a detached relay; nil launches the recado relay command.
+type Relay struct {
+	Delivery *deliver.Service
+	Start    func(machine string) error
+}
+
 func paths(root, machine string) (string, error) {
 	if _, err := addr.Parse("recado://" + machine + "/agent"); err != nil || machine == "local" {
 		return "", fmt.Errorf("invalid machine %q", machine)
@@ -34,13 +41,14 @@ func paths(root, machine string) (string, error) {
 	return filepath.Join(dir, machine), nil
 }
 
-// RecordSender records an agent and starts a relay if its instance lock is free.
-// The senders lock serializes this with the relay's final idle check.
-func RecordSender(root, machine, id string, start func() error) error {
+// Enroll records id as a Sender for machine and starts its Relay if the
+// instance lock is free. The senders lock serializes this with the Relay's
+// final exit check.
+func (r Relay) Enroll(machine, id string) error {
 	if !addr.ValidID(id) {
 		return fmt.Errorf("invalid sender %q", id)
 	}
-	base, err := paths(root, machine)
+	base, err := paths(r.Delivery.Store.Root(), machine)
 	if err != nil {
 		return err
 	}
@@ -76,7 +84,41 @@ func RecordSender(root, machine, id string, start func() error) error {
 		return err
 	}
 	store.Unlock(lock)
-	return start()
+	return r.startRelay(machine)
+}
+
+// EnrollConfigured records id as a Sender for every configured Machine and
+// starts each Relay whose instance lock is free.
+func (r Relay) EnrollConfigured(id string) {
+	if r.Delivery.Machines == nil {
+		return
+	}
+	machines, err := r.Delivery.Machines.List()
+	if err != nil {
+		return
+	}
+	for _, m := range machines {
+		_ = r.Enroll(m.Name, id)
+	}
+}
+
+// EnrollLive records self as a Sender for machine when self is a live local Agent.
+func (r Relay) EnrollLive(machine string, self addr.Address) {
+	if !self.IsLocal() {
+		return
+	}
+	agent, err := r.Delivery.Store.Lookup(self.Agent)
+	if err != nil || !agent.Live() {
+		return
+	}
+	_ = r.Enroll(machine, agent.ID)
+}
+
+func (r Relay) startRelay(machine string) error {
+	if r.Start != nil {
+		return r.Start(machine)
+	}
+	return startDetached(r.Delivery.Store.Root(), machine)
 }
 
 func readCursor(base string) (int64, error) {
@@ -113,11 +155,11 @@ func writeCursor(base string, n int64) error {
 
 // Run holds the instance lock and reconnects until the outbox is caught up and
 // none of this machine's recorded senders is live.
-func Run(ctx context.Context, svc *deliver.Service, machine string) (resultErr error) {
-	if _, err := deliver.RemoteCommand(svc.Machines, machine, "outbox"); err != nil {
+func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
+	if _, err := deliver.RemoteCommand(r.Delivery.Machines, machine, "outbox"); err != nil {
 		return err
 	}
-	base, err := paths(svc.Store.Root(), machine)
+	base, err := paths(r.Delivery.Store.Root(), machine)
 	if err != nil {
 		return err
 	}
@@ -125,9 +167,10 @@ func Run(ctx context.Context, svc *deliver.Service, machine string) (resultErr e
 	if err != nil {
 		return fmt.Errorf("relay %s already running: %w", machine, err)
 	}
+	instance := &relayInstance{relay: r, base: base, lock: lock}
 	defer func() {
-		if lock != nil {
-			store.Unlock(lock)
+		if instance.lock != nil {
+			store.Unlock(instance.lock)
 		}
 	}()
 	log, err := os.OpenFile(base+".log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, store.FileMode)
@@ -154,33 +197,16 @@ func Run(ctx context.Context, svc *deliver.Service, machine string) (resultErr e
 	if err != nil {
 		return err
 	}
-	idle := func(requireEnrolled bool) (bool, error) {
-		f, err := store.LockFile(base+".senders", os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
-		if err != nil {
-			return false, err
-		}
-		defer store.Unlock(f)
-		enrolled, live, err := liveSenders(f, svc.Store)
-		if err != nil {
-			return false, err
-		}
-		if live || (requireEnrolled && !enrolled) {
-			return false, nil
-		}
-		store.Unlock(lock)
-		lock = nil
-		return true, nil
-	}
 	delay := 200 * time.Millisecond
 	for {
-		idleNow, err := idle(true)
+		exit, err := instance.mayExitBeforePull()
 		if err != nil {
 			return err
 		}
-		if idleNow {
+		if exit {
 			return nil
 		}
-		done, progressed, err := pull(ctx, svc, machine, host, base, &cursor, log, func() (bool, error) { return idle(false) })
+		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, log, instance.mayExitAtWatermark)
 		if done || ctx.Err() != nil {
 			return nil
 		}
@@ -200,6 +226,65 @@ func Run(ctx context.Context, svc *deliver.Service, machine string) (resultErr e
 			delay = 5 * time.Second
 		}
 	}
+}
+
+type relayInstance struct {
+	relay Relay
+	base  string
+	lock  *os.File
+}
+
+// mayExitBeforePull reports whether the Relay may exit before reading the
+// outbox: at least one Sender was recorded for this Machine and none is live.
+// On exit it releases the instance lock while still holding the senders lock,
+// so an enrollment that arrives after this check starts a new Relay.
+func (r *relayInstance) mayExitBeforePull() (bool, error) {
+	f, err := r.lockSenders()
+	if err != nil {
+		return false, err
+	}
+	defer store.Unlock(f)
+	enrolled, live, err := liveSenders(f, r.relay.Delivery.Store)
+	if err != nil {
+		return false, err
+	}
+	if !enrolled || live {
+		return false, nil
+	}
+	r.releaseInstanceLock()
+	return true, nil
+}
+
+// mayExitAtWatermark reports whether the Relay may exit once the outbox is
+// caught up: no recorded Sender is live. It hands off the instance lock the
+// same way as mayExitBeforePull.
+func (r *relayInstance) mayExitAtWatermark() (bool, error) {
+	f, err := r.lockSenders()
+	if err != nil {
+		return false, err
+	}
+	defer store.Unlock(f)
+	_, live, err := liveSenders(f, r.relay.Delivery.Store)
+	if err != nil {
+		return false, err
+	}
+	if live {
+		return false, nil
+	}
+	r.releaseInstanceLock()
+	return true, nil
+}
+
+func (r *relayInstance) lockSenders() (*os.File, error) {
+	return store.LockFile(r.base+".senders", os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
+}
+
+func (r *relayInstance) releaseInstanceLock() {
+	if r.lock == nil {
+		return
+	}
+	store.Unlock(r.lock)
+	r.lock = nil
 }
 
 func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
@@ -233,7 +318,7 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	}
 }
 
-func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, log *os.File, idle func() (bool, error)) (bool, bool, error) {
+func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, log *os.File, mayExit func() (bool, error)) (bool, bool, error) {
 	cmd, err := deliver.RemoteCommand(svc.Machines, machine, "outbox", "--follow", "--host", host, "--after", strconv.FormatInt(*cursor, 10), "--json")
 	if err != nil {
 		return false, false, err
@@ -262,7 +347,7 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 			return deliverOutbox(svc, machine, host, env)
 		},
 		SaveCursor: func(n int64) error { return writeCursor(base, n) },
-		CaughtUp:   idle,
+		CaughtUp:   mayExit,
 	}
 	return consumer.Consume(stdout)
 }

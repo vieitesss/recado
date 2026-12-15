@@ -85,7 +85,7 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 		return err
 	}
 	if plan.Event == "session-start" {
-		a.enrollConfiguredMachines(svc, id)
+		a.relayFor(svc).EnrollConfigured(id)
 	}
 	return nil
 }
