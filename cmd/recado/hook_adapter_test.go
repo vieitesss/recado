@@ -3,14 +3,12 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -46,20 +44,11 @@ func (*dialectHarness) PrepareHook(req harness.HookRequest) (harness.HookPlan, e
 			return nil
 		},
 	}
-	if event == "turn-start" {
-		plan.WriteResponse = func(w io.Writer, _, _ []store.Message, _ bool) error {
-			_, err := fmt.Fprintln(w, "BEGAN")
-			return err
-		}
-	} else if plan.HoldTurn {
-		plan.WriteResponse = func(w io.Writer, _ []store.Message, pending []store.Message, _ bool) error {
-			for _, msg := range pending {
-				if _, err := fmt.Fprintf(w, "NEXT: %s\n", envelope.Render(msg.Envelope, msg.Short)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
+	switch event {
+	case "turn-start":
+		plan.Response = harness.HookResponse{Empty: "BEGAN"}
+	case "turn-end":
+		plan.Response = harness.HookResponse{StopDecision: "continue"}
 	}
 	return plan, nil
 }
@@ -194,8 +183,9 @@ func TestAdapterOwnsHookDialect(t *testing.T) {
 	}
 
 	got := mustExec(t, a, "worker", "hook", "dialect", "finish", "--json")
-	if !strings.HasPrefix(got, "NEXT: [recado] from sender") || !strings.Contains(got, "wait for the next turn") {
-		t.Fatalf("adapter response = %q", got)
+	decision := decode[stopDecision](t, got)
+	if decision.Decision != "continue" || !strings.Contains(decision.Reason, "[recado] from sender") || !strings.Contains(decision.Reason, "wait for the next turn") {
+		t.Fatalf("adapter response = %q, want a continue decision with the rendered message", got)
 	}
 	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" read" {
 		t.Fatalf("after response, status = %q; want read: the response handed the message over", got)

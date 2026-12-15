@@ -127,28 +127,9 @@ func (c *Codex) PrepareHook(req HookRequest) (HookPlan, error) {
 		plan.StayBusy = true
 	case req.Event == "turn-end" && req.Hold:
 		plan.HoldTurn = true
-		plan.WriteResponse = writeCodexStop
+		plan.Response = blockHandover
 	}
 	return plan, nil
-}
-
-func writeCodexStop(w io.Writer, _ []store.Message, pending []store.Message, _ bool) error {
-	if len(pending) == 0 {
-		return nil
-	}
-	texts := make([]string, len(pending))
-	for i, msg := range pending {
-		texts[i] = envelope.Render(msg.Envelope, msg.Short)
-	}
-	out, err := json.Marshal(struct {
-		Decision string `json:"decision"`
-		Reason   string `json:"reason"`
-	}{"block", strings.Join(texts, "\n\n")})
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(w, string(out))
-	return err
 }
 
 func (c *Codex) start(agent *store.Agent, in codexHookInput) error {

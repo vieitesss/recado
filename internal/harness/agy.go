@@ -151,49 +151,21 @@ func (a *Agy) PrepareHook(req HookRequest) (HookPlan, error) {
 		Event:       req.Event,
 		KeepPending: req.Event == "session-start" && req.Store,
 		Configure:   func(agent *store.Agent) error { return a.start(agent, in) },
+		// Antigravity answers every hook with a JSON object and Stop
+		// continues the turn with the waiting messages.
+		Response: HookResponse{StopDecision: "continue", Empty: "{}"},
 	}
 	if id := shortSessionID(in.ConversationID); addr.ValidID(id) {
 		plan.AgentID = id
 	}
-	switch req.Event {
-	case "turn-end":
+	if req.Event == "turn-end" {
 		if in.TerminationReason == "USER_CANCELED" {
 			plan.SkipDrain = true
-			plan.WriteResponse = writeAgyEmpty
 		} else if req.Hold {
 			plan.HoldTurn = true
-			plan.WriteResponse = writeAgyStop
-		} else {
-			plan.WriteResponse = writeAgyEmpty
 		}
-	case "session-start", "turn-start":
-		plan.WriteResponse = writeAgyEmpty
 	}
 	return plan, nil
-}
-
-func writeAgyEmpty(w io.Writer, _, _ []store.Message, _ bool) error {
-	_, err := fmt.Fprintln(w, "{}")
-	return err
-}
-
-func writeAgyStop(w io.Writer, _ []store.Message, pending []store.Message, _ bool) error {
-	if len(pending) == 0 {
-		return writeAgyEmpty(w, nil, nil, false)
-	}
-	texts := make([]string, len(pending))
-	for i, msg := range pending {
-		texts[i] = envelope.Render(msg.Envelope, msg.Short)
-	}
-	out, err := json.Marshal(struct {
-		Decision string `json:"decision"`
-		Reason   string `json:"reason"`
-	}{"continue", strings.Join(texts, "\n\n")})
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(w, string(out))
-	return err
 }
 
 // Antigravity hooks run with PWD set to the hooks.json directory, so in.CWD is
