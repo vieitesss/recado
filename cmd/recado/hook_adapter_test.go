@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -216,7 +217,7 @@ func TestStandardHookRetainsInstalledFlagBehavior(t *testing.T) {
 	startSession(t, a, "worker")
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(mustExec(t, a, "", "send", "worker", "waiting"))
-	t.Setenv("RECADO_PID", "4194304")
+	t.Setenv("RECADO_PID", strconv.Itoa(deadPID))
 	t.Setenv("RECADO_ADDR", "worker")
 	out := decode[struct {
 		Pending []message `json:"pending"`
