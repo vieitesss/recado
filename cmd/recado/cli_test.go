@@ -18,16 +18,12 @@ import (
 	"github.com/vieitesss/recado/internal/machine"
 )
 
-// TestMain keeps the suite out of the Rex terminal it may run in: an inherited
-// REX_BLOCK would make every session-start hook ask the real rex about it.
 func TestMain(m *testing.M) {
 	os.Unsetenv("REX_SESSION")
 	os.Unsetenv("REX_BLOCK")
 	os.Exit(m.Run())
 }
 
-// rexStub answers `rex ls --json` with ls and `rex session inspect BLOCK --json`
-// with the session in sessions under BLOCK; anything else fails.
 func rexStub(ls string, sessions map[string]string) func(...string) ([]byte, error) {
 	return func(args ...string) ([]byte, error) {
 		switch {
@@ -51,8 +47,6 @@ func testRelayStarter(string) error { return nil }
 
 func newTestApp(t *testing.T, queues bool) (*app, *harness.Fake) {
 	t.Helper()
-	// The suite may run inside a shim, which exports its own harness and
-	// address; no test here means to inherit them.
 	t.Setenv("RECADO_HARNESS", "")
 	fake := &harness.Fake{Dir: t.TempDir(), Queue: queues}
 	return &app{
@@ -63,7 +57,6 @@ func newTestApp(t *testing.T, queues bool) (*app, *harness.Fake) {
 	}, fake
 }
 
-// exec runs one command line, the way main does, and returns its output.
 func exec(t *testing.T, a *app, stdin string, args ...string) (string, error) {
 	t.Helper()
 	root := newRootCmd(a)
@@ -94,7 +87,6 @@ func decode[T any](t *testing.T, data string) T {
 	return v
 }
 
-// startSession registers id the way a harness shim does.
 func startSession(t *testing.T, a *app, id string) {
 	t.Helper()
 	t.Setenv("RECADO_ADDR", id)
@@ -133,7 +125,7 @@ func TestWhoami(t *testing.T) {
 }
 
 func TestSendStoresForBusyAgentAndDrainDelivers(t *testing.T) {
-	a, fake := newTestApp(t, false) // this harness cannot queue mid-turn
+	a, fake := newTestApp(t, false)
 	startSession(t, a, "worker")
 	t.Setenv("RECADO_ADDR", "worker")
 	mustExec(t, a, "", "hook", "fake", "turn-start")
@@ -148,7 +140,6 @@ func TestSendStoresForBusyAgentAndDrainDelivers(t *testing.T) {
 		t.Errorf("status = %q, want %q", got, short+" stored")
 	}
 
-	// Turn end: the shim drains, and the harness takes the message.
 	t.Setenv("RECADO_ADDR", "worker")
 	mustExec(t, a, "", "hook", "fake", "turn-end")
 	pushes, err := fake.Pushes()
@@ -162,13 +153,11 @@ func TestSendStoresForBusyAgentAndDrainDelivers(t *testing.T) {
 		t.Errorf("status after drain = %q, want queued", got)
 	}
 
-	// A second drain must not deliver it again.
 	mustExec(t, a, "", "hook", "fake", "turn-end")
 	if pushes, err := fake.Pushes(); err != nil || len(pushes) != 1 {
 		t.Fatalf("pushes after second drain = %d, %v; want 1", len(pushes), err)
 	}
 
-	// The turn that carries it marks it read.
 	mustExec(t, a, "", "hook", "fake", "turn-start")
 	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" read" {
 		t.Errorf("status after turn start = %q, want read", got)
@@ -232,8 +221,6 @@ func TestRepliesReachTheRightAsker(t *testing.T) {
 	mustExec(t, a, "", "reply", qA.short, "answer a")
 	mustExec(t, a, "", "reply", qB.short, "answer b")
 
-	// The harness took both answers, so no inbox peek is needed for delivery;
-	// the mailboxes still show which answer each asker got.
 	type inbox struct {
 		Messages []message `json:"messages"`
 	}
@@ -269,7 +256,7 @@ func TestRepliesReachTheRightAsker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pushes) != 4 { // two questions and two answers
+	if len(pushes) != 4 {
 		t.Errorf("harness saw %d pushes, want 4", len(pushes))
 	}
 }
@@ -321,7 +308,7 @@ func TestDrainPrintsWhatItCouldNotPush(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(mustExec(t, a, "", "ask", "worker", "q"))
 
-	setAgentPID(t, a, "worker", 0) // no push can be attempted
+	setAgentPID(t, a, "worker", 0)
 	t.Setenv("RECADO_ADDR", "worker")
 	out := mustExec(t, a, "", "hook", "fake", "turn-end")
 	if !strings.Contains(out, "[recado] from asker · question (id "+short+")") {
@@ -377,7 +364,6 @@ func TestDeliverFromStdin(t *testing.T) {
 	startSession(t, a, "worker")
 	t.Setenv("RECADO_ADDR", "asker")
 
-	// A finished envelope, as a remote send or the relay would hand it over.
 	second, err := envelope.New(addr.Local("asker"), addr.Local("worker"), envelope.KindMessage, "second", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +383,6 @@ func TestDeliverFromStdin(t *testing.T) {
 		t.Errorf("pushes = %d, want 1", len(pushes))
 	}
 
-	// Delivering the same envelope again is a no-op, not a second message.
 	if _, err := exec(t, a, string(line), "deliver"); err != nil {
 		t.Errorf("deliver of a known envelope failed: %v", err)
 	}
@@ -483,8 +468,6 @@ func TestAgentsJSONShowsCWD(t *testing.T) {
 	}
 }
 
-// writeAgent puts a raw registry record in the state root, the way an older
-// recado version or a hand edit would.
 func writeAgent(t *testing.T, a *app, id, record string) {
 	t.Helper()
 	dir := filepath.Join(a.Root, "agents")
@@ -496,7 +479,6 @@ func writeAgent(t *testing.T, a *app, id, record string) {
 	}
 }
 
-// agentsByID lists agents as raw JSON keyed by id.
 func agentsByID(t *testing.T, a *app) map[string]map[string]json.RawMessage {
 	t.Helper()
 	out := decode[struct {
@@ -509,8 +491,6 @@ func agentsByID(t *testing.T, a *app) map[string]map[string]json.RawMessage {
 	return byID
 }
 
-// namedAgent writes a registry entry with a readable name and a cwd, the way a
-// session-start hook of a recado that records names does.
 func namedAgent(t *testing.T, a *app, id, name, cwd string, pid int) {
 	t.Helper()
 	writeAgent(t, a, id, fmt.Sprintf(`{"harness":"fake","pid":%d,"name":%q,"cwd":%q}`, pid, name, cwd))
@@ -534,12 +514,9 @@ func TestHookRecordsRexSessionAndBlock(t *testing.T) {
 		t.Errorf("rex_block = %s, want \"block-1\"", got)
 	}
 
-	// Rex exports only REX_BLOCK: the hook looks the session up from it.
 	t.Setenv("REX_SESSION", "")
 	t.Setenv("REX_BLOCK", "block-2")
 	startSession(t, a, "sub-2")
-	// A rex that answers no listing lookup: the session must be the one recorded
-	// at session start, not one resolved while listing.
 	a.rex = rexStub("", nil)
 	if got := string(agentsByID(t, a)["sub-2"]["rex_session"]); got != `"session:def"` {
 		t.Errorf("rex_session = %s, want \"session:def\" looked up from the block", got)
@@ -555,8 +532,6 @@ func TestHookRecordsRexSessionAndBlock(t *testing.T) {
 	}
 }
 
-// A rex that leaves a child holding its stdout must not keep a listing or a
-// session-start hook waiting past rexTimeout.
 func TestRunRexGivesUpWaitingForStdoutAfterTimeout(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "rex")
@@ -595,8 +570,6 @@ func TestAgentsShowRexLabel(t *testing.T) {
 	}
 }
 
-// An entry that recorded only its block, as one registered before the hook
-// looked sessions up, is resolved from the block while it is live.
 func TestAgentsResolveRexSessionFromBlock(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	writeAgent(t, a, "live", `{"harness":"fake","pid":1,"rex_block":"block-1"}`)
@@ -721,7 +694,6 @@ func TestHookSessionStartRecordsTheEndpoint(t *testing.T) {
 	}
 }
 
-// setAgentPID controls whether a test's registered agent is live.
 func setAgentPID(t *testing.T, a *app, id string, pid int) int {
 	t.Helper()
 	st, err := a.store()
@@ -746,7 +718,7 @@ func TestTurnEndJSONCarriesTheTextTheShimDelivers(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(mustExec(t, a, "", "send", "worker", "one\ntwo"))
 
-	setAgentPID(t, a, "worker", 0) // no push can be attempted; the shim takes the message
+	setAgentPID(t, a, "worker", 0)
 	t.Setenv("RECADO_ADDR", "worker")
 	out := mustExec(t, a, "", "hook", "fake", "turn-end", "--json")
 	got := decode[struct {
@@ -761,7 +733,6 @@ func TestTurnEndJSONCarriesTheTextTheShimDelivers(t *testing.T) {
 	}
 }
 
-// brokenWriter rejects every write, like a closed stdout.
 type brokenWriter struct{ err error }
 
 func (w brokenWriter) Write([]byte) (int, error) { return 0, w.err }
@@ -771,7 +742,7 @@ func TestDrainReleasesMessagesWhenItsOutputFails(t *testing.T) {
 	startSession(t, a, "worker")
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(mustExec(t, a, "", "send", "worker", "one"))
-	pid := setAgentPID(t, a, "worker", 0) // leave the message for the shim's output
+	pid := setAgentPID(t, a, "worker", 0)
 	t.Setenv("RECADO_ADDR", "worker")
 
 	root := newRootCmd(a)
@@ -796,9 +767,6 @@ func TestDrainReleasesMessagesWhenItsOutputFails(t *testing.T) {
 	}
 }
 
-// lineWith returns the output line mentioning part.
-// cell is the value under column in the table row whose first field is id, or
-// "" when the table has no such row or column.
 func cell(table, id, column string) string {
 	lines := strings.Split(strings.TrimRight(table, "\n"), "\n")
 	col := slices.Index(strings.Fields(lines[0]), column)
@@ -1057,7 +1025,6 @@ func TestInboxAsAgentNameReadsItsMailbox(t *testing.T) {
 	}
 }
 
-// An id nobody registered still names its mailbox: --as reads it as is.
 func TestInboxAsUnregisteredIDReadsItsMailbox(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	env, err := envelope.New(addr.Local("manager"), addr.Local("sub-9"), envelope.KindMessage, "hi", nil)
@@ -1144,8 +1111,6 @@ func TestAgentsListLiveOnlyUnlessAll(t *testing.T) {
 		t.Errorf("agents text = %q, want a header and the live agents", text)
 	}
 
-	// The registry still holds dead-1's last report, busy; a gone agent shows
-	// no state, so it is never gone and busy at once.
 	all := mustExec(t, a, "", "agents", "--all")
 	if cell(all, "dead-1", "SESSION") != "gone" || cell(all, "dead-1", "STATE") != "-" {
 		t.Errorf("agents --all = %q, want dead-1 gone with no state", all)

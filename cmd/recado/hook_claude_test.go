@@ -14,11 +14,8 @@ import (
 	"github.com/vieitesss/recado/internal/harness"
 )
 
-// newClaudeApp is an app whose harnesses are the ones recado ships, with
-// Claude Code's home under the test's control.
 func newClaudeApp(t *testing.T) *app {
 	t.Helper()
-	// Never use the invoking Claude session's real socket, token or env file.
 	for _, name := range []string{"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_ENV_FILE", "RECADO_HARNESS"} {
 		t.Setenv(name, "")
 	}
@@ -30,8 +27,6 @@ func newClaudeApp(t *testing.T) *app {
 	}
 }
 
-// listenInbox listens where a Claude Code session publishes its messaging
-// socket and returns the lines of the first connection.
 func listenInbox(t *testing.T) (string, <-chan []string) {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "recado")
@@ -59,8 +54,6 @@ func listenInbox(t *testing.T) (string, <-chan []string) {
 	return sock, lines
 }
 
-// listenDrainingInbox accepts every push connection and reads it to EOF, so a
-// test can deliver several frames without inspecting them.
 func listenDrainingInbox(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "recado")
@@ -89,7 +82,6 @@ func listenDrainingInbox(t *testing.T) string {
 	return sock
 }
 
-// receiveInbox fails promptly if the expected push never reaches the socket.
 func receiveInbox(t *testing.T, lines <-chan []string) []string {
 	t.Helper()
 	select {
@@ -101,7 +93,6 @@ func receiveInbox(t *testing.T, lines <-chan []string) []string {
 	}
 }
 
-// stopDecision is the Stop hook output that keeps Claude Code talking.
 type stopDecision struct {
 	Decision string `json:"decision"`
 	Reason   string `json:"reason"`
@@ -135,20 +126,12 @@ func TestClaudeStopHookReopensTheTurnWithWhatWaited(t *testing.T) {
 		t.Errorf("reason dropped the question's reply hint:\n%s", reason)
 	}
 
-	// Claude Code starts the turn the held messages asked for. When that turn
-	// ends with nothing waiting, the Stop hook lets it stop.
 	mustExec(t, a, "", "hook", "claude", "turn-start")
 	if got := mustExec(t, a, "", "hook", "claude", "turn-end", "--hold"); got != "" {
 		t.Errorf("Stop with nothing waiting = %q, want no output, so nothing blocks the stop", got)
 	}
 }
 
-// TestClaudeTurnStartReadsOnlyTheMessagesItsPromptContains reproduces a push
-// that landed during a task-notification turn Claude Code never reported
-// starting. The UserPromptSubmit hook that fired while the session was busy
-// carried the task notification, not the pushed messages, so marking every
-// queued message read lost them: they must go back to stored for Stop to hand
-// over, and only a turn whose prompt contains them may read them.
 func TestClaudeTurnStartReadsOnlyTheMessagesItsPromptContains(t *testing.T) {
 	a := newClaudeApp(t)
 	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
@@ -198,11 +181,6 @@ func TestClaudeTurnStartReadsOnlyTheMessagesItsPromptContains(t *testing.T) {
 	}
 }
 
-// TestClaudeStopHookHandsBackAQueuedMessageNoPromptConfirmed reproduces the
-// stale-idle gap: a message was pushed into a busy turn and no turn-start
-// prompt ever confirmed it. Stop must hand it back instead of leaving it
-// queued forever, and the successful Stop response itself puts the text in the
-// continuation turn, so it is read and the next Stop can let the session rest.
 func TestClaudeStopHookHandsBackAQueuedMessageNoPromptConfirmed(t *testing.T) {
 	a := newClaudeApp(t)
 	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
@@ -245,8 +223,6 @@ func TestClaudeStopHookDeliversNothingWhenNothingWaited(t *testing.T) {
 		t.Fatalf("Stop = %q, want no output", got)
 	}
 
-	// The session is idle now, so a send is pushed through the socket and
-	// wakes it, rather than waiting for another turn to end.
 	t.Setenv("RECADO_ADDR", "asker")
 	mustExec(t, a, "", "ask", "worker", "are you there?")
 
@@ -277,8 +253,6 @@ func TestClaudeSessionStartKeepsABacklogItCannotPush(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(strings.Fields(mustExec(t, a, "", "ask", "worker", "backlog"))[0])
 
-	// The session start has no way to hand a message to the agent itself, so
-	// a backlog it cannot push stays stored for the Stop hook.
 	t.Setenv("RECADO_ADDR", "worker")
 	out := decode[struct {
 		Pushed  []string  `json:"pushed"`
@@ -291,7 +265,6 @@ func TestClaudeSessionStartKeepsABacklogItCannotPush(t *testing.T) {
 		t.Errorf("status = %q, want the backlog still stored", got)
 	}
 
-	// The end of the first turn hands it over.
 	mustExec(t, a, "", "hook", "claude", "turn-start")
 	if got := mustExec(t, a, "", "hook", "claude", "turn-end", "--hold"); !strings.Contains(got, "backlog") {
 		t.Errorf("Stop = %q, want the stored message as the next turn", got)
@@ -306,8 +279,6 @@ func TestClaudeSessionStartPushesABacklogWhenTheSessionTakesMessages(t *testing.
 	t.Setenv("RECADO_ADDR", "asker")
 	mustExec(t, a, "", "send", "worker", "backlog")
 
-	// The session restarts with its inbox socket published, so the backlog
-	// goes out through it instead of waiting for a turn to end.
 	sock, lines := listenInbox(t)
 	t.Setenv("RECADO_ADDR", "worker")
 	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", sock)
@@ -333,7 +304,6 @@ func TestClaudeSessionStartNamesTheAgentFromItsHookInput(t *testing.T) {
 		t.Errorf("session env file = %q, %v; want %q", got, err, want)
 	}
 
-	// A user who names the session keeps that name.
 	t.Setenv("RECADO_ADDR", "worker")
 	mustExec(t, a, input, "hook", "claude", "session-start")
 	if got := mustExec(t, a, "", "agents"); !strings.Contains(got, "worker") {
@@ -341,10 +311,6 @@ func TestClaudeSessionStartNamesTheAgentFromItsHookInput(t *testing.T) {
 	}
 }
 
-// TestFailedClaudeHooksDoNotBlockTheHuman: Claude Code blocks the prompt or the
-// stop when a hook exits 2, so a recado failure answers with its non-blocking
-// error instead: the human's prompt goes through and the notice says why recado
-// did nothing. Other harnesses have no such rule and keep the usage error.
 func TestFailedClaudeHooksDoNotBlockTheHuman(t *testing.T) {
 	for _, event := range []string{"session-start", "turn-start", "turn-end"} {
 		t.Run(event, func(t *testing.T) {
@@ -354,7 +320,6 @@ func TestFailedClaudeHooksDoNotBlockTheHuman(t *testing.T) {
 			if code := exitCode(err); code != 1 {
 				t.Fatalf("a failed %s: exit %d, want 1, so Claude Code is not told to block (err %v)", event, code, err)
 			}
-			// main prints the error to stderr, which Claude Code shows the human.
 			if err == nil || !strings.Contains(err.Error(), "agent id") {
 				t.Errorf("the failure = %v, want the notice naming its cause", err)
 			}
@@ -370,10 +335,6 @@ func TestFailedClaudeHooksDoNotBlockTheHuman(t *testing.T) {
 	})
 }
 
-// TestClaudeStopHookEndingAHandOverRecordsIdle: the Stop that ends the turn a
-// hand-over started finds nothing waiting and records the session idle, so the
-// next message is pushed at once instead of waiting for a prompt that may never
-// come.
 func TestClaudeStopHookEndingAHandOverRecordsIdle(t *testing.T) {
 	a := newClaudeApp(t)
 	sock, lines := listenInbox(t)
@@ -389,8 +350,6 @@ func TestClaudeStopHookEndingAHandOverRecordsIdle(t *testing.T) {
 		t.Fatalf("Stop = %q, want the waiting message", got)
 	}
 
-	// The turn the hand-over started ends with nothing waiting; the hook stays
-	// silent so Claude Code can stop.
 	cont := `{"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee","hook_event_name":"Stop","stop_hook_active":true}`
 	if out := mustExec(t, a, cont, "hook", "claude", "turn-end", "--hold"); out != "" {
 		t.Errorf("Stop of a hand-over turn = %q, want no output", out)
@@ -410,14 +369,12 @@ func TestClaudeHooksFindTheAgentInTheirOwnInput(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "")
 	input := `{"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee","hook_event_name":"UserPromptSubmit"}`
 
-	// Claude Code exports the session to the agent's shell, not to its later
-	// hooks, so each hook names the agent the same way the session start did.
 	mustExec(t, a, input, "hook", "claude", "session-start")
 	mustExec(t, a, input, "hook", "claude", "turn-start")
 
 	t.Setenv("RECADO_ADDR", "asker")
 	mustExec(t, a, "", "send", "01a177db", "held while busy")
-	t.Setenv("RECADO_ADDR", "") // the hook itself has no address of its own
+	t.Setenv("RECADO_ADDR", "")
 	got := mustExec(t, a, input, "hook", "claude", "turn-end", "--hold")
 	if !strings.Contains(got, "held while busy") {
 		t.Errorf("Stop = %q, want the message waiting for the turn to end", got)

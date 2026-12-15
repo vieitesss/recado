@@ -32,7 +32,6 @@ func TestSessionStartStartsRelayRepliesAndExits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The transport invokes the built recado with the remote state directory.
 	script := fmt.Sprintf(`#!/bin/sh
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -70,17 +69,14 @@ exec "$@"
 		return string(out)
 	}
 
-	// No local agent is registered yet, so machine add enrolls nobody.
 	run(env, "machine", "add", "rpi", "ssh", "rpi")
 	if _, err := os.Stat(filepath.Join(localHome, "recado", "relay")); !os.IsNotExist(err) {
 		t.Fatalf("machine add created relay state before a local session: %v", err)
 	}
 
-	// A remote agent replies upstream with no local send preceding it.
 	remoteEnv := append(env, "XDG_STATE_HOME="+remoteHome, "RECADO_ADDR=worker")
 	run(remoteEnv, "send", "recado+upstream://"+host+"/manager", "answer")
 
-	// Session start alone starts the relay for the configured machine.
 	run(env, "hook", "pi", "session-start")
 
 	deadline := time.Now().Add(8 * time.Second)
@@ -111,7 +107,6 @@ exec "$@"
 		t.Fatal("relay exited while the local agent was still alive")
 	}
 
-	// Once no enrolled local agent is alive, the relay exits.
 	if err = local.Register(store.Agent{ID: "manager"}); err != nil {
 		t.Fatal(err)
 	}

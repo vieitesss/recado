@@ -53,7 +53,6 @@ turn, because a turn-end hook runs inside the turn it would push into.`,
 	return cmd
 }
 
-// runHook turns one harness lifecycle event into recado state.
 func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookRequest) error {
 	plan := harness.DefaultHook(req)
 	if hooks, ok := h.(harness.Hooks); ok {
@@ -91,10 +90,6 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 	return nil
 }
 
-// hookAgent is the agent id a hook runs for: RECADO_ADDR, the harness's
-// detection, or the id its hook input supplied. A RECADO_ADDR set for another
-// harness is the parent's address, inherited by the harness it spawned, so only
-// this harness's own declared address overrides its session id.
 func (a *app) hookAgent(h harness.Harness, fallback string) (string, error) {
 	if !foreignHarness(h) {
 		self, ok, err := envAddr()
@@ -121,15 +116,11 @@ func (a *app) hookAgent(h harness.Harness, fallback string) (string, error) {
 	return id, nil
 }
 
-// foreignHarness reports whether the environment declares a harness other than
-// h: this process inherited the identity of the harness that spawned it.
 func foreignHarness(h harness.Harness) bool {
 	name := harness.EnvHarness(os.Environ())
 	return name != "" && name != h.Name()
 }
 
-// printDrained writes the drain report: the pushed short ids and the messages
-// the shim must hand over, as JSON or as the text the shim reads.
 func printDrained(w io.Writer, pushed, pending []store.Message, json bool) error {
 	messages := make([]message, len(pending))
 	for i, msg := range pending {

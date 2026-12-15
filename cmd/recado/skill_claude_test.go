@@ -9,8 +9,6 @@ import (
 	"github.com/vieitesss/recado/internal/harness"
 )
 
-// claudeApp is an app whose only harness is Claude Code, with its settings
-// file under a home of the test's own.
 func claudeApp(t *testing.T) (*app, string) {
 	t.Helper()
 	home := t.TempDir()

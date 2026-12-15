@@ -131,7 +131,6 @@ settings file without touching the rest of it.`,
 	return cmd
 }
 
-// eachTarget runs fn for every skill directory under the user's home.
 func eachTarget(fn func(*cobra.Command, skill.Target) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		home, err := os.UserHomeDir()
@@ -147,8 +146,6 @@ func eachTarget(fn func(*cobra.Command, skill.Target) error) func(*cobra.Command
 	}
 }
 
-// eachShim runs fn for every harness shim this binary installs: recado's
-// business is the install-state logic, the harness only names its file.
 func (a *app) eachShim(fn func(cmd *cobra.Command, label string, f skill.File) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		for _, h := range a.Harnesses {
@@ -163,9 +160,6 @@ func (a *app) eachShim(fn func(cmd *cobra.Command, label string, f skill.File) e
 	}
 }
 
-// eachHooks runs fn for every harness installed by merging hook entries into
-// its settings file: recado's business is the merge, the harness names the file
-// and the entries.
 func (a *app) eachHooks(fn func(cmd *cobra.Command, label string, hooks skill.Hooks) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		for _, h := range a.Harnesses {
@@ -185,13 +179,10 @@ func (a *app) eachHooks(fn func(cmd *cobra.Command, label string, hooks skill.Ho
 	}
 }
 
-// harnessLabel names a harness and one of its parts in status output.
 func harnessLabel(h harness.Harness, part string) string {
 	return strings.ToUpper(h.Name()[:1]) + h.Name()[1:] + " " + part
 }
 
-// checkHarnesses reports a harness that cannot receive messages here, such as
-// a Pi older than the one its extension needs.
 func (a *app) checkHarnesses(cmd *cobra.Command, _ []string) error {
 	for _, h := range a.Harnesses {
 		if err := h.Check(); err != nil {
@@ -201,7 +192,6 @@ func (a *app) checkHarnesses(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// all runs the steps of one command in order, stopping at the first failure.
 func all(steps ...func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		for _, step := range steps {

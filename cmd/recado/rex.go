@@ -10,29 +10,16 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// rexTimeout bounds each rex call a listing makes, so a wedged rex cannot hang
-// recado. rexWaitDelay bounds how long the call then waits for a rex that left
-// a child holding its stdout, which the timeout alone would not stop.
 const (
 	rexTimeout   = 3 * time.Second
 	rexWaitDelay = 100 * time.Millisecond
 )
 
-// rexSession is a Rex session as a listing shows it.
 type rexSession struct {
 	ID    string `json:"session_id"`
 	Label string `json:"label"`
 }
 
-// rexSessions resolves the Rex session of each entry in a listing, keyed by
-// agent id. Labels are resolved when listing, not when the entry was written,
-// because a session can be renamed.
-//
-// An entry with a recorded session is labelled through one `rex ls`. A live
-// entry that recorded only its block, because it started before recado looked
-// the session up or the lookup failed, is resolved from the block. A gone
-// entry's block is closed, so it is not asked about. Any failure is silent: the
-// session or its label is simply unknown.
 func (a *app) rexSessions(list []store.Agent) map[string]rexSession {
 	out := map[string]rexSession{}
 	var recorded, blocks []store.Agent
@@ -61,7 +48,6 @@ func (a *app) rexSessions(list []store.Agent) map[string]rexSession {
 	return out
 }
 
-// rexLabels maps every Rex session id to its label, from `rex ls --json`.
 func (a *app) rexLabels() map[string]string {
 	data, err := a.runRex("ls", "--json")
 	if err != nil {
@@ -82,8 +68,6 @@ func (a *app) rexLabels() map[string]string {
 	return labels
 }
 
-// rexBlockSessions maps each distinct block of list to the session containing
-// it, asking Rex about all of them at once.
 func (a *app) rexBlockSessions(list []store.Agent) map[string]rexSession {
 	var (
 		mu  sync.Mutex
@@ -122,7 +106,6 @@ func (a *app) rexBlockSession(block string) (rexSession, bool) {
 	return s, true
 }
 
-// runRex runs rex with args, or the test stub.
 func (a *app) runRex(args ...string) ([]byte, error) {
 	if a.rex != nil {
 		return a.rex(args...)
