@@ -47,7 +47,6 @@ func TestAgyStopHookContinuesWithWaitingMessagesAndPushesWhileIdle(t *testing.T)
 	a, _, pushLog := newAgyApp(t)
 	convID := "1208f8ee-309e-4f0b-bf0c-6a0aa1262060"
 
-	// SessionStart runs without LS env (agy never exports it to hooks).
 	startInput := fmt.Sprintf(`{"conversationId":%q,"cwd":"/tmp/my-repo","hookEventName":"SessionStart"}`, convID)
 	if got := strings.TrimSpace(mustExec(t, a, startInput, "hook", "agy", "session-start", "--store")); got != "{}" {
 		t.Fatalf("SessionStart = %q, want {}", got)
@@ -64,8 +63,6 @@ func TestAgyStopHookContinuesWithWaitingMessagesAndPushesWhileIdle(t *testing.T)
 		t.Fatalf("after SessionStart: endpoint=%q token=%q, want both empty", ag.Endpoint, ag.Token)
 	}
 
-	// whoami inside run_command detects the agy session and passively captures
-	// the LS endpoint + CSRF token.
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", convID)
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:64177")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "csrf-tok")
@@ -76,12 +73,10 @@ func TestAgyStopHookContinuesWithWaitingMessagesAndPushesWhileIdle(t *testing.T)
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
 
-	// PreInvocation marks the agent busy.
 	if got := strings.TrimSpace(mustExec(t, a, startInput, "hook", "agy", "turn-start")); got != "{}" {
 		t.Fatalf("PreInvocation = %q, want {}", got)
 	}
 
-	// Messages sent while busy wait for Stop and are not pushed.
 	t.Setenv("RECADO_ADDR", "subagent-build-1")
 	mustExec(t, a, "", "ask", "1208f8ee", "reuse helper?")
 	mustExec(t, a, "", "send", "1208f8ee", "second note")
@@ -90,7 +85,6 @@ func TestAgyStopHookContinuesWithWaitingMessagesAndPushesWhileIdle(t *testing.T)
 		t.Fatalf("agentapi was called while busy: %v", err)
 	}
 
-	// Stop holds waiting messages and asks Antigravity to continue.
 	stopInput := fmt.Sprintf(`{"conversationId":%q,"terminationReason":"NO_TOOL_CALL","fullyIdle":true}`, convID)
 	got := mustExec(t, a, stopInput, "hook", "agy", "turn-end", "--hold")
 	decision := decode[stopDecision](t, got)
@@ -101,14 +95,11 @@ func TestAgyStopHookContinuesWithWaitingMessagesAndPushesWhileIdle(t *testing.T)
 		t.Fatalf("Stop reason = %q, want both messages", decision.Reason)
 	}
 
-	// When the continuation turn finishes with nothing waiting, Stop prints {}
-	// and marks the agent idle.
 	mustExec(t, a, startInput, "hook", "agy", "turn-start")
 	if got := strings.TrimSpace(mustExec(t, a, stopInput, "hook", "agy", "turn-end", "--hold")); got != "{}" {
 		t.Fatalf("empty Stop = %q, want {}", got)
 	}
 
-	// Now idle: a send pushes immediately via agentapi send-message.
 	t.Setenv("RECADO_ADDR", "subagent-build-1")
 	mustExec(t, a, "", "send", "1208f8ee", "wake up")
 	data, err := os.ReadFile(pushLog)
@@ -123,7 +114,6 @@ func TestAgyStopHookContinuesWithWaitingMessagesAndPushesWhileIdle(t *testing.T)
 func TestAgySessionStartIgnoresInheritedEndpoint(t *testing.T) {
 	a, _, _ := newAgyApp(t)
 	convID := "1208f8ee-309e-4f0b-bf0c-6a0aa1262060"
-	// Simulate hook env inheriting a parent agy session's LS vars.
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", convID)
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:54299")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "parent-csrf")
@@ -152,7 +142,6 @@ func TestAgyIdleSendBeforeCaptureStaysStoredAndDrainsAtStop(t *testing.T) {
 	startInput := fmt.Sprintf(`{"conversationId":%q,"cwd":"/tmp/my-repo","hookEventName":"SessionStart"}`, convID)
 	mustExec(t, a, startInput, "hook", "agy", "session-start", "--store")
 
-	// Agent is idle, but no non-hook recado CLI call has captured its endpoint yet.
 	t.Setenv("RECADO_ADDR", "asker")
 	out := mustExec(t, a, "", "send", "--json", "1208f8ee", "wait for next turn")
 	res := decode[sent](t, out)
@@ -167,7 +156,6 @@ func TestAgyIdleSendBeforeCaptureStaysStoredAndDrainsAtStop(t *testing.T) {
 	}
 	t.Setenv("RECADO_ADDR", "")
 
-	// Next turn drains the stored message through Stop --hold.
 	mustExec(t, a, startInput, "hook", "agy", "turn-start")
 	stopInput := fmt.Sprintf(`{"conversationId":%q,"terminationReason":"NO_TOOL_CALL","fullyIdle":true}`, convID)
 	got := mustExec(t, a, stopInput, "hook", "agy", "turn-end", "--hold")
@@ -190,7 +178,6 @@ func TestAgyPassiveCaptureArmsIdlePush(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _, pushLog := newAgyApp(t)
-			// Register a peer agent for the `send` case.
 			st, err := a.store()
 			if err != nil {
 				t.Fatal(err)
@@ -202,7 +189,6 @@ func TestAgyPassiveCaptureArmsIdlePush(t *testing.T) {
 			startInput := fmt.Sprintf(`{"conversationId":%q,"cwd":"/tmp/my-repo","hookEventName":"SessionStart"}`, convID)
 			mustExec(t, a, startInput, "hook", "agy", "session-start", "--store")
 
-			// Run the non-hook CLI command inside agy's run_command env.
 			t.Setenv("ANTIGRAVITY_CONVERSATION_ID", convID)
 			t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:64177")
 			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "csrf-tok")
@@ -217,7 +203,6 @@ func TestAgyPassiveCaptureArmsIdlePush(t *testing.T) {
 				t.Fatalf("after %v: endpoint=%q token=%q, want %q / %q", tc.args, ag.Endpoint, ag.Token, wantEndpoint, "csrf-tok")
 			}
 
-			// Repeating the command with unchanged values does not rewrite the file.
 			regPath := filepath.Join(a.Root, "agents", "1208f8ee.json")
 			oldTime := time.Now().Add(-time.Hour).Truncate(time.Second)
 			if err := os.Chtimes(regPath, oldTime, oldTime); err != nil {
@@ -232,7 +217,6 @@ func TestAgyPassiveCaptureArmsIdlePush(t *testing.T) {
 				t.Errorf("unchanged passive refresh rewrote %s (mtime %v, want %v)", regPath, info.ModTime(), oldTime)
 			}
 
-			// Clear caller env and send to the idle agy agent: must push via agentapi.
 			t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
 			t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
 			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
@@ -266,7 +250,6 @@ func TestAgyPassiveCaptureLauncherOverrideAndNestedChildGuard(t *testing.T) {
 			startInput := fmt.Sprintf(`{"conversationId":%q,"cwd":"/tmp/parent-repo","hookEventName":"SessionStart"}`, parentConv)
 			mustExec(t, a, startInput, "hook", "agy", "session-start", "--store")
 
-			// Parent runs a non-hook command: captures its endpoint on subagent-1.
 			t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:64177")
 			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "parent-tok-1")
 			mustExec(t, a, "", "whoami")
@@ -283,7 +266,6 @@ func TestAgyPassiveCaptureLauncherOverrideAndNestedChildGuard(t *testing.T) {
 				t.Fatalf("initial capture = (%q, %q), want localhost:64177/%s / parent-tok-1", ag.Endpoint, ag.Token, parentConv)
 			}
 
-			// Same conversation updating its LS port/token is allowed.
 			t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:64200")
 			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "parent-tok-2")
 			mustExec(t, a, "", "whoami")
@@ -295,8 +277,6 @@ func TestAgyPassiveCaptureLauncherOverrideAndNestedChildGuard(t *testing.T) {
 				t.Fatalf("same-conversation refresh = (%q, %q), want localhost:64200/%s / parent-tok-2", ag.Endpoint, ag.Token, parentConv)
 			}
 
-			// Nested child agy with a different conversation id inheriting RECADO_ADDR
-			// must NOT overwrite the parent's already-captured endpoint.
 			t.Setenv("ANTIGRAVITY_CONVERSATION_ID", childConv)
 			t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:99999")
 			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "child-tok")
@@ -408,7 +388,6 @@ func TestAgyPassiveCaptureNoOps(t *testing.T) {
 				t.Setenv("RECADO_ADDR", "pi-worker")
 				mustExec(t, a, "", "hook", "pi", "session-start", "--endpoint", "http://127.0.0.1:4321")
 
-				// Simulate pi running inside an agy session with inherited ANTIGRAVITY_* env.
 				t.Setenv("RECADO_HARNESS", marker)
 				t.Setenv("RECADO_ADDR", "pi-worker")
 				t.Setenv("ANTIGRAVITY_CONVERSATION_ID", convID)

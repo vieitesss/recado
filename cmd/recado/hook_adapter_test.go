@@ -14,9 +14,6 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// A second dialect exercises the hook boundary without a special case in the
-// command: it names the session on stdin, prepares its registry entry, keeps a
-// start backlog and returns a different turn-end response.
 type dialectHarness struct{ *harness.Fake }
 
 func (*dialectHarness) Name() string { return "dialect" }
@@ -68,8 +65,6 @@ func (*dialectHarness) PrepareHook(req harness.HookRequest) (harness.HookPlan, e
 
 func (*dialectHarness) FailOpen() bool { return false }
 
-// TestHookJSONAnswersEveryEvent: shims parse each hook's stdout, and "--json"
-// promises a document, so an event with nothing to hand over still prints one.
 func TestHookJSONAnswersEveryEvent(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	t.Setenv("RECADO_ADDR", "worker")
@@ -185,7 +180,6 @@ func TestAdapterOwnsHookDialect(t *testing.T) {
 		t.Fatalf("after start, status = %q; want stored", got)
 	}
 
-	// A failed adapter response must return its claimed messages for retry.
 	root := newRootCmd(a)
 	root.SetIn(strings.NewReader("worker"))
 	root.SetOut(brokenWriter{errors.New("stdout closed")})
@@ -222,7 +216,7 @@ func TestStandardHookRetainsInstalledFlagBehavior(t *testing.T) {
 	startSession(t, a, "worker")
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(mustExec(t, a, "", "send", "worker", "waiting"))
-	t.Setenv("RECADO_PID", "4194304") // above the supported platforms' PID ceilings
+	t.Setenv("RECADO_PID", "4194304")
 	t.Setenv("RECADO_ADDR", "worker")
 	out := decode[struct {
 		Pending []message `json:"pending"`

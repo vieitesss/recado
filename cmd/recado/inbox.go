@@ -103,10 +103,6 @@ short id send printed belongs to the recipient's mailbox.`,
 	}
 }
 
-// agent is one entry in an agents listing. Address is the recipient form of the
-// entry, so whichever machine listed it, it can go straight into send.
-// A listing from a newer remote may carry keys this struct does not know;
-// encoding/json ignores them.
 type agent struct {
 	ID         string `json:"id"`
 	Address    string `json:"address"`
@@ -114,7 +110,7 @@ type agent struct {
 	Harness    string `json:"harness"`
 	PID        int    `json:"pid"`
 	Live       bool   `json:"live"`
-	State      string `json:"state,omitempty"` // busy or idle; only a live agent has one
+	State      string `json:"state,omitempty"`
 	CWD        string `json:"cwd,omitempty"`
 	RexSession string `json:"rex_session,omitempty"`
 	RexBlock   string `json:"rex_block,omitempty"`
@@ -189,14 +185,6 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 	return cmd
 }
 
-// listAgents is the registry's view: this machine's, or a remote machine's
-// listing as that machine computed it. withGone asks a remote for its gone
-// agents too; only then is --all forwarded, so the default listing still works
-// against a recado that predates the flag.
-//
-// A registry entry keeps the last state its harness reported after the session
-// ends, and an older remote reports it as well; a gone agent is neither busy
-// nor idle, so its state is dropped here.
 func (a *app) listAgents(machine string, withGone bool) ([]agent, error) {
 	var (
 		list []agent
@@ -236,9 +224,6 @@ func (a *app) localAgents() ([]agent, error) {
 	return agents, nil
 }
 
-// remoteAgents runs `recado agents --json` on machine. The remote owns its
-// registry, so it decides liveness, names and Rex labels; only the address is
-// rewritten here, because only this side knows the machine's name.
 func (a *app) remoteAgents(machine string, withGone bool) ([]agent, error) {
 	registry, err := a.machineRegistry()
 	if err != nil {
@@ -268,16 +253,11 @@ func (a *app) remoteAgents(machine string, withGone bool) ([]agent, error) {
 		if id := response.Agents[i].ID; !addr.ValidID(id) {
 			return nil, fmt.Errorf("machine %q: invalid agents response: agent id %q", machine, id)
 		}
-		// Also fills the address in when the remote runs an older recado that
-		// does not report one.
 		response.Agents[i].Address = addr.Address{Machine: machine, Agent: response.Agents[i].ID}.String()
 	}
 	return response.Agents, nil
 }
 
-// printAgents writes a table with one row per agent, under a header row; no
-// agents print nothing. Only a local listing abbreviates the home directory: a
-// remote cwd is under that machine's home, not this one's.
 func printAgents(w io.Writer, agents []agent, local bool) error {
 	if len(agents) == 0 {
 		return nil
@@ -297,8 +277,6 @@ func printAgents(w io.Writer, agents []agent, local bool) error {
 	return tw.Flush()
 }
 
-// table writes aligned columns under a header row. An empty cell prints as -,
-// so every row has the same number of fields.
 type table struct{ *tabwriter.Writer }
 
 func newTable(w io.Writer, header ...string) table {
@@ -338,8 +316,6 @@ func (a *app) newWhoamiCmd() *cobra.Command {
 	}
 }
 
-// shortenHome writes the part of path under the user's home as ~/..., the way a
-// person reads a path.
 func shortenHome(path string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {

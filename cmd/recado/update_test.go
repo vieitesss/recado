@@ -86,9 +86,6 @@ func TestUpdateMainBuildsFromSource(t *testing.T) {
 	}
 }
 
-// A caller GOOS/GOARCH or GOFLAGS in the shell must not reach the build: a
-// cross-compiled one cannot install into GOBIN, and -mod=vendor cannot query
-// a module at all.
 func TestUpdateMainBuildsForTheRunningPlatform(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "")
 	t.Setenv("GOOS", "linux")
@@ -112,15 +109,11 @@ func TestUpdateMainBuildsForTheRunningPlatform(t *testing.T) {
 	if got, want := lastEnv(env, "GOARCH"), runtime.GOARCH; got != want {
 		t.Fatalf("GOARCH = %q, want %q", got, want)
 	}
-	// Not just unset: an empty GOFLAGS falls back to a "go env -w" value.
 	if got, want := lastEnv(env, "GOFLAGS"), "-mod=mod"; got != want {
 		t.Fatalf("GOFLAGS = %q, want %q", got, want)
 	}
 }
 
-// go install into the install dir itself overwrites a running binary in place
-// when the directory is not writable, and macOS then kills it. The build goes
-// to a temp GOBIN in that directory and is moved over the binary.
 func TestUpdateMainMovesTheBuildIntoPlace(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "")
 	a, _ := newTestApp(t, false)
@@ -195,7 +188,6 @@ func TestUpdateStopsWhenInstallFails(t *testing.T) {
 	}
 }
 
-// lastEnv is the value os/exec would use for key: the last entry wins.
 func lastEnv(env []string, key string) string {
 	val := ""
 	for _, kv := range env {

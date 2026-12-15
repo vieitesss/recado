@@ -13,7 +13,6 @@ import (
 	"github.com/vieitesss/recado/internal/machine"
 )
 
-// agentEntry is one entry of `recado agents --json`.
 type agentEntry struct {
 	ID         string `json:"id"`
 	Address    string `json:"address"`
@@ -50,7 +49,6 @@ func TestAgentsAddressIsTheEntrysRecipient(t *testing.T) {
 	}
 }
 
-// remotePair is a local app that reaches rpi, and the app standing in for rpi.
 func remotePair(t *testing.T) (local, remote *app) {
 	t.Helper()
 	remote, _ = newTestApp(t, false)
@@ -76,8 +74,6 @@ func TestRemoteAgentsListsTheRemoteRegistry(t *testing.T) {
 	if got.Address != "recado://rpi/sub-4123" || got.ID != "sub-4123" || got.Name != "sb" || got.Harness != "fake" || got.CWD != "/work/recado" || !got.Live {
 		t.Errorf("remote entry = %+v, want the remote's registry entry addressed on rpi", got)
 	}
-	// Everything but the address is what this machine's listing says, because
-	// the remote computed its own liveness, name and cwd.
 	want.Agents[0].Address = "recado://rpi/sub-4123"
 	if got != want.Agents[0] {
 		t.Errorf("remote entry = %+v, want %+v", got, want.Agents[0])
@@ -88,9 +84,6 @@ func TestRemoteAgentsListsTheRemoteRegistry(t *testing.T) {
 	}
 }
 
-// A remote that is new enough hides its gone agents by default, so --all is
-// forwarded; the default listing sends no new flag and still
-// works against an older remote.
 func TestRemoteAgentsForwardsAllForGoneAgents(t *testing.T) {
 	local, remote := remotePair(t)
 	registerNamed(t, remote, "sub-4123", "sb", "/work/recado")
@@ -113,8 +106,6 @@ func TestRemoteAgentsForwardsAllForGoneAgents(t *testing.T) {
 	}
 }
 
-// cannedRemote is a machine whose remote recado prints payload exactly, the way
-// an older or newer recado on the other side would.
 func cannedRemote(t *testing.T, payload string) *machine.Registry {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "payload.json")
@@ -130,8 +121,6 @@ func cannedRemote(t *testing.T, payload string) *machine.Registry {
 	return r
 }
 
-// An older remote recado has no address, name or Rex keys: the listing still
-// works, and every entry can go into send.
 func TestRemoteAgentsAcceptsAnOlderPayload(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	a.Machines = cannedRemote(t, `{"agents":[{"id":"sub-1","harness":"claude","pid":42,"live":true,"state":"idle"}]}`)
@@ -150,8 +139,6 @@ func TestRemoteAgentsAcceptsAnOlderPayload(t *testing.T) {
 	}
 }
 
-// Filtering happens on the decoded entries, so the remote needs no flags
-// beyond --all for the gone ones.
 func TestRemoteAgentsFiltersByRexAfterFetch(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	a.Machines = cannedRemote(t, `{"agents":[
@@ -159,8 +146,6 @@ func TestRemoteAgentsFiltersByRexAfterFetch(t *testing.T) {
 		{"id":"sub-2","address":"recado://local/sub-2","harness":"fake","pid":2,"live":false,"state":"busy","rex_session":"w2","rex_block":"b2","rex_label":"billing"}
 	]}`)
 
-	// An older remote lists its gone agents unasked; they stay hidden here,
-	// and listed with --all they carry no state.
 	if hidden := listAgents(t, mustExec(t, a, "", "agents", "--machine", "rpi", "--rex-session", "billing", "--json")); len(hidden.Agents) != 0 {
 		t.Errorf("--rex-session billing without --all = %+v, want the gone sub-2 hidden", hidden.Agents)
 	}
@@ -178,7 +163,7 @@ func TestRemoteAgentsUnknownMachineListsNames(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("RECADO_ADDR", "manager")
 	a, _ := newTestApp(t, false)
-	a.Machines = nil // exercise the XDG registry
+	a.Machines = nil
 	mustExec(t, a, "", "machine", "add", "web", "docker", "web")
 	mustExec(t, a, "", "machine", "add", "rpi", "ssh", "rpi")
 	_, err := exec(t, a, "", "agents", "--machine", "nas")
@@ -225,7 +210,6 @@ func TestRemoteCommandsReportRejectedInput(t *testing.T) {
 	}
 }
 
-// An id the remote could not have registered is not an address send can use.
 func TestRemoteAgentsRejectsAnInvalidID(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	a.Machines = cannedRemote(t, `{"agents":[{"id":"../etc","harness":"fake","pid":1,"live":true}]}`)
@@ -236,7 +220,6 @@ func TestRemoteAgentsRejectsAnInvalidID(t *testing.T) {
 	}
 }
 
-// A remote cwd lives under the remote's home, so the listing prints it whole.
 func TestRemoteAgentsKeepsTheCWDAbsolute(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

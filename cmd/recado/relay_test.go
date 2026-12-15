@@ -40,7 +40,6 @@ func TestRelayDrainsRewritesAndResumes(t *testing.T) {
 	if len(got.Messages) != 1 {
 		t.Fatalf("restart delivered %d messages", len(got.Messages))
 	}
-	// Simulate a crash after mailbox delivery but before the cursor was saved.
 	if err := os.WriteFile(filepath.Join(local.Root, "relay", "rpi.cursor"), []byte("0\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

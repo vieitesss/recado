@@ -10,11 +10,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// installURL serves install.sh from the latest release.
 const installURL = "https://recado.vieitesss.eu/install"
 
-// defaultInstallCmd downloads the install script in full before running it, so
-// a failed download fails the command instead of feeding sh an empty script.
 const defaultInstallCmd = `set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL ` + installURL + ` -o "$f"; sh "$f"`
 
 // mainInstallCmd builds main from source and moves it over the running binary.
@@ -60,8 +57,6 @@ PATH. $RECADO_INSTALL_CMD overrides both.`,
 			c := osexec.Command("sh", "-c", install)
 			c.Env = append(os.Environ(), "RECADO_INSTALL_DIR="+dir, "RECADO_UPDATING=1")
 			if fromMain {
-				// GOBIN is where a custom $RECADO_INSTALL_CMD installs;
-				// mainInstallCmd builds into its own temp directory.
 				c.Env = append(c.Env, "GOBIN="+dir,
 					// Build for the running binary's platform: a caller's
 					// cross-compilation cannot install into GOBIN. An empty
@@ -93,8 +88,6 @@ func (a *app) runCmd(c *osexec.Cmd) error {
 	return c.Run()
 }
 
-// runningBinary is the path of this recado, symlinks resolved, so the update
-// replaces the binary that runs instead of installing a second copy.
 func (a *app) runningBinary() (string, error) {
 	exe := os.Executable
 	if a.executable != nil {
