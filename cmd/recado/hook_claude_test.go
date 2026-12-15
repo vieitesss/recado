@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +55,36 @@ func listenInbox(t *testing.T) (string, <-chan []string) {
 		lines <- strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	}()
 	return sock, lines
+}
+
+// listenDrainingInbox accepts every push connection and reads it to EOF, so a
+// test can deliver several frames without inspecting them.
+func listenDrainingInbox(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "recado")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "inbox.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, _ = io.Copy(io.Discard, conn)
+				_ = conn.Close()
+			}()
+		}
+	}()
+	return sock
 }
 
 // receiveInbox fails promptly if the expected push never reaches the socket.
@@ -106,6 +138,97 @@ func TestClaudeStopHookReopensTheTurnWithWhatWaited(t *testing.T) {
 	mustExec(t, a, "", "hook", "claude", "turn-start")
 	if got := mustExec(t, a, "", "hook", "claude", "turn-end", "--hold"); got != "" {
 		t.Errorf("Stop with nothing waiting = %q, want no output, so nothing blocks the stop", got)
+	}
+}
+
+// TestClaudeTurnStartReadsOnlyTheMessagesItsPromptContains reproduces a push
+// that landed during a task-notification turn Claude Code never reported
+// starting. The UserPromptSubmit hook that fired while the session was busy
+// carried the task notification, not the pushed messages, so marking every
+// queued message read lost them: they must go back to stored for Stop to hand
+// over, and only a turn whose prompt contains them may read them.
+func TestClaudeTurnStartReadsOnlyTheMessagesItsPromptContains(t *testing.T) {
+	a := newClaudeApp(t)
+	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+	sock := listenDrainingInbox(t)
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", sock)
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, a, "", "hook", "claude", "session-start")
+
+	t.Setenv("RECADO_ADDR", "asker")
+	var shorts []string
+	for _, body := range []string{"first waiting", "second waiting"} {
+		out := strings.TrimSpace(mustExec(t, a, "", "send", "worker", body))
+		shorts = append(shorts, strings.Fields(out)[0])
+	}
+	for _, short := range shorts {
+		if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" queued" {
+			t.Fatalf("after send, status = %q; want queued", got)
+		}
+	}
+
+	t.Setenv("RECADO_ADDR", "worker")
+	const session = `"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee"`
+	turnStart := `{` + session + `,"hook_event_name":"UserPromptSubmit","prompt":"<task-notification><task-id>bhqnfqv2s</task-id></task-notification>"}`
+	mustExec(t, a, turnStart, "hook", "claude", "turn-start")
+	for _, short := range shorts {
+		if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" stored" {
+			t.Errorf("after a turn start whose prompt lacks the message, status = %q; want stored so Stop can hand it over", got)
+		}
+	}
+
+	stop := `{` + session + `,"hook_event_name":"Stop"}`
+	decision := decode[stopDecision](t, mustExec(t, a, stop, "hook", "claude", "turn-end", "--hold"))
+	if decision.Decision != "block" || !strings.Contains(decision.Reason, "first waiting") || !strings.Contains(decision.Reason, "second waiting") {
+		t.Fatalf("Stop decision = %+v; want both waiting messages handed over", decision)
+	}
+
+	prompt, err := json.Marshal(decision.Reason)
+	if err != nil {
+		t.Fatal(err)
+	}
+	continuation := `{` + session + `,"hook_event_name":"UserPromptSubmit","prompt":` + string(prompt) + `}`
+	mustExec(t, a, continuation, "hook", "claude", "turn-start")
+	for _, short := range shorts {
+		if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" read" {
+			t.Errorf("after the continuation prompt includes the message, status = %q; want read", got)
+		}
+	}
+}
+
+// TestClaudeStopHookHandsBackAQueuedMessageNoPromptConfirmed reproduces the
+// stale-idle gap: a message was pushed into a busy turn and no turn-start
+// prompt ever confirmed it. Stop must hand it back instead of leaving it
+// queued forever, and the successful Stop response itself puts the text in the
+// continuation turn, so it is read and the next Stop can let the session rest.
+func TestClaudeStopHookHandsBackAQueuedMessageNoPromptConfirmed(t *testing.T) {
+	a := newClaudeApp(t)
+	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+	sock := listenDrainingInbox(t)
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", sock)
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, a, "", "hook", "claude", "session-start")
+
+	t.Setenv("RECADO_ADDR", "asker")
+	out := strings.TrimSpace(mustExec(t, a, "", "send", "worker", "stuck queued"))
+	short := strings.Fields(out)[0]
+	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" queued" {
+		t.Fatalf("after send, status = %q; want queued", got)
+	}
+
+	t.Setenv("RECADO_ADDR", "worker")
+	stop := `{"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee","hook_event_name":"Stop","stop_hook_active":false}`
+	decision := decode[stopDecision](t, mustExec(t, a, stop, "hook", "claude", "turn-end", "--hold"))
+	if decision.Decision != "block" || !strings.Contains(decision.Reason, "stuck queued") {
+		t.Fatalf("Stop decision = %+v; want the queued message handed back", decision)
+	}
+	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" read" {
+		t.Errorf("after Stop handed the message over, status = %q; want read", got)
+	}
+
+	next := `{"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee","hook_event_name":"Stop","stop_hook_active":true}`
+	if got := mustExec(t, a, next, "hook", "claude", "turn-end", "--hold"); got != "" {
+		t.Errorf("Stop after the hand-over = %q; want silence so the session can stop", got)
 	}
 }
 

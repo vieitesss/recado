@@ -23,10 +23,15 @@ type HookPlan struct {
 	AgentID       string // fallback when neither RECADO_ADDR nor Detect names it
 	Configure     func(*store.Agent) error
 	KeepPending   bool // release messages a session start cannot hand over
-	HoldTurn      bool // claim messages without pushing into the ending turn
+	HoldTurn      bool // claim unread messages without pushing; response hands them over
 	StayBusy      bool // the turn ended without the session becoming pushable
 	SkipDrain     bool // record idle at turn end without draining or pushing
 	WriteResponse func(w io.Writer, pushed, pending []store.Message, json bool) error
+	// TurnPrompt is the prompt a turn-start hook carried, when its dialect
+	// reports one. Nil means the turn start proves every queued message
+	// entered the turn; otherwise only the queued messages it contains are
+	// read and the rest return to stored for a later drain.
+	TurnPrompt *string
 }
 
 // Hooks is the optional lifecycle contract for an adapter whose hook dialect

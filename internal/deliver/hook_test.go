@@ -77,8 +77,8 @@ func TestHookAdapterOutputFailureRetriesHeldMessages(t *testing.T) {
 	if !strings.Contains(out.String(), "waiting") {
 		t.Fatalf("retry response = %q, want waiting message", out.String())
 	}
-	if got := f.state(t, "worker", msg.Message.Envelope.ID); got != store.StateQueued {
-		t.Fatalf("state after retry = %q, want queued", got)
+	if got := f.state(t, "worker", msg.Message.Envelope.ID); got != store.StateRead {
+		t.Fatalf("state after retry = %q, want read: the successful response handed the message over", got)
 	}
 	if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != 0 {
 		t.Fatalf("pushes = %+v, %v; want none", pushes, err)
@@ -252,8 +252,8 @@ func TestHookHoldHandsOverBacklogWithoutPushing(t *testing.T) {
 		t.Fatalf("hold response = %+v, want both messages in order", response)
 	}
 	for _, id := range ids {
-		if got := f.state(t, "worker", id); got != store.StateQueued {
-			t.Errorf("state after hold = %q, want queued", got)
+		if got := f.state(t, "worker", id); got != store.StateRead {
+			t.Errorf("state after hold = %q, want read: the response handed the messages over", got)
 		}
 	}
 	if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != 0 {
@@ -317,8 +317,8 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 		t.Fatalf("hold output = %q, want both messages in order", got)
 	}
 	for _, id := range []string{waiting.ID, sent.Message.Envelope.ID} {
-		if got := f.state(t, "worker", id); got != store.StateQueued {
-			t.Errorf("%s state after hold = %q, want %q", id, got, store.StateQueued)
+		if got := f.state(t, "worker", id); got != store.StateRead {
+			t.Errorf("%s state after hold = %q, want %q", id, got, store.StateRead)
 		}
 	}
 }
