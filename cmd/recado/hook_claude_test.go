@@ -21,8 +21,10 @@ func newClaudeApp(t *testing.T) *app {
 		t.Setenv(name, "")
 	}
 	return &app{
-		Root:      filepath.Join(t.TempDir(), "state"),
-		Harnesses: harness.Set{&harness.Claude{Home: t.TempDir()}},
+		Root:       filepath.Join(t.TempDir(), "state"),
+		Harnesses:  harness.Set{&harness.Claude{Home: t.TempDir()}},
+		Machines:   testMachines(t),
+		startRelay: testRelayStarter,
 	}
 }
 

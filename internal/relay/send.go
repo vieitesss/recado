@@ -38,7 +38,7 @@ func (s Sender) enroll(res deliver.Result, err error) (deliver.Result, error) {
 			if s.Start != nil {
 				return s.Start(to.Machine)
 			}
-			return start(s.Delivery.Store.Root(), to.Machine)
+			return Start(s.Delivery.Store.Root(), to.Machine)
 		})
 		if err != nil {
 			return deliver.Result{}, err
@@ -47,7 +47,8 @@ func (s Sender) enroll(res deliver.Result, err error) (deliver.Result, error) {
 	return res, nil
 }
 
-func start(root, machine string) error {
+// Start launches a detached relay for machine under root's state directory.
+func Start(root, machine string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err

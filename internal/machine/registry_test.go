@@ -271,7 +271,7 @@ func TestKindsAreCommandPrefixes(t *testing.T) {
 		kind string
 		want []string
 	}{
-		{"ssh", []string{"ssh", "-o", "BatchMode=yes", "rpi"}},
+		{"ssh", []string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "rpi"}},
 		{"docker", []string{"docker", "exec", "-i", "rpi"}},
 		{"podman", []string{"podman", "exec", "-i", "rpi"}},
 	}

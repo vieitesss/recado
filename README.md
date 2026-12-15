@@ -124,8 +124,15 @@ recado send rpi/sub-1 "Deploy the staging build."
 
 recado must be installed on both ends. Only your side runs commands, so it
 works into containers and behind NAT: replies from `rpi` are pulled back by a
-relay that runs while a local agent that sent there is alive. The registry is
+relay that starts for every configured machine when a local agent session
+starts (or when a machine is added during a live session), not only after a
+send, and runs while that local agent is alive. The registry is
 `${XDG_CONFIG_HOME:-~/.config}/recado/machines.toml`.
+
+For an ssh machine the remote must accept ssh from the machine that configured
+it (accept the host key once with `ssh rpi true`), have `recado` on the
+non-interactive `PATH` (`ssh rpi 'recado --version'` must work), and on macOS
+have Remote Login turned on.
 
 ## For scripts and tools
 

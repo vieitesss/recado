@@ -150,7 +150,12 @@ func TestPrintDrainedUsesResponseWriterAndFormat(t *testing.T) {
 
 func TestAdapterOwnsHookDialect(t *testing.T) {
 	fake := &harness.Fake{Dir: t.TempDir()}
-	a := &app{Root: filepath.Join(t.TempDir(), "state"), Harnesses: harness.Set{&dialectHarness{fake}}}
+	a := &app{
+		Root:       filepath.Join(t.TempDir(), "state"),
+		Harnesses:  harness.Set{&dialectHarness{fake}},
+		Machines:   testMachines(t),
+		startRelay: testRelayStarter,
+	}
 	t.Setenv("RECADO_ADDR", "")
 	t.Setenv("FAKE_AGENT_ID", "")
 
