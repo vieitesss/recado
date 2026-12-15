@@ -14,8 +14,6 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// testCodexHome is a Codex home in a temp directory, so no test reads or writes
-// the real ~/.codex.
 func testCodexHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -24,8 +22,6 @@ func testCodexHome(t *testing.T) string {
 }
 
 func TestCodexAgentIDIsTheSessionTail(t *testing.T) {
-	// Two Codex sessions started 24 s apart: they share the UUIDv7 timestamp
-	// prefix, so only the random tail can tell their ids apart.
 	first := "01a2231d-2d78-7922-9df2-27c155547f35"
 	second := "01a2231d-b7a5-75c2-bc9e-e34da12e2b17"
 	if got, want := codexShortID(first), "55547f35"; got != want {
@@ -60,7 +56,6 @@ func TestCodexDetect(t *testing.T) {
 		{"thread id wins", []string{"CODEX_THREAD_ID=01a2231d-2d78-7922-9df2-27c155547f35", "CODEX_SESSION_ID=" + thread}, "55547f35", true},
 		{"empty thread id", []string{"CODEX_THREAD_ID="}, "", false},
 		{"invalid thread id", []string{"CODEX_THREAD_ID=!!!"}, "", false},
-		// A parent session's address must not mask Codex's native detection.
 		{"inherited address ignored", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=parent", "CODEX_THREAD_ID=" + thread}, "749eea77", true},
 	}
 	for _, c := range cases {
@@ -144,8 +139,6 @@ func TestCodexHookSettingsFollowsCodexHome(t *testing.T) {
 	}
 }
 
-// TestCodexHookSettingsPreserveTheUsersHooks installs into a hooks.json that
-// already holds entries recado does not own: a Codex user's file has many.
 func TestCodexHookSettingsPreserveTheUsersHooks(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, "hooks.json")
@@ -195,11 +188,9 @@ func TestCodexHookSettingsPreserveTheUsersHooks(t *testing.T) {
 		}
 		return out
 	}
-	// The user's PreToolUse entry keeps its matcher and timeout untouched.
 	if groups := got.Hooks["PreToolUse"]; len(groups) != 1 || groups[0].Matcher != "Bash" || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Command != "~/.codex/hooks/guard.sh" || groups[0].Hooks[0].Timeout != 5 {
 		t.Errorf("PreToolUse = %+v, want the user's entry untouched", got.Hooks["PreToolUse"])
 	}
-	// The user's SessionStart hook stays beside recado's.
 	if got := commands("SessionStart"); len(got) != 2 || got[0] != "~/.codex/hooks/logger.sh" || got[1] != "recado hook codex session-start --store" {
 		t.Errorf("SessionStart commands = %q, want the user's logger then recado's session start", got)
 	}
@@ -211,7 +202,6 @@ func TestCodexHookSettingsPreserveTheUsersHooks(t *testing.T) {
 	if state, err := hooks.Inspect(); err != nil || state != skill.Current {
 		t.Errorf("Inspect = %v, %v; want current", state, err)
 	}
-	// Removing recado's entries leaves the user's own behind.
 	if removed, err := hooks.Remove(); err != nil || !removed {
 		t.Fatalf("Remove = %v, %v; want true, nil", removed, err)
 	}
@@ -338,8 +328,6 @@ func TestCodexHookInputWithoutASessionID(t *testing.T) {
 		if plan.AgentID != "" {
 			t.Errorf("PrepareHook(%q) AgentID = %q, want none: the input named no session", input, plan.AgentID)
 		}
-		// A payload without a session id must not wipe the thread id a push
-		// queues into, which only the session-start hook can record.
 		agent := store.Agent{ID: "55547f35", Harness: "codex", Endpoint: "01a2231d-2d78-7922-9df2-27c155547f35"}
 		if err := plan.Configure(&agent); err != nil {
 			t.Fatal(err)
@@ -379,7 +367,6 @@ func TestCodexStopHandsBackWaitingMessages(t *testing.T) {
 		t.Errorf("reason = %q, want the rendered message", got.Reason)
 	}
 
-	// Nothing waiting: silence, so Codex ends the turn instead of looping.
 	out.Reset()
 	if err := writeCodexStop(&out, nil, nil, false); err != nil {
 		t.Fatal(err)
@@ -389,8 +376,6 @@ func TestCodexStopHandsBackWaitingMessages(t *testing.T) {
 	}
 }
 
-// fakeCodex puts a codex binary on PATH that logs its argv and then reports the
-// given output and exit status.
 func fakeCodex(t *testing.T, stdout, stderr string, exit int) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -420,8 +405,6 @@ func TestCodexPushQueuesIntoTheThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One argument per line, so a message Codex would split on whitespace shows
-	// up as extra arguments instead of passing as one.
 	want := "queue\n--thread\n01a2231d-2d78-7922-9df2-27c155547f35\n--message\nhello from recado\n"
 	if string(got) != want {
 		t.Errorf("codex argv = %q, want %q", got, want)

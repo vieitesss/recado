@@ -102,8 +102,6 @@ func (h Hooks) Remove() (bool, error) {
 	return true, h.write(setKey(root, h.section(), ours))
 }
 
-// read decodes the settings file. A missing or empty file is an empty object:
-// there are no settings to keep.
 func (h Hooks) read() (object, error) {
 	data, err := os.ReadFile(h.Path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -122,7 +120,6 @@ func (h Hooks) read() (object, error) {
 	return root, nil
 }
 
-// editable decodes the settings file and the "hooks" object inside it.
 func (h Hooks) editable() (object, object, error) {
 	root, err := h.read()
 	if err != nil {
@@ -132,8 +129,6 @@ func (h Hooks) editable() (object, object, error) {
 	return root, events, err
 }
 
-// hooksOf is the hook-events object of a settings document: event name to the
-// hook groups or handlers that fire on it.
 func (h Hooks) hooksOf(root object) (object, error) {
 	section := h.section()
 	raw, ok := root.get(section)
@@ -147,8 +142,6 @@ func (h Hooks) hooksOf(root object) (object, error) {
 	return events, nil
 }
 
-// write saves the settings document, and deletes the file when recado's entries
-// were all it held.
 func (h Hooks) write(root object) error {
 	if root.len() == 0 {
 		if err := os.Remove(h.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -182,8 +175,6 @@ func (h Hooks) addEntry(events object, entry HookEntry) (object, error) {
 	return addEntry(events, entry)
 }
 
-// stripOursFlat removes every flat handler whose command starts with prefix,
-// preserving non-array fields (such as "enabled") and other handlers.
 func stripOursFlat(events object, prefix string) (object, []HookEntry, error) {
 	kept := newObject()
 	var removed []HookEntry
@@ -212,7 +203,6 @@ func stripOursFlat(events object, prefix string) (object, []HookEntry, error) {
 	return kept, removed, nil
 }
 
-// addEntryFlat appends one flat command handler to its event.
 func addEntryFlat(events object, entry HookEntry) (object, error) {
 	var list []json.RawMessage
 	if raw, ok := events.get(entry.Event); ok {
@@ -227,9 +217,6 @@ func addEntryFlat(events object, entry HookEntry) (object, error) {
 	return events.set(entry.Event, marshal(hookListOf(append(list, handler)))), nil
 }
 
-// stripOurs removes every hook whose command starts with prefix, and returns
-// the entries it removed. A group is dropped once it holds no hook at all; an
-// event is dropped once it holds no group.
 func stripOurs(events object, prefix string) (object, []HookEntry, error) {
 	kept := newObject()
 	var removed []HookEntry
@@ -258,7 +245,7 @@ func stripOurs(events object, prefix string) (object, []HookEntry, error) {
 			}
 			switch {
 			case len(mine) == 0:
-				groups = append(groups, raw) // not ours: keep it as it was
+				groups = append(groups, raw)
 			case len(theirs) > 0:
 				raw, err := group.set("hooks", marshal(hookListOf(theirs))).MarshalJSON()
 				if err != nil {
@@ -274,7 +261,6 @@ func stripOurs(events object, prefix string) (object, []HookEntry, error) {
 	return kept, removed, nil
 }
 
-// addEntry appends one hook group for entry to its event.
 func addEntry(events object, entry HookEntry) (object, error) {
 	var list []json.RawMessage
 	if raw, ok := events.get(entry.Event); ok {
@@ -295,7 +281,6 @@ func addEntry(events object, entry HookEntry) (object, error) {
 	return events.set(entry.Event, marshal(hookListOf(append(list, raw)))), nil
 }
 
-// hookList decodes one event's list of hook groups.
 func hookList(raw json.RawMessage) ([]json.RawMessage, error) {
 	var list []json.RawMessage
 	if err := json.Unmarshal(raw, &list); err != nil {
@@ -304,8 +289,6 @@ func hookList(raw json.RawMessage) ([]json.RawMessage, error) {
 	return list, nil
 }
 
-// hookGroup decodes one hook group: the object that carries a matcher and the
-// hooks it runs.
 func hookGroup(raw json.RawMessage) (object, []json.RawMessage, error) {
 	group, err := decodeObject(raw)
 	if err != nil {
@@ -322,7 +305,6 @@ func hookGroup(raw json.RawMessage) (object, []json.RawMessage, error) {
 	return group, list, nil
 }
 
-// hookCommand is the command line of one hook entry, empty when it has none.
 func hookCommand(raw json.RawMessage) string {
 	var hook struct {
 		Command string `json:"command"`
@@ -333,7 +315,6 @@ func hookCommand(raw json.RawMessage) string {
 	return hook.Command
 }
 
-// hookListOf encodes a list of hook groups.
 func hookListOf(list []json.RawMessage) json.RawMessage {
 	if list == nil {
 		list = []json.RawMessage{}
@@ -348,17 +329,14 @@ func compareEntries(a, b HookEntry) int {
 	return cmp.Compare(a.Command, b.Command)
 }
 
-// marshal encodes v, which for a settings value cannot fail.
 func marshal(v any) json.RawMessage {
 	data, err := json.Marshal(v)
 	if err != nil {
-		panic(err) // a marshalable settings value always encodes
+		panic(err)
 	}
 	return data
 }
 
-// object is a JSON object that keeps its keys in file order, so writing a
-// settings file back leaves the rest of it where the user put it.
 type object struct {
 	keys []string
 	raw  map[string]json.RawMessage
@@ -371,7 +349,6 @@ func (o object) get(key string) (json.RawMessage, bool) {
 	return v, ok
 }
 
-// set adds key at the end, or replaces the value it already has.
 func (o object) set(key string, value json.RawMessage) object {
 	if o.raw == nil {
 		o.raw = map[string]json.RawMessage{}
@@ -383,7 +360,6 @@ func (o object) set(key string, value json.RawMessage) object {
 	return o
 }
 
-// setKey is set, or deletes the key when v is an empty object.
 func setKey(o object, key string, v object) object {
 	if v.len() == 0 {
 		return o.del(key)
@@ -395,7 +371,6 @@ func setKey(o object, key string, v object) object {
 	return o.set(key, raw)
 }
 
-// del removes key, leaving the order of the others alone.
 func (o object) del(key string) object {
 	if _, ok := o.raw[key]; !ok {
 		return o
@@ -407,8 +382,6 @@ func (o object) del(key string) object {
 
 func (o object) len() int { return len(o.keys) }
 
-// MarshalJSON writes the object compactly: json.Indent lays the whole document
-// out afterwards, so raw values the caller kept are re-indented too.
 func (o object) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteByte('{')
@@ -428,8 +401,6 @@ func (o object) MarshalJSON() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// decodeObject parses one JSON object, keeping its keys in order and every
-// value as it stood in the file.
 func decodeObject(data []byte) (object, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, err := dec.Token()
@@ -455,7 +426,7 @@ func decodeObject(data []byte) (object, error) {
 		}
 		out = out.set(key, value)
 	}
-	if _, err := dec.Token(); err != nil { // the closing brace
+	if _, err := dec.Token(); err != nil {
 		return object{}, err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -464,8 +435,6 @@ func decodeObject(data []byte) (object, error) {
 	return out, nil
 }
 
-// writeFile replaces path with data as one step, keeping the mode of the file
-// it replaces.
 func writeFile(path string, data []byte) error {
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {

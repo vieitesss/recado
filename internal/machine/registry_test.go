@@ -121,7 +121,6 @@ func TestConcurrentAddsKeepEveryMachine(t *testing.T) {
 		name := fmt.Sprintf("machine-%03d", i)
 		go func() {
 			<-start
-			// Separate Registry values represent callers in different processes.
 			caller := &Registry{Path: r.Path, Kinds: DefaultKinds()}
 			errs <- caller.Add(name, "ssh", name)
 		}()
@@ -227,13 +226,13 @@ func TestAddValidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct{ name, kind, target string }{
-		{"local", "ssh", "x"},       // reserved
-		{"rpi", "ssh", "other"},     // exists
-		{"a/b", "ssh", "x"},         // not an address component
-		{"new", "telnet", "x"},      // unknown kind
-		{"new", "ssh", ""},          // no target
-		{"new", "ssh", "-oFoo=bar"}, // would be read as an option
-		{"new", "ssh", "a b"},       // not one argument
+		{"local", "ssh", "x"},
+		{"rpi", "ssh", "other"},
+		{"a/b", "ssh", "x"},
+		{"new", "telnet", "x"},
+		{"new", "ssh", ""},
+		{"new", "ssh", "-oFoo=bar"},
+		{"new", "ssh", "a b"},
 	}
 	for _, c := range cases {
 		if err := r.Add(c.name, c.kind, c.target); err == nil {

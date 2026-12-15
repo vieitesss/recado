@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// openCodeRunner drives the OpenCode plugin with a mocked OpenCode: one plugin
-// instance, its event stream, the session prompt it submits turns through, and
-// the tool and shell hooks it installs.
 const openCodeRunner = `
 import { pathToFileURL } from "node:url";
 import * as fs from "node:fs";
@@ -41,7 +38,7 @@ const ctx = {
 				if (events.length) {
 					const event = events.shift();
 					yield event.value;
-					event.done(); // the plugin has finished handling this event
+					event.done();
 					continue;
 				}
 				if (signal.aborted) return;
@@ -55,7 +52,6 @@ const stop = await plugin.setup(ctx);
 const emit = (type, sessionID) => new Promise((done) =>
 	events.push({ value: { type, data: { sessionID } }, done }));
 
-// push writes one frame the way recado's OpenCode.Push does and reads the answer.
 function push(frame) {
 	return new Promise((resolve) => {
 		const sock = net.createConnection(process.env.RECADO_STATE_DIR + "/run/opencode-" + process.pid + "-1.sock", () =>
@@ -82,9 +78,6 @@ const cases = {
 		result({ b: await push({ agent: "ses_b", text: "for B" }), prompts });
 	},
 
-	// Two sessions, two frames: the first prompt is refused and the second must
-	// still go out. A refused prompt that stalls the queue starves every other
-	// session the plugin serves.
 	async flush() {
 		await emit("session.created", "ses_a");
 		await emit("session.created", "ses_b");
@@ -95,9 +88,6 @@ const cases = {
 		result({ a, b, prompts });
 	},
 
-	// A shell belongs to the session whose shell tool call is waiting for it.
-	// OpenCode 2.0.1's create event names neither, so two waiting calls are
-	// ambiguous and must get no address at all.
 	async shells() {
 		await emit("session.created", "ses_a");
 		await emit("session.created", "ses_b");
@@ -142,8 +132,6 @@ stop();
 process.exit(0);
 `
 
-// TestOpenCodeSessionStartDeliversBacklogOnce uses the real CLI so a hook's
-// push must be acknowledged by the plugin while the hook is still running.
 func TestOpenCodeSessionStartDeliversBacklogOnce(t *testing.T) {
 	requireNode(t)
 	root := shimRoot(t)
@@ -166,9 +154,6 @@ func TestOpenCodeSessionStartDeliversBacklogOnce(t *testing.T) {
 	}
 }
 
-// TestOpenCodePluginCompletesALifecycleWithTheRealCLI: the plugin reads every
-// hook's response the same way, so a turn-start that printed nothing was logged
-// as a failed hook.
 func TestOpenCodePluginCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	requireNode(t)
 	root := shimRoot(t)
@@ -183,8 +168,6 @@ func TestOpenCodePluginCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	}
 }
 
-// A refused backlog must return to the store rather than block the plugin's
-// queue, including frames addressed to other sessions.
 func TestOpenCodeRefusedBacklogRemainsStoredWithoutBlockingOtherSessions(t *testing.T) {
 	requireNode(t)
 	root := shimRoot(t)
@@ -207,10 +190,6 @@ func TestOpenCodeRefusedBacklogRemainsStoredWithoutBlockingOtherSessions(t *test
 	}
 }
 
-// TestOpenCodePluginKeepsDeliveringAfterARefusedPrompt: a prompt OpenCode
-// refuses returns to recado's store, and the frames behind it, for this session
-// or another, still go out. A refusal used to end the drain and leave every
-// later message waiting for a turn that never came.
 func TestOpenCodePluginKeepsDeliveringAfterARefusedPrompt(t *testing.T) {
 	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
 		"SCENARIO": "flush",
@@ -231,10 +210,6 @@ func TestOpenCodePluginKeepsDeliveringAfterARefusedPrompt(t *testing.T) {
 	}
 }
 
-// TestOpenCodePluginAttributesAShellToItsSession: the shell environment carries
-// RECADO_ADDR, so a shell started for one session must not be handed another
-// session's address, and a shell whose owner recado cannot tell must get none
-// rather than the last session that happened to start a turn.
 func TestOpenCodePluginAttributesAShellToItsSession(t *testing.T) {
 	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{"SCENARIO": "shells"}, 60*time.Second)
 	ambiguous, _ := got["ambiguous"].(map[string]any)
@@ -247,9 +222,6 @@ func TestOpenCodePluginAttributesAShellToItsSession(t *testing.T) {
 	}
 }
 
-// TestOpenCodePluginRefusesAFrameForAnUnknownSession: a frame for a session the
-// plugin does not know is refused, so recado keeps the message stored instead of
-// recording a delivery nothing can confirm.
 func TestOpenCodePluginRefusesAFrameForAnUnknownSession(t *testing.T) {
 	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{"SCENARIO": "unknown"}, 60*time.Second)
 	reply, _ := got["reply"].(string)
@@ -258,9 +230,6 @@ func TestOpenCodePluginRefusesAFrameForAnUnknownSession(t *testing.T) {
 	}
 }
 
-// TestOpenCodePluginIgnoresAForeignHarnessAddress: RECADO_ADDR exported by
-// another harness belongs to the parent that spawned OpenCode, not to any
-// session here, while a launcher's own address still names the first session.
 func TestOpenCodePluginIgnoresAForeignHarnessAddress(t *testing.T) {
 	for _, c := range []struct {
 		name    string

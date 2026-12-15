@@ -12,15 +12,12 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// claudeLines collects the lines of one connection to a fresh socket.
 func claudeLines(t *testing.T) (string, <-chan []string) {
 	t.Helper()
 	sock := filepath.Join(socketDir(t), "cc.sock")
 	return sock, collect(t, sock)
 }
 
-// decodeLine decodes one socket line, failing the test when it is not a JSON
-// object.
 func decodeLine(t *testing.T, line string) map[string]any {
 	t.Helper()
 	var got map[string]any
@@ -154,8 +151,6 @@ func TestClaudeHookSettings(t *testing.T) {
 	}
 }
 
-// fakePS puts a ps on PATH that reports the test's own parent chain with a
-// claude process at the top, and returns that process's pid.
 func fakePS(t *testing.T) int {
 	t.Helper()
 	const claudePIDinTable = 999999
@@ -201,7 +196,7 @@ func TestClaudeStartReadsTheSessionsOwnEnvironment(t *testing.T) {
 }
 
 func TestClaudeStartWithoutAMessagingSocket(t *testing.T) {
-	t.Setenv("PATH", t.TempDir()) // no ps: the pid walk finds nothing
+	t.Setenv("PATH", t.TempDir())
 	agent := store.Agent{ID: "sub-1", Harness: "claude", PID: 1}
 	if err := (&Claude{}).start(&agent, []string{"HOME=/tmp"}); err != nil {
 		t.Fatal(err)
@@ -214,7 +209,6 @@ func TestClaudeStartWithoutAMessagingSocket(t *testing.T) {
 	}
 }
 
-// fakeClaude puts a claude binary that prints version on PATH.
 func fakeClaude(t *testing.T, version string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -289,13 +283,10 @@ func TestClaudeAncestorSkipsTheShell(t *testing.T) {
 	if got := claudeAncestor(200, table); got != 100 {
 		t.Errorf("claudeAncestor = %d, want 100", got)
 	}
-	// A hook whose chain has no claude process reports none, so the caller
-	// keeps the pid it had.
 	noClaude := map[int]process{300: {parent: 200, command: "recado"}, 200: {parent: 1, command: "/bin/sh"}}
 	if got := claudeAncestor(300, noClaude); got != 0 {
 		t.Errorf("claudeAncestor = %d, want none", got)
 	}
-	// A loop in a broken table must not spin.
 	loop := map[int]process{300: {parent: 300, command: "recado"}}
 	if got := claudeAncestor(300, loop); got != 0 {
 		t.Errorf("claudeAncestor = %d on a loop, want none", got)

@@ -18,21 +18,11 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// codexTimeout bounds how long a push may wait on `codex queue`: a wedged CLI
-// must not hang the sender, and a failed push leaves the message stored for the
-// Stop hook.
 const codexTimeout = 5 * time.Second
 
 const (
-	// minCodexVersion is the first release with the Interrupt hook recado
-	// installs, and with `codex queue`, which is how recado pushes.
-	minCodexVersion = "0.150.0"
-	// provenCodexVersion is the newest release pushes are proven on. Queueing
-	// to a thread with no live client still exits 0, so an unproven release is
-	// reported rather than trusted.
-	provenCodexVersion = "0.160.1"
-	// codexHookCommandPrefix starts every hook command recado installs in
-	// Codex's hooks file, so setup, status and remove recognise their own.
+	minCodexVersion        = "0.150.0"
+	provenCodexVersion     = "0.160.1"
 	codexHookCommandPrefix = "recado hook codex"
 )
 
@@ -97,18 +87,9 @@ func (c *Codex) HookSettings() (skill.Hooks, error) {
 		Path:   filepath.Join(home, "hooks.json"),
 		Prefix: codexHookCommandPrefix,
 		Entries: []skill.HookEntry{
-			// session-start registers the agent and pushes any backlog, and
-			// --store keeps what it cannot push for the Stop hook: a session
-			// start has no channel to hand a message back to the agent.
 			{Event: "SessionStart", Command: codexHookCommandPrefix + " session-start --store"},
 			{Event: "UserPromptSubmit", Command: codexHookCommandPrefix + " turn-start"},
-			// turn-end runs while the turn is still running, so --hold claims
-			// the pending messages and prints them as the decision that starts
-			// the next turn instead of pushing into the running one.
 			{Event: "Stop", Command: codexHookCommandPrefix + " turn-end --hold"},
-			// Stop never runs on an interrupted turn, so this entry records the
-			// aborted turn as busy and drains nothing; the next Stop hands the
-			// backlog over.
 			{Event: "Interrupt", Command: codexHookCommandPrefix + " interrupt"},
 		},
 	}, nil
@@ -151,8 +132,6 @@ func (c *Codex) PrepareHook(req HookRequest) (HookPlan, error) {
 	return plan, nil
 }
 
-// writeCodexStop hands waiting messages back as the prompt for a new turn.
-// With nothing waiting it leaves the Stop hook silent, which ends the turn.
 func writeCodexStop(w io.Writer, _ []store.Message, pending []store.Message, _ bool) error {
 	if len(pending) == 0 {
 		return nil
@@ -172,14 +151,6 @@ func writeCodexStop(w io.Writer, _ []store.Message, pending []store.Message, _ b
 	return err
 }
 
-// start records what only the session-start hook can see: the thread id a push
-// queues into, the workspace Codex reports, and the app-server pid liveness
-// follows. Codex spawns hooks from one `codex app-server` per $CODEX_HOME, so
-// the hook's parent is that app-server: Live() answers "the shared app-server
-// runs" for every session, and delivery never depends on it, because queueing
-// into a thread with no client makes the app-server resume it. It also records
-// the fresh session idle, so a message sent to it is pushed at once instead of
-// waiting for a first turn to end.
 func (c *Codex) start(agent *store.Agent, in codexHookInput) error {
 	if in.CWD != "" {
 		agent.CWD = in.CWD
@@ -261,7 +232,6 @@ func (c *Codex) Check() error {
 	return fmt.Errorf("%s: recado's hooks are current; trust them once in Codex (/hooks) if you have not: Codex runs no hook it has not reviewed", hooks.Path)
 }
 
-// homeDir is the Codex home: the explicit one, then $CODEX_HOME, then ~/.codex.
 func (c *Codex) homeDir() (string, error) {
 	if c.Home != "" {
 		return c.Home, nil
@@ -276,8 +246,6 @@ func (c *Codex) homeDir() (string, error) {
 	return filepath.Join(home, ".codex"), nil
 }
 
-// codexVersion strips the prefix `codex --version` prints, so the rest parses
-// as a plain version.
 func codexVersion(out string) string {
 	rest, ok := strings.CutPrefix(strings.TrimSpace(out), "codex-cli ")
 	if !ok {

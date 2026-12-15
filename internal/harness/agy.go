@@ -18,9 +18,6 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// agyTimeout bounds how long a push may wait on agentapi: a wedged language
-// server must not hang the sender, and a failed push leaves the message stored
-// for the Stop hook.
 const agyTimeout = 5 * time.Second
 
 const agyHookCommandPrefix = "recado hook agy"
@@ -175,16 +172,11 @@ func (a *Agy) PrepareHook(req HookRequest) (HookPlan, error) {
 	return plan, nil
 }
 
-// writeAgyEmpty writes the empty JSON object Antigravity expects from hooks
-// that take no action.
 func writeAgyEmpty(w io.Writer, _, _ []store.Message, _ bool) error {
 	_, err := fmt.Fprintln(w, "{}")
 	return err
 }
 
-// writeAgyStop hands waiting messages back through Antigravity's Stop contract
-// (`{"decision":"continue","reason":"..."}`). With nothing waiting it outputs
-// `{}` so the session can stop cleanly.
 func writeAgyStop(w io.Writer, _ []store.Message, pending []store.Message, _ bool) error {
 	if len(pending) == 0 {
 		return writeAgyEmpty(w, nil, nil, false)
@@ -204,18 +196,6 @@ func writeAgyStop(w io.Writer, _ []store.Message, pending []store.Message, _ boo
 	return err
 }
 
-// start records the Antigravity session's workspace CWD and the antigravity
-// process PID, and marks the session idle.
-//
-// Antigravity hooks run with PWD set to the hooks.json directory, so in.CWD is
-// the only workspace signal. When --add-dir is used, agy sorts workspacePaths
-// and places the sorted-first path in in.CWD rather than the launch directory.
-//
-// Antigravity never passes ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN to
-// lifecycle hooks; any values present in hook env were inherited from a parent
-// agy session's run_command and point at that parent's language server. Leave
-// Endpoint and Token empty here; non-hook recado commands capture them via
-// SessionEndpoint.
 func (a *Agy) start(agent *store.Agent, in agyHookInput) error {
 	if in.CWD != "" {
 		agent.CWD = in.CWD
@@ -295,8 +275,6 @@ func (a *Agy) homeDir() (string, error) {
 	return os.UserHomeDir()
 }
 
-// agentAPICommand locates the agentapi CLI wrapper, falling back to
-// ~/.gemini/antigravity-cli/bin/agentapi and then `agy agentapi`.
 func (a *Agy) agentAPICommand() (string, []string, error) {
 	if a.AgentAPI != "" {
 		return a.AgentAPI, nil, nil
@@ -316,9 +294,6 @@ func (a *Agy) agentAPICommand() (string, []string, error) {
 	return "", nil, errors.New("agy: agentapi is not on PATH")
 }
 
-// withAgyEnv returns env with the recipient's ANTIGRAVITY_LS_ADDRESS and
-// ANTIGRAVITY_CSRF_TOKEN replacing any values inherited from a sending agy
-// session.
 func withAgyEnv(env []string, lsAddr, token string) []string {
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
@@ -334,8 +309,6 @@ func withAgyEnv(env []string, lsAddr, token string) []string {
 	return out
 }
 
-// shortSessionID turns a UUID conversation id into the 8-character id people
-// type as a recipient, matching Claude Code's convention.
 func shortSessionID(raw string) string {
 	id := strings.ReplaceAll(strings.TrimSpace(raw), "-", "")
 	if len(id) > 8 {

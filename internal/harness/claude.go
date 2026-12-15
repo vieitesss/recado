@@ -19,21 +19,12 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// claudeTimeout bounds how long a push may wait on the Claude Code process: a
-// wedged agent must not hang the sender, and a failed push leaves the message
-// stored for the turn-end hook.
 const claudeTimeout = 2 * time.Second
 
 const (
-	// minClaudeVersion is the first Claude Code release with cross-session
-	// messaging, which is what binds the inbox socket a push writes to.
-	minClaudeVersion = "2.1.224"
-	// provenClaudeVersion is the newest release recado's socket frame is proven
-	// on. The frame is undocumented, so Check reports anything outside that.
+	minClaudeVersion    = "2.1.224"
 	provenClaudeVersion = "2.1.310"
-	// hookCommandPrefix starts every hook command recado installs in Claude
-	// Code's settings file, so setup, status and remove recognise their own.
-	hookCommandPrefix = "recado hook claude"
+	hookCommandPrefix   = "recado hook claude"
 )
 
 // Claude is the Claude Code adapter. Claude Code binds a per-session inbox
@@ -97,8 +88,6 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		Prompt    *string `json:"prompt"`
 	}
 	if json.Unmarshal(input, &in) == nil {
-		// Claude names the session in every hook input. Shorten it to the id
-		// a person types as a recipient, as the session-start hook also does.
 		id := strings.ReplaceAll(in.SessionID, "-", "")
 		if len(id) > 8 {
 			id = id[:8]
@@ -116,8 +105,6 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 	return plan, nil
 }
 
-// writeClaudeStop hands waiting messages back as the prompt for a new turn.
-// With nothing waiting it leaves the Stop hook silent.
 func writeClaudeStop(w io.Writer, _ []store.Message, pending []store.Message, _ bool) error {
 	if len(pending) == 0 {
 		return nil
@@ -161,14 +148,8 @@ func (c *Claude) HookSettings() (skill.Hooks, error) {
 		Path:   filepath.Join(home, ".claude", "settings.json"),
 		Prefix: hookCommandPrefix,
 		Entries: []skill.HookEntry{
-			// session-start registers the agent and pushes any backlog, and
-			// --store keeps what it cannot push for the Stop hook: a session
-			// start has no channel to hand a message back to the agent.
 			{Event: "SessionStart", Command: hookCommandPrefix + " session-start --store"},
 			{Event: "UserPromptSubmit", Command: hookCommandPrefix + " turn-start"},
-			// turn-end runs while the turn is still running, so --hold claims
-			// the pending messages and prints them as the continuation prompt
-			// instead of pushing them into the running turn.
 			{Event: "Stop", Command: hookCommandPrefix + " turn-end --hold"},
 		},
 	}, nil
@@ -210,11 +191,6 @@ func (c *Claude) Check() error {
 	return nil
 }
 
-// start records what only the session-start hook can see: where this session
-// accepts pushes, the token that authenticates them, and the Claude Code
-// process liveness follows. It also tells the session's own shell which agent
-// it is, and records the fresh session idle, so a message sent to it is pushed
-// at once instead of waiting for a first turn to end.
 func (c *Claude) start(agent *store.Agent, env []string) error {
 	if endpoint, ok := lookupEnv(env, "CLAUDE_CODE_MESSAGING_SOCKET"); ok {
 		agent.Endpoint = endpoint
@@ -230,9 +206,6 @@ func (c *Claude) start(agent *store.Agent, env []string) error {
 	return c.exportSessionEnv(env, agent.ID)
 }
 
-// exportSessionEnv writes the agent's address into the file Claude Code sources
-// for the session's own shell commands, so `recado send` from the Bash tool
-// knows who is sending.
 func (c *Claude) exportSessionEnv(env []string, id string) error {
 	file, ok := lookupEnv(env, "CLAUDE_ENV_FILE")
 	if !ok {
@@ -288,15 +261,11 @@ func (c *Claude) Push(agent store.Agent, msg Outgoing) error {
 	return nil
 }
 
-// authFrame is the optional first line of a session inbox connection: the
-// session's own token, which it needs to verify a message when it cannot see
-// the process that posted it.
 type authFrame struct {
 	Type  string `json:"type"`
 	Token string `json:"token"`
 }
 
-// userFrame is the one frame that arrives as a user turn.
 type userFrame struct {
 	Type    string      `json:"type"`
 	Message userMessage `json:"message"`
@@ -307,20 +276,14 @@ type userMessage struct {
 	Content string `json:"content"`
 }
 
-// claudePID is the process liveness follows: a hook is spawned by Claude Code,
-// sometimes through a shell, so walk up to the first process named claude.
-// Zero means the walk found none and the caller keeps the pid it had.
 func claudePID() int {
 	return claudeAncestor(os.Getppid(), processTable())
 }
 
-// claudeAncestor is the pid of the nearest claude process at or above start.
 func claudeAncestor(start int, table map[int]process) int {
 	return processAncestor(start, table, isClaudeProcess)
 }
 
-// processAncestor walks the process table from start up to the nearest process
-// matching match. Zero means none was found.
 func processAncestor(start int, table map[int]process, match func(string) bool) int {
 	for i, pid := 0, start; pid > 1 && i < 32; i++ {
 		p, ok := table[pid]
@@ -335,14 +298,11 @@ func processAncestor(start int, table map[int]process, match func(string) bool) 
 	return 0
 }
 
-// process is one line of the process table.
 type process struct {
 	parent  int
 	command string
 }
 
-// processTable reads the parents of every process with ps(1), which every
-// unix recado supports.
 func processTable() map[int]process {
 	out, err := exec.Command("ps", "-axo", "pid=,ppid=,comm=").Output()
 	if err != nil {
@@ -367,7 +327,6 @@ func processTable() map[int]process {
 	return table
 }
 
-// isClaudeProcess reports whether a process table entry is Claude Code.
 func isClaudeProcess(command string) bool {
 	base := filepath.Base(strings.TrimSpace(command))
 	return base == "claude" || strings.HasPrefix(base, "claude-")

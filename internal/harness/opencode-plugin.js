@@ -1,26 +1,11 @@
-/**
- * recado's OpenCode plugin: turns recado messages into queued user turns and
- * records the session and turn lifecycle with `recado hook opencode ...`.
- *
- * OpenCode runs one plugin instance per location, and one instance sees every
- * session in that location. The plugin therefore listens on one unix socket
- * per process and routes each frame to the session its agent id belongs to.
- * Every prompt it submits uses delivery "queue", so a message sent mid-turn
- * becomes its own turn after the running one and never steers it.
- *
- * Installed by "recado skill setup"; remove it with "recado skill remove".
- */
 import { execFile } from "node:child_process"
 import * as fs from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
 
-// hookTimeout bounds one call to recado, so a wedged CLI cannot stall the
-// server that runs every session in this process.
 const hookTimeout = 10_000
 
-// stateDir mirrors recado's state root: $RECADO_STATE_DIR, else XDG state.
 function stateDir() {
 	if (process.env.RECADO_STATE_DIR) return process.env.RECADO_STATE_DIR
 	const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
@@ -35,15 +20,11 @@ function ownedDir(dir) {
 	fs.chmodSync(dir, 0o700)
 }
 
-// deriveID turns an OpenCode session id into recado's agent id charset.
 function deriveID(sessionID) {
 	const id = sessionID.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "")
 	return id || `opencode-${process.pid}`
 }
 
-// launcherID is RECADO_ADDR when a launcher set one, as a bare agent id. An
-// address exported by another harness belongs to the parent that spawned
-// OpenCode, not to any session here.
 function launcherID() {
 	if (process.env.RECADO_HARNESS && process.env.RECADO_HARNESS !== "opencode") return ""
 	const raw = process.env.RECADO_ADDR
@@ -55,21 +36,16 @@ function launcherID() {
 export default {
 	id: "recado",
 	async setup(ctx) {
-		// sessionID <-> agent id, for every session this plugin has registered.
-		const sessions = new Map() // agent id -> session id
-		const owners = new Map() // session id -> agent id
-		const registered = new Set() // sessions whose session-start hook succeeded
-		const queued = [] // {agent, text, reply?}: messages waiting for a prompt
-		// shellCalls are the shell tool calls a shell may be created for, in the
-		// order their before-hooks ran.
-		const shellCalls = [] // {sessionID, callID}
+		const sessions = new Map()
+		const owners = new Map()
+		const registered = new Set()
+		const queued = []
+		const shellCalls = []
 		let flushing = false
 		let sock = ""
 		let server
 		let stopped = false
 
-		// agentFor names the session's agent: the launcher's RECADO_ADDR for the
-		// first session, else an id derived from the session id.
 		function agentFor(sessionID) {
 			const known = owners.get(sessionID)
 			if (known) return known
@@ -80,8 +56,6 @@ export default {
 			return agent
 		}
 
-		// hook runs one recado hook and returns the messages recado could not
-		// push itself. undefined means the hook did not run.
 		function hook(event, sessionID, endpoint) {
 			const args = ["hook", "opencode", event, "--json"]
 			if (endpoint) args.push("--endpoint", endpoint)
@@ -100,19 +74,12 @@ export default {
 			})
 		}
 
-		// dropShellCalls forgets a session's shell tool calls: a turn that ends
-		// without creating one leaves nothing to attribute a later shell to.
 		function dropShellCalls(sessionID) {
 			for (let i = shellCalls.length - 1; i >= 0; i--) {
 				if (shellCalls[i].sessionID === sessionID) shellCalls.splice(i, 1)
 			}
 		}
 
-		// flush submits queued messages as queued prompts, in order, one turn
-		// each. A message is acknowledged only after session.prompt admitted it.
-		// A refused prompt returns its frame to recado's store, which retries it
-		// at the next turn end or session start, and it never holds the queue:
-		// the frames after it, for this session or any other, still go out.
 		async function flush() {
 			if (flushing) return
 			flushing = true
@@ -131,13 +98,10 @@ export default {
 					} catch (err) {
 						console.error(`recado: cannot prompt session ${sessionID}: ${err}`)
 						if (!msg.reply) {
-							// The store already claimed this one: it waits for the next event.
 							return
 						}
 						queued.shift()
 						msg.reply(false, String(err))
-						// Later messages for the same session follow it back to the
-						// store, so that session still sees them in order.
 						for (let i = queued.length - 1; i >= 0; i--) {
 							if (queued[i].agent !== msg.agent) continue
 							queued[i].reply?.(false, `waiting behind a refused prompt: ${err}`)
@@ -153,8 +117,6 @@ export default {
 			}
 		}
 
-		// ensure registers the session once: it records the socket as the
-		// agent's endpoint and drains whatever waited in its mailbox.
 		async function ensure(sessionID) {
 			if (!sessionID || registered.has(sessionID)) return
 			const pending = await hook("session-start", sessionID, sock)
@@ -167,7 +129,6 @@ export default {
 			void flush()
 		}
 
-		// report runs a lifecycle hook and queues what the drain could not push.
 		async function report(sessionID, event) {
 			await ensure(sessionID)
 			const pending = await hook(event, sessionID)
@@ -210,8 +171,6 @@ export default {
 			console.error(`recado: cannot install shell env hooks: ${err}`)
 		}
 
-		// One socket per plugin instance, mode 0600; the registry records it as
-		// each session's endpoint.
 		const dir = path.join(stateDir(), "run")
 		try {
 			ownedDir(dir)
@@ -265,8 +224,6 @@ export default {
 			return
 		}
 
-		// Session and turn lifecycle. A session is registered the first time it
-		// is seen; turn-start marks it busy, every way a turn can end drains it.
 		const controller = new AbortController()
 		void (async () => {
 			try {

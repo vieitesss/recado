@@ -17,8 +17,6 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// piTimeout bounds how long a push may wait on the Pi process: a wedged agent
-// must not hang the sender, and a failed push leaves the message stored.
 const piTimeout = 2 * time.Second
 
 // minPiVersion is the first Pi release whose extension API both starts a turn
@@ -96,7 +94,6 @@ func (p *Pi) Check() error {
 	return nil
 }
 
-// shim is the extension file recado installs for Pi.
 func (p *Pi) shim() (skill.File, error) {
 	home := p.Home
 	if home == "" {
@@ -116,8 +113,6 @@ func (p *Pi) shim() (skill.File, error) {
 //go:embed pi-extension.ts
 var piExtension string
 
-// shimVersion changes whenever the extension's text does, so setup can tell an
-// outdated shim of ours from a file someone else wrote.
 const shimVersion = "5"
 
 // Extension is the file `recado skill setup` installs into Pi, version-stamped
@@ -152,7 +147,6 @@ func (p *Pi) Push(agent store.Agent, msg Outgoing) error {
 	return awaitAck(conn, piTimeout, "pi")
 }
 
-// followUp is the one frame the Pi extension accepts.
 type followUp struct {
 	Text string `json:"text"`
 }

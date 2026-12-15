@@ -42,9 +42,6 @@ func TestSingleSessionIsAPerHarnessCapability(t *testing.T) {
 	}
 }
 
-// ancestorChain is a process table where names[i] is closer to the calling
-// process than names[i+1]: the caller sits at pid 400 and each file up the
-// chain is 100 lower.
 func ancestorChain(names ...string) map[int]process {
 	table := make(map[int]process)
 	for i, name := range names {
@@ -58,14 +55,8 @@ func ancestorChain(names ...string) map[int]process {
 	return table
 }
 
-// TestDetectPrefersTheInnermostHarness pins the tie-break ADR 0006 needs: when
-// two harnesses recognise the environment, the one hosting the calling process
-// is the answer, because an inherited identity is not yours.
 func TestDetectPrefersTheInnermostHarness(t *testing.T) {
 	const (
-		// Both ids are the ones the symptom exported; each harness names a
-		// session by its own convention: agy keeps the first 8 hex digits,
-		// Codex the last 8.
 		codexID    = "01a22336-0000-7000-8000-969a76713fa4"
 		codexShort = "76713fa4"
 		agyID      = "11111111-1111-1111-1111-111111111111"
@@ -102,8 +93,6 @@ func TestDetectPrefersTheInnermostHarness(t *testing.T) {
 			wantID: agyShort,
 		},
 		{
-			// Codex is the innermost harness, so the tie-break would pick it if
-			// except were ignored; leaving it out hands the answer to agy.
 			name:   "except still leaves out the named harness",
 			chain:  ancestorChain("recado", "sh", "codex", "launchd"),
 			except: "codex",
@@ -130,8 +119,6 @@ func TestDetectPrefersTheInnermostHarness(t *testing.T) {
 	}
 }
 
-// TestDetectReadsNoProcessTableForOneHarness keeps the common case free of the
-// ps(1) call: a tie-break that is never needed must not be paid for.
 func TestDetectReadsNoProcessTableForOneHarness(t *testing.T) {
 	ps := 0
 	h, id, ok := Default().detectOther(

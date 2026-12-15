@@ -16,9 +16,6 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// opencodeTimeout bounds how long a push may wait on the OpenCode plugin: a
-// wedged server must not hang the sender, and a failed push leaves the message
-// stored.
 const opencodeTimeout = 2 * time.Second
 
 // OpenCode is the OpenCode adapter: a plugin inside the OpenCode server
@@ -92,7 +89,6 @@ func (o *OpenCode) Shims() []Shim {
 	return []Shim{{Path: f.Path, Content: f.Content, Mode: f.Mode}}
 }
 
-// shim is the plugin file recado installs for OpenCode.
 func (o *OpenCode) shim() (skill.File, error) {
 	dir, err := o.configDir()
 	if err != nil {
@@ -106,8 +102,6 @@ func (o *OpenCode) shim() (skill.File, error) {
 	}, nil
 }
 
-// configDir is where OpenCode reads its configuration: $XDG_CONFIG_HOME/opencode
-// when set, else ~/.config/opencode. Home overrides the home directory (tests).
 func (o *OpenCode) configDir() (string, error) {
 	if o.Home == "" {
 		if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
@@ -127,8 +121,6 @@ func (o *OpenCode) configDir() (string, error) {
 //go:embed opencode-plugin.js
 var opencodePlugin string
 
-// openCodeShimVersion changes whenever the plugin's text does, so setup can
-// tell an outdated shim of ours from a file someone else wrote.
 const openCodeShimVersion = "3"
 
 // Plugin is the file `recado skill setup` installs into OpenCode, version-stamped
@@ -174,7 +166,6 @@ func (o *OpenCode) Check() error {
 	return nil
 }
 
-// prompt is the one frame the OpenCode plugin accepts.
 type prompt struct {
 	Agent string `json:"agent"`
 	Text  string `json:"text"`

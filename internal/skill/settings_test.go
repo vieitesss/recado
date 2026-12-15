@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// claudeSettings is the hook configuration the Claude Code adapter installs.
 func claudeSettings(path string) Hooks {
 	return Hooks{
 		Path:   path,
@@ -22,8 +21,6 @@ func claudeSettings(path string) Hooks {
 	}
 }
 
-// usersSettings is a settings file recado does not own: its own keys, its own
-// hook events and, in SessionStart, a group with a matcher.
 const usersSettings = `{
   "model": "opus",
   "hooks": {
@@ -57,7 +54,6 @@ const usersSettings = `{
 }
 `
 
-// writeSettings writes data to a fresh settings path.
 func writeSettings(t *testing.T, data string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "settings.json")
@@ -67,7 +63,6 @@ func writeSettings(t *testing.T, data string) string {
 	return path
 }
 
-// readSettings decodes a settings file as a document, whatever its layout.
 func readSettings(t *testing.T, path string) map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -81,7 +76,6 @@ func readSettings(t *testing.T, path string) map[string]any {
 	return doc
 }
 
-// commands lists every hook command in a settings document, in order.
 func commands(t *testing.T, doc map[string]any) map[string][]string {
 	t.Helper()
 	out := map[string][]string{}
@@ -114,7 +108,6 @@ func TestHooksInstallMergesIntoTheUsersSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The user's keys keep their order; recado appends to what is there.
 	text := string(data)
 	model, hooks, attribution := strings.Index(text, `"model"`), strings.Index(text, `"hooks"`), strings.Index(text, `"attribution"`)
 	if model < 0 || hooks < 0 || attribution < 0 || !(model < hooks && hooks < attribution) {
@@ -133,7 +126,6 @@ func TestHooksInstallMergesIntoTheUsersSettings(t *testing.T) {
 			t.Errorf("%s hooks = %q, want %q", entry.Event, installed[entry.Event], entry.Command)
 		}
 	}
-	// Foreign hooks are untouched, matcher and all.
 	if wantHooks, gotHooks := want["hooks"].(map[string]any), got["hooks"].(map[string]any); !reflect.DeepEqual(wantHooks["PreToolUse"], gotHooks["PreToolUse"]) {
 		t.Errorf("PreToolUse changed:\n got %v\nwant %v", gotHooks["PreToolUse"], wantHooks["PreToolUse"])
 	}
@@ -141,7 +133,6 @@ func TestHooksInstallMergesIntoTheUsersSettings(t *testing.T) {
 		t.Errorf("SessionStart hooks = %q, want the user's reminder kept", installed["SessionStart"])
 	}
 
-	// Installing again changes nothing.
 	if err := h.Install(); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +197,6 @@ func TestHooksInspectReportsWhatIsInstalled(t *testing.T) {
 		t.Fatalf("Inspect after install = %v, %v; want current", state, err)
 	}
 
-	// An entry from an older recado makes the install outdated, not current.
 	stale := strings.Replace(readFile(t, path), "turn-end --hold", "turn-end", 1)
 	if err := os.WriteFile(path, []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
