@@ -196,6 +196,15 @@ func writeAgyStop(w io.Writer, _ []store.Message, pending []store.Message, _ boo
 	return err
 }
 
+// Antigravity hooks run with PWD set to the hooks.json directory, so in.CWD is
+// the only workspace signal. When --add-dir is used, agy sorts workspacePaths
+// and places the sorted-first path in in.CWD rather than the launch directory.
+//
+// Antigravity never passes ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN to
+// lifecycle hooks; any values present in hook env were inherited from a parent
+// agy session's run_command and point at that parent's language server. Leave
+// Endpoint and Token empty here; non-hook recado commands capture them via
+// SessionEndpoint.
 func (a *Agy) start(agent *store.Agent, in agyHookInput) error {
 	if in.CWD != "" {
 		agent.CWD = in.CWD
