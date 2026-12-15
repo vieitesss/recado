@@ -27,7 +27,7 @@ func TestAgentSendAndReplyLocallyDoNotEnroll(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sender := relay.Sender{Delivery: svc, Start: func(machine string) error {
+	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		t.Fatalf("started relay for local route: %s", machine)
 		return nil
 	}}
@@ -67,7 +67,7 @@ func TestAgentSendAndReplyUpstreamDoNotEnroll(t *testing.T) {
 	if _, err := svc.Deliver(question); err != nil {
 		t.Fatal(err)
 	}
-	sender := relay.Sender{Delivery: svc, Start: func(machine string) error {
+	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		t.Fatalf("started relay for upstream route: %s", machine)
 		return nil
 	}}
@@ -168,7 +168,7 @@ func TestAgentSendDoesNotEnrollAfterRemoteDeliveryFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sender := relay.Sender{Delivery: svc, Start: func(machine string) error {
+	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		t.Fatalf("started relay after delivery failure: %s", machine)
 		return nil
 	}}
@@ -247,7 +247,7 @@ func TestAgentReplyEnrollsRemoteSender(t *testing.T) {
 		t.Fatal(err)
 	}
 	var started []string
-	sender := relay.Sender{Delivery: svc, Start: func(machine string) error {
+	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		started = append(started, machine)
 		return nil
 	}}
@@ -296,7 +296,7 @@ func TestAgentSendEnrollsRemoteSendersOncePerRunningRelay(t *testing.T) {
 			store.Unlock(lock)
 		}
 	})
-	sender := relay.Sender{Delivery: svc, Start: func(machine string) error {
+	sender := relay.Relay{Delivery: svc, Start: func(machine string) error {
 		started = append(started, machine)
 		lock, err := store.LockFile(filepath.Join(local.Root, "relay", machine+".lock"), os.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {

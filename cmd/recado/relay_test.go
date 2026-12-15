@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/relay"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -136,32 +137,6 @@ func TestRelayRepairsTornSenderAndKeepsLiveSender(t *testing.T) {
 	}
 }
 
-func TestRecordSenderRepairsBeforeDeduplication(t *testing.T) {
-	for _, tc := range []struct{ initial, want string }{
-		{"manager", "manager\n"},
-		{"other\nman", "other\nmanager\n"},
-		{"other\nmanager\nmanager", "other\nmanager\n"},
-	} {
-		t.Run(strings.ReplaceAll(tc.initial, "\n", "/"), func(t *testing.T) {
-			root := t.TempDir()
-			senders := filepath.Join(root, "relay", "rpi.senders")
-			if err := os.MkdirAll(filepath.Dir(senders), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(senders, []byte(tc.initial), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := relay.RecordSender(root, "rpi", "manager", func() error { return nil }); err != nil {
-				t.Fatal(err)
-			}
-			data, err := os.ReadFile(senders)
-			if err != nil || string(data) != tc.want {
-				t.Fatalf("senders = %q, %v; want %q", data, err, tc.want)
-			}
-		})
-	}
-}
-
 func TestRelayIgnoresUnterminatedSender(t *testing.T) {
 	remote, _ := newTestApp(t, false)
 	t.Setenv("RECADO_TEST_REMOTE", "1")
@@ -219,9 +194,7 @@ func TestRelaySingleInstanceAndIdleExit(t *testing.T) {
 	if err := st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := relay.RecordSender(local.Root, "rpi", "manager", func() error { return nil }); err != nil {
-		t.Fatal(err)
-	}
+	enrollRelay(t, st, "rpi", "manager")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := newRootCmd(local)
@@ -283,9 +256,7 @@ func TestRelayRetriesUndeliverableMessageWithoutAdvancing(t *testing.T) {
 	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := relay.RecordSender(local.Root, "rpi", "observer", func() error { return nil }); err != nil {
-		t.Fatal(err)
-	}
+	enrollRelay(t, st, "rpi", "observer")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := newRootCmd(local)
@@ -353,9 +324,7 @@ func TestRelayExitsWhenLastSenderDiesWithUndeliverableBacklog(t *testing.T) {
 	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := relay.RecordSender(local.Root, "rpi", "observer", func() error { return nil }); err != nil {
-		t.Fatal(err)
-	}
+	enrollRelay(t, st, "rpi", "observer")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := newRootCmd(local)
@@ -383,6 +352,14 @@ func TestRelayExitsWhenLastSenderDiesWithUndeliverableBacklog(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("relay did not exit after its last sender died with a stuck backlog")
+	}
+}
+
+func enrollRelay(t *testing.T, st *store.Store, machine, id string) {
+	t.Helper()
+	r := relay.Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	if err := r.Enroll(machine, id); err != nil {
+		t.Fatal(err)
 	}
 }
 
