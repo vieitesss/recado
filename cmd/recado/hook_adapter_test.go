@@ -46,7 +46,7 @@ func (*dialectHarness) PrepareHook(req harness.HookRequest) (harness.HookPlan, e
 	}
 	switch event {
 	case "turn-start":
-		plan.Response = harness.HookResponse{Empty: "BEGAN"}
+		plan.Response = harness.HookResponse{NonStop: "BEGAN"}
 	case "turn-end":
 		plan.Response = harness.HookResponse{StopDecision: "continue"}
 	}

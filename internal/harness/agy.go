@@ -37,17 +37,9 @@ type Agy struct {
 
 func (a *Agy) Name() string { return "agy" }
 
-// Detect reports the agent id when recado runs inside an Antigravity session.
-// Antigravity exports ANTIGRAVITY_CONVERSATION_ID to every shell command and
-// hook it spawns, so no session env file is needed.
-func (a *Agy) Detect(env []string) (string, bool) {
-	if v, ok := lookupEnv(env, HarnessEnv); ok && v == a.Name() {
-		if raw, ok := lookupEnv(env, "RECADO_ADDR"); ok {
-			if self, err := addr.Parse(raw); err == nil && self.IsLocal() {
-				return self.Agent, true
-			}
-		}
-	}
+// SessionID reports the agent id from the conversation id Antigravity exports
+// to every shell command and hook it spawns, so no session env file is needed.
+func (a *Agy) SessionID(env []string) (string, bool) {
 	convID, ok := lookupEnv(env, "ANTIGRAVITY_CONVERSATION_ID")
 	if !ok {
 		return "", false
@@ -153,7 +145,7 @@ func (a *Agy) PrepareHook(req HookRequest) (HookPlan, error) {
 		Configure:   func(agent *store.Agent) error { return a.start(agent, in) },
 		// Antigravity answers every hook with a JSON object and Stop
 		// continues the turn with the waiting messages.
-		Response: HookResponse{StopDecision: "continue", Empty: "{}"},
+		Response: HookResponse{StopDecision: "continue", NonStop: "{}", EmptyStop: "{}"},
 	}
 	if id := shortSessionID(in.ConversationID); addr.ValidID(id) {
 		plan.AgentID = id

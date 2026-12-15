@@ -189,7 +189,7 @@ func TestHookTurnStartMarksHeldMessagesReadAndUsesAdapterResponse(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	plan := harness.HookPlan{Event: "turn-start", Response: harness.HookResponse{Empty: "{}"}}
+	plan := harness.HookPlan{Event: "turn-start", Response: harness.HookResponse{NonStop: "{}"}}
 	var out bytes.Buffer
 	if err := f.svc.Hook(agent, plan, &out, true, writePending); err != nil {
 		t.Fatal(err)

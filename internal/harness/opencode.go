@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/skill"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -26,23 +25,6 @@ type OpenCode struct {
 }
 
 func (o *OpenCode) Name() string { return "opencode" }
-
-// Detect reports the agent id when the OpenCode plugin prepared this process.
-// The plugin sets both variables for a hook and for the agent's shell tool.
-func (o *OpenCode) Detect(env []string) (string, bool) {
-	if v, ok := lookupEnv(env, HarnessEnv); !ok || v != o.Name() {
-		return "", false
-	}
-	raw, ok := lookupEnv(env, "RECADO_ADDR")
-	if !ok {
-		return "", false
-	}
-	self, err := addr.Parse(raw)
-	if err != nil || !self.IsLocal() {
-		return "", false
-	}
-	return self.Agent, true
-}
 
 // QueuesWhileBusy reports OpenCode's promise: a prompt admitted with delivery
 // "queue" mid-turn becomes its own turn once the running one ends.

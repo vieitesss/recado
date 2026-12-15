@@ -39,7 +39,7 @@ func TestCodexAgentIDIsTheSessionTail(t *testing.T) {
 	}
 }
 
-func TestCodexDetect(t *testing.T) {
+func TestCodexSessionID(t *testing.T) {
 	codex := &Codex{}
 	const thread = "01a22324-725f-7730-8039-0d61749eea77"
 	cases := []struct {
@@ -58,9 +58,9 @@ func TestCodexDetect(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			id, ok := codex.Detect(c.env)
+			id, ok := codex.SessionID(c.env)
 			if id != c.want || ok != c.ok {
-				t.Errorf("Detect(%q) = %q, %v; want %q, %v", c.env, id, ok, c.want, c.ok)
+				t.Errorf("SessionID(%q) = %q, %v; want %q, %v", c.env, id, ok, c.want, c.ok)
 			}
 		})
 	}

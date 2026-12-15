@@ -28,9 +28,9 @@ type Fake struct {
 
 func (f *Fake) Name() string { return "fake" }
 
-// Detect reports the agent id in FAKE_AGENT_ID, the environment variable a
+// SessionID reports the agent id in FAKE_AGENT_ID, the environment variable a
 // test uses in place of a real harness's session id.
-func (f *Fake) Detect(env []string) (string, bool) {
+func (f *Fake) SessionID(env []string) (string, bool) {
 	for _, kv := range env {
 		if id, ok := strings.CutPrefix(kv, "FAKE_AGENT_ID="); ok && id != "" {
 			return id, true

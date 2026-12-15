@@ -39,11 +39,10 @@ type Codex struct {
 
 func (c *Codex) Name() string { return "codex" }
 
-// Detect reports the agent id when recado runs inside a Codex session. Codex
-// exports the thread id to every shell command it spawns, so no session env
-// file is needed; hooks get no such variable and read their session id from
-// stdin instead.
-func (c *Codex) Detect(env []string) (string, bool) {
+// SessionID reports the agent id from the thread id Codex exports to every
+// shell command it spawns, so no session env file is needed; hooks get no such
+// variable and read their session id from stdin instead.
+func (c *Codex) SessionID(env []string) (string, bool) {
 	threadID, ok := lookupEnv(env, "CODEX_THREAD_ID")
 	if !ok {
 		threadID, ok = lookupEnv(env, "CODEX_SESSION_ID")

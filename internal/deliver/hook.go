@@ -112,30 +112,30 @@ type hookDecision struct {
 }
 
 // writeHookResponse writes the stdout the plan's dialect asks for. A Stop
-// hand-over renders the pending messages once and builds the harness's
-// decision; a harness with an Empty response prints it instead of the standard
-// report; everything else uses the standard shim report.
+// hand-over renders the queued messages once and builds the harness's
+// decision; a harness whose NonStop line is set prints it for hooks that are
+// not a Stop hand-over; everything else uses the standard shim report.
 func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
 	if plan.HoldTurn && plan.Response.StopDecision != "" {
 		return writeStopDecision(out, plan.Response, drained.Pending)
 	}
-	if plan.Response.Empty != "" {
-		return writeEmptyResponse(out, plan.Response.Empty)
+	if plan.Response.NonStop != "" {
+		return writeResponseLine(out, plan.Response.NonStop)
 	}
 	return standard(out, drained.Pushed, drained.Pending, json)
 }
 
-func writeEmptyResponse(w io.Writer, response string) error {
+func writeResponseLine(w io.Writer, response string) error {
 	_, err := fmt.Fprintln(w, response)
 	return err
 }
 
 func writeStopDecision(w io.Writer, response harness.HookResponse, pending []store.Message) error {
 	if len(pending) == 0 {
-		if response.Empty == "" {
+		if response.EmptyStop == "" {
 			return nil
 		}
-		return writeEmptyResponse(w, response.Empty)
+		return writeResponseLine(w, response.EmptyStop)
 	}
 	texts := make([]string, len(pending))
 	for i, msg := range pending {

@@ -1,0 +1,182 @@
+package harness
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/vieitesss/recado/internal/addr"
+)
+
+// Identity decides which Agent one invocation is. It holds ADR 0006's
+// precedence in one place: the harness RECADO_HARNESS names, the launcher's
+// RECADO_ADDR override, each harness's own session signal, and the process
+// chain that picks the innermost of several native signals.
+type Identity struct {
+	Harnesses Set
+	Env       []string
+
+	// start and processes pin the process chain in tests. Zero values read
+	// this process's parent and the real process table.
+	start     int
+	processes func() map[int]process
+}
+
+// Whoami returns the Address the invocation runs as for whoami, send and ask.
+func (i Identity) Whoami() (addr.Address, error) {
+	marker := EnvHarness(i.Env)
+	if marker != "" {
+		if id, ok := i.detectNative(marker); ok {
+			return addr.Local(id), nil
+		}
+	}
+	self, ok, err := i.launcherAddr()
+	if err != nil {
+		return addr.Address{}, err
+	}
+	if ok {
+		return self, nil
+	}
+	if id, ok := i.detectNative(""); ok {
+		return addr.Local(id), nil
+	}
+	return addr.Address{}, fmt.Errorf("cannot tell which agent this is: set RECADO_ADDR or run inside a supported harness")
+}
+
+// HookAgent returns the Agent id a lifecycle hook for h names. fallback is the
+// id its hook payload carried, when any.
+func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
+	marker := EnvHarness(i.Env)
+	if marker == "" || marker == h.Name() {
+		self, ok, err := i.launcherAddr()
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			if !self.IsLocal() {
+				return "", fmt.Errorf("%s: machines not supported yet", self)
+			}
+			return self.Agent, nil
+		}
+	}
+	id, ok := nativeSessionID(h, i.Env)
+	if !ok && fallback != "" {
+		id, ok = fallback, true
+	}
+	if !ok {
+		return "", fmt.Errorf("harness %s did not report an agent id; set RECADO_ADDR", h.Name())
+	}
+	if !addr.ValidID(id) {
+		return "", fmt.Errorf("harness %s detected a bad agent id %q", h.Name(), id)
+	}
+	return id, nil
+}
+
+// CaptureAgent returns the Agent id a passive endpoint capture for h names. A
+// malformed or remote RECADO_ADDR is ignored rather than failing the command,
+// so the command still reports its own session.
+func (i Identity) CaptureAgent(h Harness) (string, bool) {
+	marker := EnvHarness(i.Env)
+	if marker == "" || marker == h.Name() {
+		if self, ok, err := i.launcherAddr(); err == nil && ok && self.IsLocal() {
+			return self.Agent, true
+		}
+	}
+	id, ok := nativeSessionID(h, i.Env)
+	if !ok || !addr.ValidID(id) {
+		return "", false
+	}
+	return id, true
+}
+
+func (i Identity) launcherAddr() (addr.Address, bool, error) {
+	raw, ok := lookupEnv(i.Env, "RECADO_ADDR")
+	if !ok {
+		return addr.Address{}, false, nil
+	}
+	self, err := addr.Parse(raw)
+	if err != nil {
+		return addr.Address{}, false, fmt.Errorf("RECADO_ADDR: %v", err)
+	}
+	return self, true, nil
+}
+
+// detectNative asks every harness but the one named except whether its own
+// session signal names the Agent. When several answer, the innermost process
+// in the calling chain wins; Default order stands when the chain names none.
+func (i Identity) detectNative(except string) (string, bool) {
+	var found []detection
+	for _, h := range i.Harnesses {
+		if h.Name() == except {
+			continue
+		}
+		if id, ok := nativeSessionID(h, i.Env); ok {
+			found = append(found, detection{harness: h, id: id})
+		}
+	}
+	switch len(found) {
+	case 0:
+		return "", false
+	case 1:
+		return found[0].id, true
+	}
+	innermost := found[0]
+	processAncestor(i.chainStart(), i.chainTable(), func(command string) bool {
+		for _, d := range found {
+			if matchesHarnessProcess(d.harness.Name(), command) {
+				innermost = d
+				return true
+			}
+		}
+		return false
+	})
+	return innermost.id, true
+}
+
+func (i Identity) chainStart() int {
+	if i.start != 0 {
+		return i.start
+	}
+	return os.Getppid()
+}
+
+func (i Identity) chainTable() map[int]process {
+	if i.processes != nil {
+		return i.processes()
+	}
+	return processTable()
+}
+
+func nativeSessionID(h Harness, env []string) (string, bool) {
+	signal, ok := h.(SessionSignal)
+	if !ok {
+		return "", false
+	}
+	return signal.SessionID(env)
+}
+
+type detection struct {
+	harness Harness
+	id      string
+}
+
+var harnessProcesses = map[string]func(string) bool{
+	"agy":   isAgyProcess,
+	"codex": func(command string) bool { return isProcess(command, "codex") },
+}
+
+func matchesHarnessProcess(name, command string) bool {
+	match, ok := harnessProcesses[name]
+	return ok && match(command)
+}
+
+func isProcess(command string, names ...string) bool {
+	base := filepath.Base(strings.TrimSpace(command))
+	for _, name := range names {
+		if base == name {
+			return true
+		}
+	}
+	return false
+}

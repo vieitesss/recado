@@ -17,19 +17,22 @@ type HookRequest struct {
 }
 
 // HookResponse is the stdout dialect a harness expects from a hook. The
-// delivery layer renders pending messages and builds the Stop decision; an
-// adapter names only the decision word and the response it prints when there
-// is no decision to write.
+// delivery layer renders queued messages and builds the Stop decision; an
+// adapter names only the decision word and the response it prints for hooks
+// that are not a Stop hand-over.
 type HookResponse struct {
-	// StopDecision is the decision word a Stop hook returns to hand pending
+	// StopDecision is the decision word a Stop hook returns to hand queued
 	// messages over as the next turn: "block" for Claude Code and Codex,
 	// "continue" for Antigravity. Empty keeps the standard shim report.
 	StopDecision string
-	// Empty is the line this harness prints for every hook that has no Stop
-	// decision to write, such as Antigravity's "{}". Empty leaves the
-	// standard shim report for non-Stop hooks and silence for an empty
-	// Stop hand-over.
-	Empty string
+	// NonStop is the line this harness prints for a hook that is not a Stop
+	// hand-over, such as Antigravity's "{}". Empty uses the standard shim
+	// report.
+	NonStop string
+	// EmptyStop is the line this harness prints for a Stop hand-over with no
+	// queued messages to hand over, such as Antigravity's "{}". Empty prints
+	// nothing.
+	EmptyStop string
 }
 
 // blockHandover is the Stop dialect Claude Code and Codex share.
@@ -39,7 +42,7 @@ var blockHandover = HookResponse{StopDecision: "block"}
 // access to the store. A zero Response uses the standard shim report.
 type HookPlan struct {
 	Event       string // session-start, turn-start or turn-end
-	AgentID     string // fallback when neither RECADO_ADDR nor Detect names it
+	AgentID     string // fallback when neither RECADO_ADDR nor the harness's own session signal names it
 	Configure   func(*store.Agent) error
 	KeepPending bool // release messages a session start cannot hand over
 	HoldTurn    bool // claim unread messages without pushing; response hands them over
