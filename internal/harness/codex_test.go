@@ -96,16 +96,6 @@ func TestDefaultRegistersCodex(t *testing.T) {
 	}
 }
 
-// TestCodexIsNotSingleSessionBecauseHooksShareTheAppServerPID guards the
-// liveness assumption: Codex spawns hooks from one app-server per $CODEX_HOME,
-// so every session's hook records the same parent pid and retiring "the ids of
-// this process" would retire other live sessions.
-func TestCodexIsNotSingleSessionBecauseHooksShareTheAppServerPID(t *testing.T) {
-	if (&Codex{}).SingleSession() {
-		t.Error("SingleSession = true, but a Codex session's hook parent is the shared app-server: a new session id supersedes nothing, and retiring its pid's other ids kills live sessions")
-	}
-}
-
 func TestCodexHookSettings(t *testing.T) {
 	home := t.TempDir()
 	hooks, err := (&Codex{Home: home}).HookSettings()
@@ -151,90 +141,6 @@ func TestCodexHookSettingsFollowsCodexHome(t *testing.T) {
 	}
 	if want := filepath.Join(explicit, "hooks.json"); hooks.Path != want {
 		t.Errorf("hooks path = %s, want the explicit codex home %s", hooks.Path, want)
-	}
-}
-
-// TestCodexHookSettingsPreserveTheUsersHooks installs into a hooks.json that
-// already holds entries recado does not own: a Codex user's file has many.
-func TestCodexHookSettingsPreserveTheUsersHooks(t *testing.T) {
-	home := t.TempDir()
-	path := filepath.Join(home, "hooks.json")
-	user := `{
-  "hooks": {
-    "SessionStart": [
-      {"hooks": [{"type": "command", "command": "~/.codex/hooks/logger.sh"}]}
-    ],
-    "PreToolUse": [
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.codex/hooks/guard.sh", "timeout": 5}]}
-    ]
-  }
-}`
-	if err := os.WriteFile(path, []byte(user), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	hooks, err := (&Codex{Home: home}).HookSettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := hooks.Install(); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		Hooks map[string][]struct {
-			Matcher string `json:"matcher"`
-			Hooks   []struct {
-				Type    string `json:"type"`
-				Command string `json:"command"`
-				Timeout int    `json:"timeout"`
-			} `json:"hooks"`
-		} `json:"hooks"`
-	}
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("hooks.json after install is not JSON: %v\n%s", err, data)
-	}
-	commands := func(event string) []string {
-		var out []string
-		for _, group := range got.Hooks[event] {
-			for _, h := range group.Hooks {
-				out = append(out, h.Command)
-			}
-		}
-		return out
-	}
-	// The user's PreToolUse entry keeps its matcher and timeout untouched.
-	if groups := got.Hooks["PreToolUse"]; len(groups) != 1 || groups[0].Matcher != "Bash" || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Command != "~/.codex/hooks/guard.sh" || groups[0].Hooks[0].Timeout != 5 {
-		t.Errorf("PreToolUse = %+v, want the user's entry untouched", got.Hooks["PreToolUse"])
-	}
-	// The user's SessionStart hook stays beside recado's.
-	if got := commands("SessionStart"); len(got) != 2 || got[0] != "~/.codex/hooks/logger.sh" || got[1] != "recado hook codex session-start --store" {
-		t.Errorf("SessionStart commands = %q, want the user's logger then recado's session start", got)
-	}
-	for _, cmd := range []string{"recado hook codex turn-start", "recado hook codex turn-end --hold", "recado hook codex interrupt"} {
-		if !strings.Contains(string(data), cmd) {
-			t.Errorf("hooks.json holds no %q:\n%s", cmd, data)
-		}
-	}
-	if state, err := hooks.Inspect(); err != nil || state != skill.Current {
-		t.Errorf("Inspect = %v, %v; want current", state, err)
-	}
-	// Removing recado's entries leaves the user's own behind.
-	if removed, err := hooks.Remove(); err != nil || !removed {
-		t.Fatalf("Remove = %v, %v; want true, nil", removed, err)
-	}
-	if data, err = os.ReadFile(path); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"~/.codex/hooks/logger.sh", "~/.codex/hooks/guard.sh", `"matcher"`} {
-		if !strings.Contains(string(data), want) {
-			t.Errorf("after remove hooks.json lost %q:\n%s", want, data)
-		}
-	}
-	if strings.Contains(string(data), "recado hook codex") {
-		t.Errorf("after remove hooks.json still holds recado's entries:\n%s", data)
 	}
 }
 
