@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,11 +25,12 @@ func TestHandleUnknownClearsFirstFailureAfterParking(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &deliver.Service{Store: st}
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	base := filepath.Join(dir, "relay", "rpi")
 	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fs, err := openFailureStore(base + ".undeliverable-state")
+	fs, err := openFailureStore(base+".undeliverable-state", io.Discard, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +38,6 @@ func TestHandleUnknownClearsFirstFailureAfterParking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	if err := handleUnknown(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0); err == nil {
 		t.Fatal("expected grace error at t0")
 	}
@@ -74,11 +76,12 @@ func TestHandleUnknownDoesNotRepeatNoticeWhenAlreadyRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &deliver.Service{Store: st, Machines: reg}
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	base := filepath.Join(dir, "relay", "rpi")
 	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fs, err := openFailureStore(base + ".undeliverable-state")
+	fs, err := openFailureStore(base+".undeliverable-state", io.Discard, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,10 +89,11 @@ func TestHandleUnknownDoesNotRepeatNoticeWhenAlreadyRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	rec := undeliverableRecord{Envelope: env, Reason: store.ErrUnknownAgent.Error(), Time: envelope.FormatTime(t0)}
-	if err := appendUndeliverable(base+".undeliverable", rec); err != nil {
+	if appended, err := appendUndeliverable(base+".undeliverable", rec); err != nil {
 		t.Fatal(err)
+	} else if !appended {
+		t.Fatal("expected new record to be appended")
 	}
 	if err := handleUnknown(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0); err == nil {
 		t.Fatal("expected grace error at t0")
@@ -112,7 +116,28 @@ func TestOpenFailureStoreTreatsCorruptStateAsEmpty(t *testing.T) {
 	if err := os.WriteFile(p, []byte(`{"01ABC":"2026-01-01T`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openFailureStore(p); err != nil {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	var log bytes.Buffer
+	if _, err := openFailureStore(p, &log, now); err != nil {
 		t.Fatalf("corrupt state file blocked relay: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], "first-failure state") {
+		t.Fatalf("corrupt state log = %q, want one line explaining the reset", log.String())
+	}
+	var second bytes.Buffer
+	fs, err := openFailureStore(p, &second, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Len() != 0 {
+		t.Fatalf("reopening reset state logged %q", second.String())
+	}
+	first, err := fs.since("01ABC", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Equal(now) {
+		t.Fatalf("grace first failure = %v, want restarted at %v", first, now)
 	}
 }

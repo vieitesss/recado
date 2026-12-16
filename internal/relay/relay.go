@@ -328,28 +328,22 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 		return false, false, err
 	}
 	defer stream.Close()
-	var failures *failureStore
+	failures, err := openFailureStore(base+".undeliverable-state", log, now())
+	if err != nil {
+		return false, false, err
+	}
 	consumer := store.OutboxConsumer{
 		Cursor: cursor,
 		Deliver: func(env envelope.Envelope) error {
 			err := deliverOutbox(svc, machine, host, env)
 			if err == nil {
-				if failures != nil {
-					if err := failures.clear(env.ID); err != nil {
-						return err
-					}
+				if err := failures.clear(env.ID); err != nil {
+					return err
 				}
 				return nil
 			}
 			if !errors.Is(err, store.ErrUnknownAgent) {
 				return err
-			}
-			if failures == nil {
-				loaded, ferr := openFailureStore(base + ".undeliverable-state")
-				if ferr != nil {
-					return ferr
-				}
-				failures = loaded
 			}
 			return handleUnknown(svc, failures, machine, host, base, env, err, now())
 		},
