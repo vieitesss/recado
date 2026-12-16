@@ -26,6 +26,14 @@ import (
 type Relay struct {
 	Delivery *deliver.Service
 	Start    func(machine string) error
+	Now      func() time.Time // defaults to time.Now; tests inject a clock
+}
+
+func (r Relay) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 func paths(root, machine string) (string, error) {
@@ -157,6 +165,7 @@ func writeCursor(base string, n int64) error {
 // Run holds the instance lock and reconnects until the outbox is caught up and
 // none of this machine's recorded senders is live.
 func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
+	now := r.now
 	if err := (remote.Client{Machines: r.Delivery.Machines}).Validate(machine); err != nil {
 		return err
 	}
@@ -181,7 +190,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	defer log.Close()
 	defer func() {
 		if resultErr != nil {
-			_, _ = fmt.Fprintf(log, "%s: %v\n", time.Now().UTC().Format(time.RFC3339), resultErr)
+			_, _ = fmt.Fprintf(log, "%s: %v\n", now().UTC().Format(time.RFC3339), resultErr)
 		}
 	}()
 	if err := log.Chmod(store.FileMode); err != nil {
@@ -212,7 +221,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 			return nil
 		}
 		if err != nil {
-			_, _ = fmt.Fprintf(log, "%s: %v\n", time.Now().UTC().Format(time.RFC3339), err)
+			_, _ = fmt.Fprintf(log, "%s: %v\n", now().UTC().Format(time.RFC3339), err)
 		}
 		if progressed {
 			delay = 200 * time.Millisecond
