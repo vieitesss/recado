@@ -500,6 +500,96 @@ func TestRelayPersistsUndeliverableFirstFailureAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestRelayClearsFirstFailureAfterRecipientRegisters(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	host := hostname(t)
+	t.Setenv("RECADO_ADDR", "worker")
+	first := decode[sent](t, mustExec(t, remote, "", "send", "recado+upstream://"+host+"/ghost", "resumed", "--json"))
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "observer")
+	clock := newTestClock(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+	local.now = clock.Now
+	start := func(a *app) (context.CancelFunc, <-chan error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cmd := newRootCmd(a)
+		cmd.SetArgs([]string{"relay", "rpi"})
+		done := make(chan error, 1)
+		go func() { done <- cmd.ExecuteContext(ctx) }()
+		return cancel, done
+	}
+	cancel1, done1 := start(local)
+	defer cancel1()
+	logPath := filepath.Join(local.Root, "relay", "rpi.log")
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		data, _ := os.ReadFile(logPath)
+		if strings.Contains(string(data), "unknown agent") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no delivery failure logged: %s", data)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	statePath := filepath.Join(local.Root, "relay", "rpi.undeliverable-state")
+	state, err := os.ReadFile(statePath)
+	if err != nil || !strings.Contains(string(state), first.ID) {
+		t.Fatalf("first failure state = %q, %v; want message %s", state, err, first.ID)
+	}
+	cancel1()
+	select {
+	case err := <-done1:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not stop")
+	}
+	if err := st.Register(store.Agent{ID: "ghost"}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &app{Root: local.Root, Harnesses: local.Harnesses, Machines: local.Machines, startRelay: local.startRelay, now: clock.Now}
+	cancel2, done2 := start(restarted)
+	defer cancel2()
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		msgs, err := st.Messages("ghost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, _ := os.ReadFile(statePath)
+		if len(msgs) == 1 && !strings.Contains(string(state), first.ID) {
+			if msgs[0].Envelope.Body != "resumed" {
+				t.Fatalf("message = %+v", msgs[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("delivered %d messages; state = %s; want delivery and first-failure entry cleared", len(msgs), state)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel2()
+	select {
+	case err := <-done2:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("restarted relay did not stop")
+	}
+}
+
 func TestRelaySendsUndeliverableNoticeToOriginalSender(t *testing.T) {
 	remote, _ := newTestApp(t, false)
 	local, _ := newTestApp(t, false)
