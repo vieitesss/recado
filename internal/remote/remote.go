@@ -101,6 +101,7 @@ func decode(machineName, operation string, data []byte, out any) error {
 type Delivered struct {
 	Short  string
 	Pushed bool
+	Gone   bool
 }
 
 // Deliver sends env to machine as the local agent in from and checks the
@@ -136,6 +137,7 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 			Short  string `json:"short"`
 			To     string `json:"to"`
 			Pushed bool   `json:"pushed"`
+			Gone   bool   `json:"gone"`
 		} `json:"delivered"`
 	}
 	if err := decode(machineName, "deliver", out, &response); err != nil {
@@ -151,7 +153,7 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 	if delivered, err := addr.Parse(r.To); err != nil || !delivered.IsLocal() {
 		return Delivered{}, fmt.Errorf("machine %q: invalid deliver response", machineName)
 	}
-	return Delivered{Short: r.Short, Pushed: r.Pushed}, nil
+	return Delivered{Short: r.Short, Pushed: r.Pushed, Gone: r.Gone}, nil
 }
 
 // Validate reports whether machine is configured and its transport has a

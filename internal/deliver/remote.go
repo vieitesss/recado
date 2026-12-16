@@ -16,5 +16,5 @@ func (s *Service) deliverRemote(env envelope.Envelope, from, to addr.Address) (R
 	if delivered.Pushed {
 		state = store.StateQueued
 	}
-	return Result{Message: store.Message{Envelope: env, Short: delivered.Short, State: state}, Pushed: delivered.Pushed}, nil
+	return Result{Message: store.Message{Envelope: env, Short: delivered.Short, State: state}, Pushed: delivered.Pushed, Gone: delivered.Gone}, nil
 }

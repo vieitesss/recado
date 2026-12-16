@@ -30,6 +30,7 @@ type Service struct {
 type Result struct {
 	Message store.Message
 	Pushed  bool // handed to the live harness now, rather than left to drain
+	Gone    bool // the recipient is registered but has no live session
 }
 
 // Deliver stores env and, when the recipient is live and its harness can take
@@ -76,7 +77,7 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (Result, error
 	if err := s.Store.Append(id, env); err != nil {
 		return Result{}, err
 	}
-	res := Result{Message: store.Message{Envelope: env, State: store.StateStored}}
+	res := Result{Message: store.Message{Envelope: env, State: store.StateStored}, Gone: !agent.Live()}
 	h, ok := s.Harnesses.Lookup(agent.Harness)
 	if ok && agent.Live() && (h.QueuesWhileBusy() || agent.State == store.AgentIdle) {
 		claimed, err := s.Store.Mailbox(id, store.MailboxOptions{StoredOnly: true, Claim: true})
