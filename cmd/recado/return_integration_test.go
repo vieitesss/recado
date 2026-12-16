@@ -51,7 +51,7 @@ exec "$@"
 	if err = os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	env := append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "XDG_STATE_HOME="+localHome, "XDG_CONFIG_HOME="+config, "RECADO_STATE_DIR=", "RECADO_ADDR=manager")
+	env := append(hermeticEnv(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "XDG_STATE_HOME="+localHome, "XDG_CONFIG_HOME="+config, "RECADO_STATE_DIR=", "RECADO_ADDR=manager")
 	run := func(e []string, args ...string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

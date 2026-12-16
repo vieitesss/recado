@@ -24,6 +24,27 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// hermeticEnv returns the process environment without harness session
+// variables, so child recado processes resolve identity only from what a test
+// sets explicitly.
+func hermeticEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		switch {
+		case name == "RECADO_HARNESS", name == "REX_SESSION", name == "REX_BLOCK",
+			strings.HasPrefix(name, "ANTIGRAVITY_"),
+			strings.HasPrefix(name, "CODEX_"),
+			strings.HasPrefix(name, "CLAUDE_CODE_"),
+			name == "CLAUDE_ENV_FILE":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func rexStub(ls string, sessions map[string]string) func(...string) ([]byte, error) {
 	return func(args ...string) ([]byte, error) {
 		switch {
