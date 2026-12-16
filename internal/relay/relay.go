@@ -26,6 +26,14 @@ import (
 type Relay struct {
 	Delivery *deliver.Service
 	Start    func(machine string) error
+	Now      func() time.Time // defaults to time.Now; tests inject a clock
+}
+
+func (r Relay) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 func paths(root, machine string) (string, error) {
@@ -157,6 +165,7 @@ func writeCursor(base string, n int64) error {
 // Run holds the instance lock and reconnects until the outbox is caught up and
 // none of this machine's recorded senders is live.
 func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
+	now := r.now
 	if err := (remote.Client{Machines: r.Delivery.Machines}).Validate(machine); err != nil {
 		return err
 	}
@@ -181,7 +190,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	defer log.Close()
 	defer func() {
 		if resultErr != nil {
-			_, _ = fmt.Fprintf(log, "%s: %v\n", time.Now().UTC().Format(time.RFC3339), resultErr)
+			_, _ = fmt.Fprintf(log, "%s: %v\n", now().UTC().Format(time.RFC3339), resultErr)
 		}
 	}()
 	if err := log.Chmod(store.FileMode); err != nil {
@@ -207,12 +216,12 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		if exit {
 			return nil
 		}
-		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, log, instance.mayExitAtWatermark)
+		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, log, instance.mayExitAtWatermark, now)
 		if done || ctx.Err() != nil {
 			return nil
 		}
 		if err != nil {
-			_, _ = fmt.Fprintf(log, "%s: %v\n", time.Now().UTC().Format(time.RFC3339), err)
+			_, _ = fmt.Fprintf(log, "%s: %v\n", now().UTC().Format(time.RFC3339), err)
 		}
 		if progressed {
 			delay = 200 * time.Millisecond
@@ -310,16 +319,33 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	}
 }
 
-func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, log *os.File, mayExit func() (bool, error)) (bool, bool, error) {
+func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, log *os.File, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
+	if now == nil {
+		now = time.Now
+	}
 	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, host, *cursor, log)
 	if err != nil {
 		return false, false, err
 	}
 	defer stream.Close()
+	failures, err := openFailureStore(base+".undeliverable-state", log, now())
+	if err != nil {
+		return false, false, err
+	}
 	consumer := store.OutboxConsumer{
 		Cursor: cursor,
 		Deliver: func(env envelope.Envelope) error {
-			return deliverOutbox(svc, machine, host, env)
+			err := deliverOutbox(svc, machine, host, env)
+			if err == nil {
+				if err := failures.clear(env.ID); err != nil {
+					return err
+				}
+				return nil
+			}
+			if !errors.Is(err, store.ErrUnknownAgent) {
+				return err
+			}
+			return handleUnknown(svc, failures, machine, host, base, env, err, now())
 		},
 		SaveCursor: func(n int64) error { return writeCursor(base, n) },
 		CaughtUp:   mayExit,

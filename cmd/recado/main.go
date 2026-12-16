@@ -88,6 +88,7 @@ type app struct {
 	Harnesses  harness.Set
 	Machines   *machine.Registry
 	startRelay func(string) error
+	now        func() time.Time
 	execCmd    func(*osexec.Cmd) error
 	executable func() (string, error)
 	rex        func(...string) ([]byte, error)

@@ -16,12 +16,13 @@ import (
 // Version is the format version this binary writes and reads.
 const Version = 1
 
-// Well-known kinds. recado gives meaning to KindQuestion only: it adds the
-// reply hint to a delivered message.
+// Well-known kinds. recado adds the reply hint to KindQuestion and treats
+// KindUndeliverable notices as final: they are never noticed themselves.
 const (
-	KindMessage  = "message"
-	KindQuestion = "question"
-	KindAnswer   = "answer"
+	KindMessage       = "message"
+	KindQuestion      = "question"
+	KindAnswer        = "answer"
+	KindUndeliverable = "undeliverable"
 )
 
 // TimeLayout is the timestamp format of envelopes and receipts.

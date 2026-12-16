@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/deliver"
+	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/relay"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -241,11 +246,101 @@ func TestRelaySingleInstanceAndIdleExit(t *testing.T) {
 	}
 }
 
+func TestRelayAdvancesPastUndeliverableAfterGrace(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	host := hostname(t)
+	t.Setenv("RECADO_ADDR", "worker")
+	first := decode[sent](t, mustExec(t, remote, "", "send", "recado+upstream://"+host+"/ghost", "stuck", "--json"))
+	mustExec(t, remote, "", "send", "recado+upstream://"+host+"/manager", "delivered")
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "observer")
+	clock := newTestClock(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+	local.now = clock.Now
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := newRootCmd(local)
+	cmd.SetArgs([]string{"relay", "rpi"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	logPath := filepath.Join(local.Root, "relay", "rpi.log")
+	deadline := time.Now().Add(4 * time.Second)
+	var logged []byte
+	for {
+		logged, _ = os.ReadFile(logPath)
+		if strings.Contains(string(logged), "unknown agent") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no delivery failure logged: %s", logged)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if msgs, err := st.Messages("manager"); err != nil || len(msgs) != 0 {
+		t.Fatalf("before grace messages = %+v, %v; want none", msgs, err)
+	}
+	clock.Advance(2*time.Minute + time.Second)
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		msgs, err := st.Messages("manager")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) == 1 {
+			if msgs[0].Envelope.Body != "delivered" {
+				t.Fatalf("message = %+v", msgs[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("message behind undeliverable was not delivered after grace period")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(string(logged), first.ID) || !strings.Contains(string(logged), "ghost") || !strings.Contains(string(logged), "(age ") {
+		t.Fatalf("waiting log lacks message id, recipient and age: %s", logged)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not stop")
+	}
+}
+
 func TestRelayRetriesUndeliverableMessageWithoutAdvancing(t *testing.T) {
 	remote, _ := newTestApp(t, false)
 	local, _ := newTestApp(t, false)
-	t.Setenv("RECADO_ADDR", "worker")
-	mustExec(t, remote, "", "send", "recado+upstream://"+hostname(t)+"/manager", "retry me")
+	upstream, err := addr.Parse("recado+upstream://" + hostname(t) + "/manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid, err := envelope.New(addr.Address{Machine: "other", Agent: "worker"}, upstream, envelope.KindMessage, "retry me", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteStore, err := remote.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteStore.AppendOutbox(invalid); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("RECADO_TEST_REMOTE", "1")
 	t.Setenv("RECADO_STATE_DIR", remote.Root)
 	local.Machines = remoteTestRegistry(t)
@@ -266,7 +361,7 @@ func TestRelayRetriesUndeliverableMessageWithoutAdvancing(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Second)
 	for {
 		data, _ := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log"))
-		if strings.Contains(string(data), "unknown agent") {
+		if strings.Contains(string(data), "invalid remote sender") {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -277,6 +372,17 @@ func TestRelayRetriesUndeliverableMessageWithoutAdvancing(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.cursor")); err == nil && strings.TrimSpace(string(b)) != "0" {
 		t.Fatalf("cursor advanced on failure: %s", b)
 	}
+	valid, err := envelope.New(addr.Local("worker"), upstream, envelope.KindMessage, "retry me", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := valid.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remote.Root, "outbox.jsonl"), line, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Register(store.Agent{ID: "manager"}); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +392,7 @@ func TestRelayRetriesUndeliverableMessageWithoutAdvancing(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(msgs) == 1 {
-			if msgs[0].Envelope.Body != "retry me" {
+			if msgs[0].Envelope.Body != "retry me" || msgs[0].Envelope.ID != valid.ID {
 				t.Fatalf("message = %+v", msgs[0])
 			}
 			break
@@ -306,6 +412,438 @@ func TestRelayRetriesUndeliverableMessageWithoutAdvancing(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("relay did not exit")
+	}
+}
+
+func TestRelayPersistsUndeliverableFirstFailureAcrossRestart(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	host := hostname(t)
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, remote, "", "send", "recado+upstream://"+host+"/ghost", "stuck")
+	mustExec(t, remote, "", "send", "recado+upstream://"+host+"/manager", "after restart")
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "observer")
+	clock := newTestClock(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+	local.now = clock.Now
+	start := func(a *app) (context.CancelFunc, <-chan error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cmd := newRootCmd(a)
+		cmd.SetArgs([]string{"relay", "rpi"})
+		done := make(chan error, 1)
+		go func() { done <- cmd.ExecuteContext(ctx) }()
+		return cancel, done
+	}
+	cancel1, done1 := start(local)
+	defer cancel1()
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		data, _ := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log"))
+		if strings.Contains(string(data), "unknown agent") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no delivery failure logged: %s", data)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel1()
+	select {
+	case err := <-done1:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not stop")
+	}
+	clock.Advance(2*time.Minute + time.Second)
+	restarted := &app{Root: local.Root, Harnesses: local.Harnesses, Machines: local.Machines, startRelay: local.startRelay, now: clock.Now}
+	cancel2, done2 := start(restarted)
+	defer cancel2()
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		msgs, err := st.Messages("manager")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) == 1 {
+			if msgs[0].Envelope.Body != "after restart" {
+				t.Fatalf("message = %+v", msgs[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first failure time did not survive relay restart")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel2()
+	select {
+	case err := <-done2:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("restarted relay did not stop")
+	}
+}
+
+func TestRelayClearsFirstFailureAfterRecipientRegisters(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	host := hostname(t)
+	t.Setenv("RECADO_ADDR", "worker")
+	first := decode[sent](t, mustExec(t, remote, "", "send", "recado+upstream://"+host+"/ghost", "resumed", "--json"))
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "observer")
+	clock := newTestClock(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+	local.now = clock.Now
+	start := func(a *app) (context.CancelFunc, <-chan error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cmd := newRootCmd(a)
+		cmd.SetArgs([]string{"relay", "rpi"})
+		done := make(chan error, 1)
+		go func() { done <- cmd.ExecuteContext(ctx) }()
+		return cancel, done
+	}
+	cancel1, done1 := start(local)
+	defer cancel1()
+	logPath := filepath.Join(local.Root, "relay", "rpi.log")
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		data, _ := os.ReadFile(logPath)
+		if strings.Contains(string(data), "unknown agent") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no delivery failure logged: %s", data)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	statePath := filepath.Join(local.Root, "relay", "rpi.undeliverable-state")
+	state, err := os.ReadFile(statePath)
+	if err != nil || !strings.Contains(string(state), first.ID) {
+		t.Fatalf("first failure state = %q, %v; want message %s", state, err, first.ID)
+	}
+	cancel1()
+	select {
+	case err := <-done1:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not stop")
+	}
+	if err := st.Register(store.Agent{ID: "ghost"}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &app{Root: local.Root, Harnesses: local.Harnesses, Machines: local.Machines, startRelay: local.startRelay, now: clock.Now}
+	cancel2, done2 := start(restarted)
+	defer cancel2()
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		msgs, err := st.Messages("ghost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, _ := os.ReadFile(statePath)
+		if len(msgs) == 1 && !strings.Contains(string(state), first.ID) {
+			if msgs[0].Envelope.Body != "resumed" {
+				t.Fatalf("message = %+v", msgs[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("delivered %d messages; state = %s; want delivery and first-failure entry cleared", len(msgs), state)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel2()
+	select {
+	case err := <-done2:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("restarted relay did not stop")
+	}
+}
+
+func TestRelaySendsUndeliverableNoticeToOriginalSender(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	host := hostname(t)
+	remoteStore, err := remote.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteStore.Register(store.Agent{ID: "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RECADO_ADDR", "worker")
+	first := decode[sent](t, mustExec(t, remote, "", "send", "recado+upstream://"+host+"/ghost", "stuck", "--json"))
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "observer")
+	clock := newTestClock(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+	local.now = clock.Now
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := newRootCmd(local)
+	cmd.SetArgs([]string{"relay", "rpi"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		data, _ := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log"))
+		if strings.Contains(string(data), "unknown agent") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no delivery failure logged: %s", data)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	clock.Advance(2*time.Minute + time.Second)
+	deadline = time.Now().Add(4 * time.Second)
+	upstream := "recado+upstream://" + host + "/ghost"
+	for {
+		msgs, err := remoteStore.Messages("worker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) == 1 {
+			notice := msgs[0].Envelope
+			if notice.Kind != envelope.KindUndeliverable {
+				t.Fatalf("notice kind = %q, want %q", notice.Kind, envelope.KindUndeliverable)
+			}
+			if notice.To.String() != "recado://local/worker" || notice.From.String() != upstream {
+				t.Fatalf("notice from %s to %s, want %s to recado://local/worker", notice.From, notice.To, upstream)
+			}
+			if !strings.Contains(notice.Body, first.ID) || !strings.Contains(notice.Body, upstream) {
+				t.Fatalf("notice body = %q, want message id %s and recipient %s", notice.Body, first.ID, upstream)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("notice was not delivered to the original sender")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	data, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.undeliverable"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("undeliverable file has %d lines: %s", len(lines), data)
+	}
+	var rec struct {
+		Envelope envelope.Envelope `json:"envelope"`
+		Reason   string            `json:"reason"`
+		Time     string            `json:"time"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Envelope.ID != first.ID || rec.Envelope.To.String() != upstream || !strings.Contains(rec.Reason, "unknown agent") {
+		t.Fatalf("record = %+v", rec)
+	}
+	if _, err := envelope.ParseTime(rec.Time); err != nil {
+		t.Fatalf("record time %q: %v", rec.Time, err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not stop")
+	}
+}
+
+func TestRelayNoticeFailureDoesNotBlockCursor(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	host := hostname(t)
+	t.Setenv("RECADO_ADDR", "ghost-sender")
+	first := decode[sent](t, mustExec(t, remote, "", "send", "recado+upstream://"+host+"/missing", "stuck", "--json"))
+	mustExec(t, remote, "", "send", "recado+upstream://"+host+"/manager", "after notice failure")
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "observer")
+	clock := newTestClock(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+	local.now = clock.Now
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := newRootCmd(local)
+	cmd.SetArgs([]string{"relay", "rpi"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		data, _ := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log"))
+		if strings.Contains(string(data), "unknown agent") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no delivery failure logged: %s", data)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	clock.Advance(2*time.Minute + time.Second)
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		msgs, err := st.Messages("manager")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) == 1 {
+			if msgs[0].Envelope.Body != "after notice failure" {
+				t.Fatalf("message = %+v", msgs[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("failed notice blocked the cursor")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	data, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.undeliverable"))
+	if err != nil || !strings.Contains(string(data), first.ID) {
+		t.Fatalf("undeliverable record = %q, %v; want message %s", data, err, first.ID)
+	}
+	cursor, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.cursor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(cursor)), 10, 64)
+	if err != nil || n <= 0 {
+		t.Fatalf("cursor = %q, %v; want advanced", cursor, err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not stop")
+	}
+}
+
+func TestRelayFilesUndeliverableKindWithoutNotice(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	host := hostname(t)
+	remoteStore, err := remote.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteStore.Register(store.Agent{ID: "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RECADO_ADDR", "worker")
+	first := decode[sent](t, mustExec(t, remote, "", "send", "recado+upstream://"+host+"/ghost", "already a notice", "--kind", envelope.KindUndeliverable, "--json"))
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "observer")
+	clock := newTestClock(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+	local.now = clock.Now
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := newRootCmd(local)
+	cmd.SetArgs([]string{"relay", "rpi"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		data, _ := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log"))
+		if strings.Contains(string(data), "unknown agent") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no delivery failure logged: %s", data)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	clock.Advance(2*time.Minute + time.Second)
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		cursor, _ := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.cursor"))
+		if strings.TrimSpace(string(cursor)) != "" && strings.TrimSpace(string(cursor)) != "0" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("relay did not advance past an undeliverable-kind message")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	msgs, err := remoteStore.Messages("worker")
+	if err != nil || len(msgs) != 0 {
+		t.Fatalf("undeliverable-kind message sent a notice: %+v, %v", msgs, err)
+	}
+	data, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.undeliverable"))
+	if err != nil || !strings.Contains(string(data), first.ID) {
+		t.Fatalf("undeliverable record = %q, %v; want message %s", data, err, first.ID)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not stop")
 	}
 }
 
@@ -354,6 +892,18 @@ func TestRelayExitsWhenLastSenderDiesWithUndeliverableBacklog(t *testing.T) {
 		t.Fatal("relay did not exit after its last sender died with a stuck backlog")
 	}
 }
+
+type testClock struct{ nanos atomic.Int64 }
+
+func newTestClock(start time.Time) *testClock {
+	c := &testClock{}
+	c.nanos.Store(start.UnixNano())
+	return c
+}
+
+func (c *testClock) Now() time.Time { return time.Unix(0, c.nanos.Load()).UTC() }
+
+func (c *testClock) Advance(d time.Duration) { c.nanos.Add(int64(d)) }
 
 func enrollRelay(t *testing.T, st *store.Store, machine, id string) {
 	t.Helper()
