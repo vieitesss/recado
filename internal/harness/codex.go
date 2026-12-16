@@ -110,9 +110,9 @@ func (c *Codex) PrepareHook(req HookRequest) (HookPlan, error) {
 	_ = json.Unmarshal(input, &in)
 
 	plan := HookPlan{
-		Event:       req.Event,
-		KeepPending: req.Event == "session-start" && req.Store,
-		Configure:   func(agent *store.Agent) error { return c.start(agent, in) },
+		Event:      req.Event,
+		KeepStored: req.Event == "session-start" && req.Store,
+		Configure:  func(agent *store.Agent) error { return c.start(agent, in) },
 	}
 	if id := codexShortID(in.SessionID); addr.ValidID(id) {
 		plan.AgentID = id

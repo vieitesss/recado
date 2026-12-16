@@ -97,9 +97,9 @@ func (a *app) hookAgent(h harness.Harness, fallback string) (string, error) {
 	return id, nil
 }
 
-func printDrained(w io.Writer, pushed, pending []store.Message, json bool) error {
-	messages := make([]message, len(pending))
-	for i, msg := range pending {
+func printDrained(w io.Writer, pushed, stored []store.Message, json bool) error {
+	messages := make([]message, len(stored))
+	for i, msg := range stored {
 		messages[i] = viewMessage(msg)
 	}
 	if json {
@@ -108,8 +108,8 @@ func printDrained(w io.Writer, pushed, pending []store.Message, json bool) error
 			shorts[i] = msg.Short
 		}
 		return printJSON(w, struct {
-			Pushed  []string  `json:"pushed"`
-			Pending []message `json:"pending"`
+			Pushed []string  `json:"pushed"`
+			Stored []message `json:"pending"`
 		}{shorts, messages})
 	}
 	return printMessages(w, messages)

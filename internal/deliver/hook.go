@@ -37,7 +37,7 @@ func (e ForeignAgent) Error() string {
 // session-start registration and the fallback if a turn hook fires first. The
 // standard writer must be non-nil; it is used when the adapter's Response does
 // not speak for this hook. The delivery lock is not held while writing. On
-// output failure, release of unhanded claims is best-effort, as for KeepPending.
+// output failure, release of unhanded claims is best-effort, as for KeepStored.
 func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
 	id := agent.ID
 	if err := s.refuseForeignAgent(agent); err != nil {
@@ -59,9 +59,9 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 			return err
 		}
 		drained, err = s.drain(id)
-		if err == nil && plan.KeepPending && len(drained.Pending) > 0 {
-			_ = s.release(id, drained.Pending)
-			drained.Pending = nil
+		if err == nil && plan.KeepStored && len(drained.Stored) > 0 {
+			_ = s.release(id, drained.Stored)
+			drained.Stored = nil
 		}
 	case "turn-start":
 		if err := s.ensureHookAgent(agent, plan.Configure); err != nil {
@@ -91,12 +91,12 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		return err
 	}
 	if err := writeHookResponse(plan, out, drained, json, standard); err != nil {
-		_ = s.release(id, drained.Pending)
+		_ = s.release(id, drained.Stored)
 		return err
 	}
-	if plan.HoldTurn && len(drained.Pending) > 0 {
-		ids := make([]string, len(drained.Pending))
-		for i, msg := range drained.Pending {
+	if plan.HoldTurn && len(drained.Stored) > 0 {
+		ids := make([]string, len(drained.Stored))
+		for i, msg := range drained.Stored {
 			ids[i] = msg.Envelope.ID
 		}
 		if err := s.Store.MarkRead(id, ids); err != nil {
@@ -117,12 +117,12 @@ type hookDecision struct {
 // not a Stop hand-over; everything else uses the standard shim report.
 func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
 	if plan.HoldTurn && plan.Response.StopDecision != "" {
-		return writeStopDecision(out, plan.Response, drained.Pending)
+		return writeStopDecision(out, plan.Response, drained.Stored)
 	}
 	if plan.Response.NonStop != "" {
 		return writeResponseLine(out, plan.Response.NonStop)
 	}
-	return standard(out, drained.Pushed, drained.Pending, json)
+	return standard(out, drained.Pushed, drained.Stored, json)
 }
 
 func writeResponseLine(w io.Writer, response string) error {
@@ -130,15 +130,15 @@ func writeResponseLine(w io.Writer, response string) error {
 	return err
 }
 
-func writeStopDecision(w io.Writer, response harness.HookResponse, pending []store.Message) error {
-	if len(pending) == 0 {
+func writeStopDecision(w io.Writer, response harness.HookResponse, stored []store.Message) error {
+	if len(stored) == 0 {
 		if response.EmptyStop == "" {
 			return nil
 		}
 		return writeResponseLine(w, response.EmptyStop)
 	}
-	texts := make([]string, len(pending))
-	for i, msg := range pending {
+	texts := make([]string, len(stored))
+	for i, msg := range stored {
 		texts[i] = envelope.Render(msg.Envelope, msg.Short)
 	}
 	out, err := json.Marshal(hookDecision{Decision: response.StopDecision, Reason: strings.Join(texts, "\n\n")})

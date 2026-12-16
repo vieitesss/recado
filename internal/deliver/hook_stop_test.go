@@ -38,7 +38,7 @@ func goldenStopEnvelope(t *testing.T, to string) envelope.Envelope {
 	}
 }
 
-func adapterStopOutput(t *testing.T, h harness.Harness, req harness.HookRequest, agentID string, pending bool, jsonOut bool) string {
+func adapterStopOutput(t *testing.T, h harness.Harness, req harness.HookRequest, agentID string, stored bool, jsonOut bool) string {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
 	if err != nil {
@@ -55,14 +55,14 @@ func adapterStopOutput(t *testing.T, h harness.Harness, req harness.HookRequest,
 	if err := st.SetState(agentID, store.AgentBusy); err != nil {
 		t.Fatal(err)
 	}
-	if pending {
+	if stored {
 		if err := st.Append(agentID, goldenStopEnvelope(t, agentID)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	svc := &Service{Store: st, Harnesses: harness.Set{h}}
 	var out bytes.Buffer
-	if err := svc.Hook(agent, plan, &out, jsonOut, writePending); err != nil {
+	if err := svc.Hook(agent, plan, &out, jsonOut, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()
@@ -107,7 +107,7 @@ func TestAdapterStopOutputGolden(t *testing.T) {
 				return harness.HookRequest{Event: "turn-end", Hold: true, Input: strings.NewReader(tc.input)}
 			}
 			if got := adapterStopOutput(t, tc.h, req(), tc.agentID, true, false); got != tc.want {
-				t.Errorf("Stop with pending = %q, want %q", got, tc.want)
+				t.Errorf("Stop with stored = %q, want %q", got, tc.want)
 			}
 			if got := adapterStopOutput(t, tc.h, req(), tc.agentID, false, false); got != tc.wantEmpty {
 				t.Errorf("empty Stop = %q, want %q", got, tc.wantEmpty)

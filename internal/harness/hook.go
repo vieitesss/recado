@@ -41,14 +41,14 @@ var blockHandover = HookResponse{StopDecision: "block"}
 // HookPlan describes how to handle an invocation without giving adapters
 // access to the store. A zero Response uses the standard shim report.
 type HookPlan struct {
-	Event       string // session-start, turn-start or turn-end
-	AgentID     string // fallback when neither RECADO_ADDR nor the harness's own session signal names it
-	Configure   func(*store.Agent) error
-	KeepPending bool // release messages a session start cannot hand over
-	HoldTurn    bool // claim unread messages without pushing; response hands them over
-	StayBusy    bool // the turn ended without the session becoming pushable
-	SkipDrain   bool // record idle at turn end without draining or pushing
-	Response    HookResponse
+	Event      string // session-start, turn-start or turn-end
+	AgentID    string // fallback when neither RECADO_ADDR nor the harness's own session signal names it
+	Configure  func(*store.Agent) error
+	KeepStored bool // release messages a session start cannot hand over
+	HoldTurn   bool // claim unread messages without pushing; response hands them over
+	StayBusy   bool // the turn ended without the session becoming pushable
+	SkipDrain  bool // record idle at turn end without draining or pushing
+	Response   HookResponse
 	// TurnPrompt is the prompt a turn-start hook carried, when its dialect
 	// reports one. Nil means the turn start proves every queued message
 	// entered the turn; otherwise only the queued messages it contains are

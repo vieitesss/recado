@@ -164,8 +164,8 @@ func TestPushIsNotDeliveredAgainByDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(drained.Pushed) != 0 || len(drained.Pending) != 0 {
-		t.Errorf("Drain = %d pushed, %d pending; want nothing: the push already delivered it", len(drained.Pushed), len(drained.Pending))
+	if len(drained.Pushed) != 0 || len(drained.Stored) != 0 {
+		t.Errorf("Drain = %d pushed, %d stored; want nothing: the push already delivered it", len(drained.Pushed), len(drained.Stored))
 	}
 	pushes, err := f.fake.Pushes()
 	if err != nil {
@@ -193,8 +193,8 @@ func TestDrainDeliversStoredMessagesInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(drained.Pushed) != 2 || len(drained.Pending) != 0 {
-		t.Fatalf("Drain = %d pushed, %d pending; want 2 and 0", len(drained.Pushed), len(drained.Pending))
+	if len(drained.Pushed) != 2 || len(drained.Stored) != 0 {
+		t.Fatalf("Drain = %d pushed, %d stored; want 2 and 0", len(drained.Pushed), len(drained.Stored))
 	}
 	pushes, err := f.fake.Pushes()
 	if err != nil {
@@ -208,8 +208,8 @@ func TestDrainDeliversStoredMessagesInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(again.Pushed)+len(again.Pending) != 0 {
-		t.Errorf("second Drain delivered %d messages again", len(again.Pushed)+len(again.Pending))
+	if len(again.Pushed)+len(again.Stored) != 0 {
+		t.Errorf("second Drain delivered %d messages again", len(again.Pushed)+len(again.Stored))
 	}
 }
 
@@ -256,7 +256,7 @@ func TestDrainReleasesWhatTheHarnessRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(drained.Pending)+len(drained.Pushed) != 0 {
+	if len(drained.Stored)+len(drained.Pushed) != 0 {
 		t.Fatalf("Drain = %+v, want refused messages left for retry", drained)
 	}
 	for _, id := range ids {
@@ -274,7 +274,7 @@ func TestDrainReleasesWhatTheHarnessRefuses(t *testing.T) {
 	}
 }
 
-func TestDrainOfGoneAgentReturnsPendingWithoutPush(t *testing.T) {
+func TestDrainOfGoneAgentReturnsStoredWithoutPush(t *testing.T) {
 	f := setup(t, true)
 	f.register(t, "worker", deadPID, "")
 	if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil)); err != nil {
@@ -284,8 +284,8 @@ func TestDrainOfGoneAgentReturnsPendingWithoutPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(drained.Pending) != 1 || len(drained.Pushed) != 0 {
-		t.Errorf("Drain = %d pending, %d pushed; want 1 pending for the caller", len(drained.Pending), len(drained.Pushed))
+	if len(drained.Stored) != 1 || len(drained.Pushed) != 0 {
+		t.Errorf("Drain = %d stored, %d pushed; want 1 stored for the caller", len(drained.Stored), len(drained.Pushed))
 	}
 }
 
@@ -311,7 +311,7 @@ func TestConcurrentDrainsClaimEachMessageOnce(t *testing.T) {
 				t.Errorf("Drain: %v", err)
 				return
 			}
-			for _, m := range append(drained.Pushed, drained.Pending...) {
+			for _, m := range append(drained.Pushed, drained.Stored...) {
 				seen <- m.Envelope.ID
 			}
 		}()
@@ -510,8 +510,8 @@ func TestTurnEndWaitsForInFlightFailedPush(t *testing.T) {
 	turnEnd := make(chan result, 1)
 	go func() {
 		var d drainResult
-		write := func(_ io.Writer, pushed, pending []store.Message, _ bool) error {
-			d = drainResult{Pushed: pushed, Pending: pending}
+		write := func(_ io.Writer, pushed, stored []store.Message, _ bool) error {
+			d = drainResult{Pushed: pushed, Stored: stored}
 			return nil
 		}
 		err := f.svc.Hook(store.Agent{ID: "worker"}, harness.HookPlan{Event: "turn-end"}, io.Discard, false, write)
@@ -524,8 +524,8 @@ func TestTurnEndWaitsForInFlightFailedPush(t *testing.T) {
 		if err := <-delivered; err != nil {
 			t.Fatal(err)
 		}
-		if len(got.drained.Pushed)+len(got.drained.Pending) != 1 {
-			t.Fatalf("the turn-end drain delivered %d messages, want the one released by the failed push", len(got.drained.Pushed)+len(got.drained.Pending))
+		if len(got.drained.Pushed)+len(got.drained.Stored) != 1 {
+			t.Fatalf("the turn-end drain delivered %d messages, want the one released by the failed push", len(got.drained.Pushed)+len(got.drained.Stored))
 		}
 	case <-time.After(200 * time.Millisecond):
 		close(h.release)
@@ -536,8 +536,8 @@ func TestTurnEndWaitsForInFlightFailedPush(t *testing.T) {
 		if got.err != nil {
 			t.Fatal(got.err)
 		}
-		if len(got.drained.Pushed) != 1 || len(got.drained.Pending) != 0 {
-			t.Fatalf("turn-end drain = %d pushed, %d pending; want the failed push retried", len(got.drained.Pushed), len(got.drained.Pending))
+		if len(got.drained.Pushed) != 1 || len(got.drained.Stored) != 0 {
+			t.Fatalf("turn-end drain = %d pushed, %d stored; want the failed push retried", len(got.drained.Pushed), len(got.drained.Stored))
 		}
 	}
 }
@@ -576,7 +576,7 @@ func TestTurnStartWaitsForInFlightDelivery(t *testing.T) {
 
 	turnDone := make(chan error, 1)
 	go func() {
-		turnDone <- f.svc.Hook(store.Agent{ID: "worker"}, harness.HookPlan{Event: "turn-start"}, io.Discard, false, writePending)
+		turnDone <- f.svc.Hook(store.Agent{ID: "worker"}, harness.HookPlan{Event: "turn-start"}, io.Discard, false, writeStored)
 	}()
 
 	select {
@@ -644,8 +644,8 @@ func TestDrainReportsEachMessageItHandedOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(drained.Pushed) != 1 || len(drained.Pending) != 0 {
-		t.Fatalf("Drain = %d pushed, %d pending; want only the first handed over", len(drained.Pushed), len(drained.Pending))
+	if len(drained.Pushed) != 1 || len(drained.Stored) != 0 {
+		t.Fatalf("Drain = %d pushed, %d stored; want only the first handed over", len(drained.Pushed), len(drained.Stored))
 	}
 	if got := f.state(t, "worker", second); got != store.StateStored {
 		t.Errorf("second message state = %q, want stored", got)
@@ -686,8 +686,8 @@ func TestDrainLeavesMessagesForABusyNonQueueingHarness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(drained.Pushed) != 0 || len(drained.Pending) != 1 {
-		t.Fatalf("Drain = %d pushed, %d pending; want the message left for the turn-end hook", len(drained.Pushed), len(drained.Pending))
+	if len(drained.Pushed) != 0 || len(drained.Stored) != 1 {
+		t.Fatalf("Drain = %d pushed, %d stored; want the message left for the turn-end hook", len(drained.Pushed), len(drained.Stored))
 	}
 	if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != 0 {
 		t.Fatalf("pushes = %d, %v; want none: the harness was busy", len(pushes), err)

@@ -11,7 +11,7 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
-func TestMailboxClaimsPendingOnce(t *testing.T) {
+func TestMailboxClaimsStoredOnce(t *testing.T) {
 	s, root := open(t)
 	for _, id := range []string{ulidA, ulidB, ulidC} {
 		if err := s.Append("sub-1", message(id, id)); err != nil {
@@ -153,12 +153,12 @@ func TestReconcileQueuedReadsOnlyWhatThePromptCarries(t *testing.T) {
 	if msgs[0].State != StateRead || msgs[1].State != StateStored {
 		t.Fatalf("states = %q, %q; want read then stored", msgs[0].State, msgs[1].State)
 	}
-	pending, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
+	stored, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0].Envelope.ID != ulidB {
-		t.Fatalf("pending after reconcile = %+v, want only %s", pending, ulidB)
+	if len(stored) != 1 || stored[0].Envelope.ID != ulidB {
+		t.Fatalf("stored after reconcile = %+v, want only %s", stored, ulidB)
 	}
 }
 

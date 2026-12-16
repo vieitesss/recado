@@ -255,11 +255,11 @@ func TestClaudeSessionStartKeepsABacklogItCannotPush(t *testing.T) {
 
 	t.Setenv("RECADO_ADDR", "worker")
 	out := decode[struct {
-		Pushed  []string  `json:"pushed"`
-		Pending []message `json:"pending"`
+		Pushed []string  `json:"pushed"`
+		Stored []message `json:"pending"`
 	}](t, mustExec(t, a, "", "hook", "claude", "session-start", "--store", "--json"))
-	if len(out.Pending) != 0 {
-		t.Errorf("session start handed back %d messages, want none", len(out.Pending))
+	if len(out.Stored) != 0 {
+		t.Errorf("session start handed back %d messages, want none", len(out.Stored))
 	}
 	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" stored" {
 		t.Errorf("status = %q, want the backlog still stored", got)

@@ -150,8 +150,8 @@ func (s *Service) Reply(from addr.Address, query, body string) (Result, error) {
 }
 
 type drainResult struct {
-	Pushed  []store.Message
-	Pending []store.Message
+	Pushed []store.Message
+	Stored []store.Message
 }
 
 func (s *Service) drain(id string) (drainResult, error) {
@@ -174,7 +174,7 @@ func (s *Service) drainLocked(id string) (drainResult, error) {
 	}
 	h, ok := s.Harnesses.Lookup(agent.Harness)
 	if !ok || !agent.Live() || (!h.QueuesWhileBusy() && agent.State == store.AgentBusy) {
-		return drainResult{Pending: msgs}, nil
+		return drainResult{Stored: msgs}, nil
 	}
 	pushed, rest := s.push(agent, h, msgs)
 	if err := s.release(id, rest); err != nil {
@@ -197,7 +197,7 @@ func (s *Service) hold(id string) (drainResult, error) {
 		return drainResult{}, err
 	}
 	if len(msgs) > 0 {
-		return drainResult{Pending: msgs}, nil
+		return drainResult{Stored: msgs}, nil
 	}
 	return drainResult{}, s.Store.SetState(id, store.AgentIdle)
 }

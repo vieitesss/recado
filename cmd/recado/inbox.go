@@ -28,7 +28,7 @@ func (a *app) newInboxCmd() *cobra.Command {
 		Short: "List an agent's messages",
 		Long: `List the messages waiting for an agent, in arrival order.
 
-By default inbox claims pending messages (records them queued), taking them out
+By default inbox claims stored messages (records them queued), taking them out
 of recado's delivery path: recovery and debugging, never the normal path.
 --peek lists them without claiming; --all also lists messages already read.`,
 		Args: cobra.NoArgs,

@@ -140,9 +140,9 @@ func (a *Agy) PrepareHook(req HookRequest) (HookPlan, error) {
 	_ = json.Unmarshal(input, &in)
 
 	plan := HookPlan{
-		Event:       req.Event,
-		KeepPending: req.Event == "session-start" && req.Store,
-		Configure:   func(agent *store.Agent) error { return a.start(agent, in) },
+		Event:      req.Event,
+		KeepStored: req.Event == "session-start" && req.Store,
+		Configure:  func(agent *store.Agent) error { return a.start(agent, in) },
 		// Antigravity answers every hook with a JSON object and Stop
 		// continues the turn with the waiting messages.
 		Response: HookResponse{StopDecision: "continue", NonStop: "{}", EmptyStop: "{}"},

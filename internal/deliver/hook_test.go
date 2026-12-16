@@ -33,8 +33,8 @@ func (w *partialHookWriter) Write(p []byte) (int, error) {
 	return w.Buffer.Write(p)
 }
 
-func writePending(w io.Writer, _ []store.Message, pending []store.Message, _ bool) error {
-	for _, msg := range pending {
+func writeStored(w io.Writer, _ []store.Message, stored []store.Message, _ bool) error {
+	for _, msg := range stored {
 		if _, err := fmt.Fprintln(w, msg.Envelope.Body); err != nil {
 			return err
 		}
@@ -44,7 +44,7 @@ func writePending(w io.Writer, _ []store.Message, pending []store.Message, _ boo
 
 func TestHookRejectsUnknownEvent(t *testing.T) {
 	f := setup(t, false)
-	err := f.svc.Hook(store.Agent{ID: "worker"}, harness.HookPlan{Event: "unexpected"}, io.Discard, false, writePending)
+	err := f.svc.Hook(store.Agent{ID: "worker"}, harness.HookPlan{Event: "unexpected"}, io.Discard, false, writeStored)
 	var unknown UnknownHookEvent
 	if !errors.As(err, &unknown) || unknown != "unexpected" || err.Error() != `unknown hook event "unexpected": want session-start, turn-start or turn-end` {
 		t.Fatalf("unknown event error = %v", err)
@@ -64,14 +64,14 @@ func TestHookAdapterOutputFailureRetriesHeldMessages(t *testing.T) {
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
 	plan := harness.DefaultHook(harness.HookRequest{Event: "turn-end", Hold: true})
 	outputErr := errors.New("stdout closed")
-	if err := f.svc.Hook(agent, plan, failedHookWriter{outputErr}, false, writePending); !errors.Is(err, outputErr) {
+	if err := f.svc.Hook(agent, plan, failedHookWriter{outputErr}, false, writeStored); !errors.Is(err, outputErr) {
 		t.Fatalf("failed hold = %v, want output error", err)
 	}
 	if got := f.state(t, "worker", msg.Message.Envelope.ID); got != store.StateStored {
 		t.Fatalf("state after failed hold = %q, want stored", got)
 	}
 	var out bytes.Buffer
-	if err := f.svc.Hook(agent, plan, &out, false, writePending); err != nil {
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "waiting") {
@@ -185,13 +185,13 @@ func TestHookTurnStartMarksHeldMessagesReadAndUsesAdapterResponse(t *testing.T) 
 	}
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
 	hold := harness.DefaultHook(harness.HookRequest{Event: "turn-end", Hold: true})
-	if err := f.svc.Hook(agent, hold, io.Discard, false, writePending); err != nil {
+	if err := f.svc.Hook(agent, hold, io.Discard, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 
 	plan := harness.HookPlan{Event: "turn-start", Response: harness.HookResponse{NonStop: "{}"}}
 	var out bytes.Buffer
-	if err := f.svc.Hook(agent, plan, &out, true, writePending); err != nil {
+	if err := f.svc.Hook(agent, plan, &out, true, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != "{}\n" {
@@ -207,14 +207,14 @@ func TestHookTurnStartMarksHeldMessagesReadAndUsesAdapterResponse(t *testing.T) 
 
 	out.Reset()
 	plan.Response = harness.HookResponse{}
-	standard := func(w io.Writer, pushed, pending []store.Message, json bool) error {
-		_, err := fmt.Fprintf(w, "standard pushed=%d pending=%d json=%t\n", len(pushed), len(pending), json)
+	standard := func(w io.Writer, pushed, stored []store.Message, json bool) error {
+		_, err := fmt.Fprintf(w, "standard pushed=%d stored=%d json=%t\n", len(pushed), len(stored), json)
 		return err
 	}
 	if err := f.svc.Hook(agent, plan, &out, true, standard); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); got != "standard pushed=0 pending=0 json=true\n" {
+	if got := out.String(); got != "standard pushed=0 stored=0 json=true\n" {
 		t.Fatalf("default turn-start = %q, want the standard response with nothing drained", got)
 	}
 }
@@ -234,7 +234,7 @@ func TestHookHoldHandsOverBacklogWithoutPushing(t *testing.T) {
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
 	plan := harness.DefaultHook(harness.HookRequest{Event: "turn-end", Hold: true})
 	var out bytes.Buffer
-	if err := f.svc.Hook(agent, plan, &out, false, writePending); err != nil {
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	var response struct {
@@ -261,7 +261,7 @@ func TestHookHoldHandsOverBacklogWithoutPushing(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := f.svc.Hook(agent, plan, &out, false, writePending); err != nil {
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	registered, err = f.st.Lookup("worker")
@@ -279,7 +279,7 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 	}
 
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
-	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", StayBusy: true}, io.Discard, false, writePending); err != nil {
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", StayBusy: true}, io.Discard, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	registered, err := f.st.Lookup("worker")
@@ -305,7 +305,7 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", HoldTurn: true}, &out, false, writePending); err != nil {
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", HoldTurn: true}, &out, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != "waiting\nafter the interrupt\n" {
@@ -328,19 +328,19 @@ func TestHookSessionStartKeepsUnpushableBacklog(t *testing.T) {
 
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: deadPID}
 	var out bytes.Buffer
-	plan := harness.HookPlan{Event: "session-start", KeepPending: true}
-	if err := f.svc.Hook(agent, plan, &out, false, writePending); err != nil {
+	plan := harness.HookPlan{Event: "session-start", KeepStored: true}
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {
-		t.Fatalf("session-start output = %q, want no pending messages", out.String())
+		t.Fatalf("session-start output = %q, want no stored messages", out.String())
 	}
 	if got := f.state(t, "worker", msg.Message.Envelope.ID); got != store.StateStored {
 		t.Fatalf("state after session-start = %q, want stored", got)
 	}
 
-	plan.KeepPending = false
-	if err := f.svc.Hook(agent, plan, &out, false, writePending); err != nil {
+	plan.KeepStored = false
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != "waiting\n" {
@@ -364,7 +364,7 @@ func TestHookOutputFailureReleasesClaimsForRetry(t *testing.T) {
 	plan := harness.HookPlan{Event: "session-start"}
 	outputErr := errors.New("stdout closed")
 	partial := &partialHookWriter{err: outputErr}
-	if err := f.svc.Hook(agent, plan, partial, false, writePending); !errors.Is(err, outputErr) {
+	if err := f.svc.Hook(agent, plan, partial, false, writeStored); !errors.Is(err, outputErr) {
 		t.Fatalf("failed hook = %v, want output error", err)
 	}
 	if got := partial.String(); got != "first\n" {
@@ -377,7 +377,7 @@ func TestHookOutputFailureReleasesClaimsForRetry(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := f.svc.Hook(agent, plan, &out, false, writePending); err != nil {
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != "first\nsecond\n" {
@@ -396,7 +396,7 @@ func TestHookSessionStartRetiresTheOldIDsOfAOneSessionProcess(t *testing.T) {
 	start := func(id string) {
 		t.Helper()
 		agent := store.Agent{ID: id, Harness: "fake", PID: os.Getpid()}
-		if err := f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writePending); err != nil {
+		if err := f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writeStored); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -428,7 +428,7 @@ func TestHookSessionStartKeepsTheIDsOfAProcessThatServesSeveralSessions(t *testi
 	start := func(id string) {
 		t.Helper()
 		agent := store.Agent{ID: id, Harness: "fake", PID: os.Getpid()}
-		if err := f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writePending); err != nil {
+		if err := f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writeStored); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -463,7 +463,7 @@ func TestCodexSessionsShareTheAppServerPIDWithoutRetiringEachOther(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.Hook(store.Agent{ID: plan.AgentID, Harness: "codex"}, plan, io.Discard, false, writePending); err != nil {
+		if err := svc.Hook(store.Agent{ID: plan.AgentID, Harness: "codex"}, plan, io.Discard, false, writeStored); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -493,7 +493,7 @@ func TestDeliverDoesNotPushToARetiredID(t *testing.T) {
 	f.fake.Single = true
 	for _, id := range []string{"old", "new"} {
 		agent := store.Agent{ID: id, Harness: "fake", PID: os.Getpid()}
-		if err := f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writePending); err != nil {
+		if err := f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writeStored); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -519,7 +519,7 @@ func TestResumedSessionGetsTheMessagesThatWaitedForIt(t *testing.T) {
 	start := func(id string) {
 		t.Helper()
 		agent := store.Agent{ID: id, Harness: "fake", PID: os.Getpid()}
-		if err := f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writePending); err != nil {
+		if err := f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writeStored); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -556,7 +556,7 @@ func TestHookRefuseForeignAgent(t *testing.T) {
 		if err := f.st.SetState("worker", store.AgentBusy); err != nil {
 			t.Fatal(err)
 		}
-		err := f.svc.Hook(store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}, harness.HookPlan{Event: "session-start"}, io.Discard, false, writePending)
+		err := f.svc.Hook(store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}, harness.HookPlan{Event: "session-start"}, io.Discard, false, writeStored)
 		var foreign ForeignAgent
 		if !errors.As(err, &foreign) {
 			t.Fatalf("Hook = %v, want ForeignAgent", err)
@@ -578,7 +578,7 @@ func TestHookRefuseForeignAgent(t *testing.T) {
 		if err := f.st.Register(store.Agent{ID: "worker", Harness: "", PID: os.Getpid()}); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.svc.Hook(store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}, harness.HookPlan{Event: "session-start"}, io.Discard, false, writePending); err != nil {
+		if err := f.svc.Hook(store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}, harness.HookPlan{Event: "session-start"}, io.Discard, false, writeStored); err != nil {
 			t.Fatalf("Hook over unowned entry = %v, want nil", err)
 		}
 		got, err := f.st.Lookup("worker")
@@ -595,7 +595,7 @@ func TestHookRefuseForeignAgent(t *testing.T) {
 		if err := f.st.Register(store.Agent{ID: "worker", Harness: "other", PID: os.Getpid()}); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.svc.Hook(store.Agent{ID: "worker", Harness: "", PID: os.Getpid()}, harness.HookPlan{Event: "turn-start"}, io.Discard, false, writePending); err != nil {
+		if err := f.svc.Hook(store.Agent{ID: "worker", Harness: "", PID: os.Getpid()}, harness.HookPlan{Event: "turn-start"}, io.Discard, false, writeStored); err != nil {
 			t.Fatalf("Hook with empty agent harness = %v, want nil", err)
 		}
 	})

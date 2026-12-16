@@ -722,14 +722,14 @@ func TestTurnEndJSONCarriesTheTextTheShimDelivers(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "worker")
 	out := mustExec(t, a, "", "hook", "fake", "turn-end", "--json")
 	got := decode[struct {
-		Pending []message `json:"pending"`
+		Stored []message `json:"pending"`
 	}](t, out)
-	if len(got.Pending) != 1 {
-		t.Fatalf("turn-end --json pending = %+v, want one message", got.Pending)
+	if len(got.Stored) != 1 {
+		t.Fatalf("turn-end --json stored = %+v, want one message", got.Stored)
 	}
 	want := "[recado] from asker · message (id " + short + ")\none\ntwo"
-	if got.Pending[0].Text != want {
-		t.Errorf("pending text = %q, want %q", got.Pending[0].Text, want)
+	if got.Stored[0].Text != want {
+		t.Errorf("stored text = %q, want %q", got.Stored[0].Text, want)
 	}
 }
 

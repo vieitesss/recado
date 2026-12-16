@@ -34,10 +34,10 @@ func (*dialectHarness) PrepareHook(req harness.HookRequest) (harness.HookPlan, e
 		event = "invalid-normalized-event"
 	}
 	plan := harness.HookPlan{
-		Event:       event,
-		AgentID:     strings.TrimSpace(string(input)),
-		KeepPending: event == "session-start",
-		HoldTurn:    event == "turn-end",
+		Event:      event,
+		AgentID:    strings.TrimSpace(string(input)),
+		KeepStored: event == "session-start",
+		HoldTurn:   event == "turn-end",
 		Configure: func(agent *store.Agent) error {
 			agent.Endpoint = "dialect endpoint"
 			agent.State = store.AgentBusy
@@ -60,10 +60,10 @@ func TestHookJSONAnswersEveryEvent(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "worker")
 	for _, event := range []string{"session-start", "turn-start", "turn-end"} {
 		out := decode[struct {
-			Pushed  []string  `json:"pushed"`
-			Pending []message `json:"pending"`
+			Pushed []string  `json:"pushed"`
+			Stored []message `json:"pending"`
 		}](t, mustExec(t, a, "", "hook", "fake", event, "--json"))
-		if out.Pushed == nil || out.Pending == nil {
+		if out.Pushed == nil || out.Stored == nil {
 			t.Errorf("%s --json = %+v, want empty lists", event, out)
 		}
 		if got := mustExec(t, a, "", "hook", "fake", event); got != "" {
@@ -161,10 +161,10 @@ func TestAdapterOwnsHookDialect(t *testing.T) {
 	short := strings.TrimSpace(mustExec(t, a, "", "send", "worker", "wait for the next turn"))
 	t.Setenv("RECADO_ADDR", "")
 	out := decode[struct {
-		Pending []message `json:"pending"`
+		Stored []message `json:"pending"`
 	}](t, mustExec(t, a, "worker", "hook", "dialect", "open", "--json"))
-	if len(out.Pending) != 0 {
-		t.Fatalf("start returned %d pending messages; the adapter cannot hand them over", len(out.Pending))
+	if len(out.Stored) != 0 {
+		t.Fatalf("start returned %d stored messages; the adapter cannot hand them over", len(out.Stored))
 	}
 	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" stored" {
 		t.Fatalf("after start, status = %q; want stored", got)
@@ -210,10 +210,10 @@ func TestStandardHookRetainsInstalledFlagBehavior(t *testing.T) {
 	t.Setenv("RECADO_PID", strconv.Itoa(deadPID))
 	t.Setenv("RECADO_ADDR", "worker")
 	out := decode[struct {
-		Pending []message `json:"pending"`
+		Stored []message `json:"pending"`
 	}](t, mustExec(t, a, "", "hook", "fake", "session-start", "--store", "--json"))
-	if len(out.Pending) != 0 {
-		t.Fatalf("session-start returned %d messages; want none", len(out.Pending))
+	if len(out.Stored) != 0 {
+		t.Fatalf("session-start returned %d messages; want none", len(out.Stored))
 	}
 	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" stored" {
 		t.Fatalf("after session-start, status = %q; want stored", got)
