@@ -1,0 +1,186 @@
+package relay
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/deliver"
+	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/store"
+)
+
+const undeliverableGrace = 2 * time.Minute
+
+type undeliverableRecord struct {
+	Envelope envelope.Envelope `json:"envelope"`
+	Reason   string            `json:"reason"`
+	Time     string            `json:"time"`
+}
+
+// failureStore holds the first failure time of each blocked message id under
+// the Machine's relay state, so the grace period survives a Relay restart.
+type failureStore struct {
+	path  string
+	first map[string]time.Time
+}
+
+func openFailureStore(path string) (*failureStore, error) {
+	s := &failureStore{path: path, first: map[string]time.Time{}}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return s, nil
+	}
+	if err := json.Unmarshal(data, &s.first); err != nil {
+		return nil, fmt.Errorf("relay first-failure state: %w", err)
+	}
+	if s.first == nil {
+		s.first = map[string]time.Time{}
+	}
+	return s, nil
+}
+
+func (s *failureStore) since(id string, now time.Time) (time.Time, error) {
+	if first, ok := s.first[id]; ok {
+		return first, nil
+	}
+	s.first[id] = now.UTC()
+	if err := s.save(); err != nil {
+		delete(s.first, id)
+		return time.Time{}, err
+	}
+	return now.UTC(), nil
+}
+
+func (s *failureStore) clear(id string) error {
+	if _, ok := s.first[id]; !ok {
+		return nil
+	}
+	delete(s.first, id)
+	return s.save()
+}
+
+func (s *failureStore) save() error {
+	data, err := json.Marshal(s.first)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".first-failure-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(store.FileMode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Sync()
+	}
+	if e := tmp.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(name, s.path)
+}
+
+func handleUnknown(svc *deliver.Service, failures *failureStore, machine, host, base string, env envelope.Envelope, cause error, now time.Time) error {
+	first, err := failures.since(env.ID, now)
+	if err != nil {
+		return fmt.Errorf("%w: save first failure: %v", cause, err)
+	}
+	age := now.Sub(first)
+	if age < undeliverableGrace {
+		if age < 0 {
+			age = 0
+		}
+		return fmt.Errorf("%w: message %s to %s (age %s)", cause, env.ID, env.To, age.Truncate(time.Second))
+	}
+	rec := undeliverableRecord{
+		Envelope: env,
+		Reason:   cause.Error(),
+		Time:     envelope.FormatTime(now),
+	}
+	if err := appendUndeliverable(base+".undeliverable", rec); err != nil {
+		return fmt.Errorf("record undeliverable %s: %w", env.ID, err)
+	}
+	if env.Kind == envelope.KindUndeliverable {
+		return nil
+	}
+	notice, err := undeliverableNotice(env, machine, cause, now)
+	if err != nil {
+		return nil
+	}
+	_, _ = svc.Deliver(notice)
+	return nil
+}
+
+func undeliverableNotice(env envelope.Envelope, machine string, cause error, now time.Time) (envelope.Envelope, error) {
+	body := fmt.Sprintf("Message %s to %s is undeliverable: %v", env.ID, env.To, cause)
+	notice, err := envelope.New(
+		addr.Local(env.To.Agent),
+		addr.Address{Machine: machine, Agent: env.From.Agent},
+		envelope.KindUndeliverable,
+		body,
+		nil,
+	)
+	if err != nil {
+		return envelope.Envelope{}, err
+	}
+	notice.TS = now.UTC().Truncate(time.Millisecond)
+	return notice, nil
+}
+
+func appendUndeliverable(path string, rec undeliverableRecord) error {
+	f, err := store.LockFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer store.Unlock(f)
+	if err := store.TrimTail(f); err != nil {
+		return err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+			continue
+		}
+		var existing undeliverableRecord
+		if err := json.Unmarshal(sc.Bytes(), &existing); err != nil {
+			return fmt.Errorf("undeliverable record: %w", err)
+		}
+		if existing.Envelope.ID == rec.Envelope.ID {
+			return nil
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	return err
+}

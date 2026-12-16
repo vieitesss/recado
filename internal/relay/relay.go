@@ -216,7 +216,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		if exit {
 			return nil
 		}
-		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, log, instance.mayExitAtWatermark)
+		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, log, instance.mayExitAtWatermark, now)
 		if done || ctx.Err() != nil {
 			return nil
 		}
@@ -319,16 +319,39 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	}
 }
 
-func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, log *os.File, mayExit func() (bool, error)) (bool, bool, error) {
+func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, log *os.File, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
+	if now == nil {
+		now = time.Now
+	}
 	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, host, *cursor, log)
 	if err != nil {
 		return false, false, err
 	}
 	defer stream.Close()
+	var failures *failureStore
 	consumer := store.OutboxConsumer{
 		Cursor: cursor,
 		Deliver: func(env envelope.Envelope) error {
-			return deliverOutbox(svc, machine, host, env)
+			err := deliverOutbox(svc, machine, host, env)
+			if err == nil {
+				if failures != nil {
+					if err := failures.clear(env.ID); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			if !errors.Is(err, store.ErrUnknownAgent) {
+				return err
+			}
+			if failures == nil {
+				loaded, ferr := openFailureStore(base + ".undeliverable-state")
+				if ferr != nil {
+					return ferr
+				}
+				failures = loaded
+			}
+			return handleUnknown(svc, failures, machine, host, base, env, err, now())
 		},
 		SaveCursor: func(n int64) error { return writeCursor(base, n) },
 		CaughtUp:   mayExit,
