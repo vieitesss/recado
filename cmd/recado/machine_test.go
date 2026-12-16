@@ -59,7 +59,7 @@ func TestMachineConcurrentAddsAcrossProcesses(t *testing.T) {
 		go func() {
 			<-start
 			cmd := osExec.CommandContext(ctx, bin, "machine", "add", name, "ssh", name)
-			cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+config, "RECADO_ADDR=")
+			cmd.Env = append(hermeticEnv(), "XDG_CONFIG_HOME="+config, "RECADO_ADDR=")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				errs <- fmt.Errorf("%s: %w: %s", name, err, out)
