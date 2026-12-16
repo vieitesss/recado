@@ -50,7 +50,7 @@ func (c *Claude) SingleSession() bool { return true }
 // DefaultHook is the ordinary shim protocol. The installed Claude flags also
 // retain their historical meaning for callers without a custom hook dialect.
 func DefaultHook(req HookRequest) HookPlan {
-	plan := HookPlan{Event: req.Event, KeepPending: req.Event == "session-start" && req.Store}
+	plan := HookPlan{Event: req.Event, KeepStored: req.Event == "session-start" && req.Store}
 	if req.Event == "turn-end" && req.Hold {
 		plan.HoldTurn = true
 		plan.Response = blockHandover

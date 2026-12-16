@@ -31,7 +31,7 @@ func fakeRecado(t *testing.T) string {
 	bin := t.TempDir()
 	script := `#!/bin/sh
 case "$FAKE_RECADO" in
-pending) printf '{"pushed":[],"pending":[{"text":"handed over by the hook"}]}\n' ;;
+stored) printf '{"pushed":[],"pending":[{"text":"handed over by the hook"}]}\n' ;;
 turnend) if [ "$3" = "turn-end" ]; then printf '{"pushed":[],"pending":[{"text":"handed over at turn end"}]}\n'; else printf '{"pushed":[],"pending":[]}\n'; fi ;;
 fail) echo "recado: the state directory is not writable" >&2; exit 2 ;;
 empty) ;;
@@ -247,7 +247,7 @@ switch (scenario) {
 		result({ elapsed: Date.now() - started, errors });
 		break;
 	}
-	case "pending": {
+	case "stored": {
 		await fire("session_start", ctxFor("a-session"));
 		result({ sends });
 		break;
@@ -521,15 +521,15 @@ func TestPiExtensionAnswersEachPush(t *testing.T) {
 
 func TestPiExtensionHandsOverWhatTheHookCouldNotPush(t *testing.T) {
 	got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{
-		"SCENARIO":    "pending",
-		"FAKE_RECADO": "pending",
+		"SCENARIO":    "stored",
+		"FAKE_RECADO": "stored",
 	}, 60*time.Second)
 	sends, _ := got["sends"].([]any)
 	if len(sends) != 1 {
 		t.Fatalf("the session took %d messages, want the 1 the hook handed over: %v", len(sends), got["sends"])
 	}
 	if msg, _ := sends[0].(map[string]any); msg["text"] != "handed over by the hook" {
-		t.Errorf("the session was given %v, want the hook's pending message", sends[0])
+		t.Errorf("the session was given %v, want the hook's stored message", sends[0])
 	}
 }
 

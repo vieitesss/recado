@@ -223,12 +223,12 @@ func TestMailboxFiltersStatesAndPeeks(t *testing.T) {
 	if len(unread) != 2 || unread[0].State != StateQueued || unread[1].State != StateStored {
 		t.Fatalf("unread peek = %+v, want queued then stored", unread)
 	}
-	pending, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
+	stored, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0].Envelope.ID != ulidC || pending[0].State != StateQueued {
-		t.Fatalf("pending claim = %+v, want only the stored message queued", pending)
+	if len(stored) != 1 || stored[0].Envelope.ID != ulidC || stored[0].State != StateQueued {
+		t.Fatalf("stored claim = %+v, want only the stored message queued", stored)
 	}
 	all, err := s.Mailbox("sub-1", MailboxOptions{Claim: true})
 	if err != nil {

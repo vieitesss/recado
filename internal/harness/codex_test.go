@@ -276,8 +276,8 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			if plan.Event != c.wantEvent {
 				t.Errorf("Event = %q, want %q", plan.Event, c.wantEvent)
 			}
-			if plan.KeepPending != c.wantKeep {
-				t.Errorf("KeepPending = %v, want %v", plan.KeepPending, c.wantKeep)
+			if plan.KeepStored != c.wantKeep {
+				t.Errorf("KeepStored = %v, want %v", plan.KeepStored, c.wantKeep)
 			}
 			if plan.HoldTurn != c.wantHold {
 				t.Errorf("HoldTurn = %v, want %v", plan.HoldTurn, c.wantHold)
