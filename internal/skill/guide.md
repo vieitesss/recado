@@ -30,6 +30,8 @@ recado reply 7k2q "Reuse the session helper."
 - `text` may be `-` to read the body from stdin.
 - `--kind` names the message type; the default is `message`. Use the kind
   the agent or script that started you gives you.
+- Kind `undeliverable` is a relay notice that a message to an unregistered
+  address was dropped; its body names the recipient address and message id.
 - Every incoming message names its sender and its id, as `(id 7k2q)`. Use
   that id in `recado reply`.
 
