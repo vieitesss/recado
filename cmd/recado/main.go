@@ -374,15 +374,21 @@ type sent struct {
 	Short  string `json:"short"`
 	To     string `json:"to"`
 	Pushed bool   `json:"pushed"`
+	Gone   bool   `json:"gone,omitempty"`
 }
 
 func view(res deliver.Result) sent {
-	return sent{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), Pushed: res.Pushed}
+	return sent{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), Pushed: res.Pushed, Gone: res.Gone}
 }
 
 func printSent(cmd *cobra.Command, r sent) error {
 	if jsonFlag(cmd) {
 		return printJSON(cmd.OutOrStdout(), r)
+	}
+	if r.Gone {
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is gone; the message waits for a new session\n", r.To); err != nil {
+			return err
+		}
 	}
 	_, err := fmt.Fprintln(cmd.OutOrStdout(), r.Short)
 	return err

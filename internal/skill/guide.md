@@ -46,6 +46,7 @@ recado reply 7k2q "Reuse the session helper."
   and the session cannot receive messages.
 - Send and forget. Exit 0 means the message is stored and recado owns its
   delivery: carry on with your work. Do not poll, wait for, or check delivery.
+- A `gone` note means nobody is reading yet; do not keep sending to it.
 - `ask` does not block. End your turn; the answer arrives as your next turn.
 - Answer a recado message only with `recado reply ID "..."`, never with your
   harness's own messaging tool.
