@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -241,6 +242,83 @@ func TestRelaySingleInstanceAndIdleExit(t *testing.T) {
 	}
 }
 
+func TestRelayAdvancesPastUndeliverableAfterGrace(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	host := hostname(t)
+	t.Setenv("RECADO_ADDR", "worker")
+	first := decode[sent](t, mustExec(t, remote, "", "send", "recado+upstream://"+host+"/ghost", "stuck", "--json"))
+	mustExec(t, remote, "", "send", "recado+upstream://"+host+"/manager", "delivered")
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "observer", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "observer")
+	clock := newTestClock(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+	local.now = clock.Now
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := newRootCmd(local)
+	cmd.SetArgs([]string{"relay", "rpi"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	logPath := filepath.Join(local.Root, "relay", "rpi.log")
+	deadline := time.Now().Add(4 * time.Second)
+	var logged []byte
+	for {
+		logged, _ = os.ReadFile(logPath)
+		if strings.Contains(string(logged), "unknown agent") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no delivery failure logged: %s", logged)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if msgs, err := st.Messages("manager"); err != nil || len(msgs) != 0 {
+		t.Fatalf("before grace messages = %+v, %v; want none", msgs, err)
+	}
+	clock.Advance(2*time.Minute + time.Second)
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		msgs, err := st.Messages("manager")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) == 1 {
+			if msgs[0].Envelope.Body != "delivered" {
+				t.Fatalf("message = %+v", msgs[0])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("message behind undeliverable was not delivered after grace period")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(string(logged), first.ID) || !strings.Contains(string(logged), "ghost") || !strings.Contains(string(logged), "(age ") {
+		t.Fatalf("waiting log lacks message id, recipient and age: %s", logged)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not stop")
+	}
+}
+
 func TestRelayRetriesUndeliverableMessageWithoutAdvancing(t *testing.T) {
 	remote, _ := newTestApp(t, false)
 	local, _ := newTestApp(t, false)
@@ -354,6 +432,18 @@ func TestRelayExitsWhenLastSenderDiesWithUndeliverableBacklog(t *testing.T) {
 		t.Fatal("relay did not exit after its last sender died with a stuck backlog")
 	}
 }
+
+type testClock struct{ nanos atomic.Int64 }
+
+func newTestClock(start time.Time) *testClock {
+	c := &testClock{}
+	c.nanos.Store(start.UnixNano())
+	return c
+}
+
+func (c *testClock) Now() time.Time { return time.Unix(0, c.nanos.Load()).UTC() }
+
+func (c *testClock) Advance(d time.Duration) { c.nanos.Add(int64(d)) }
 
 func enrollRelay(t *testing.T, st *store.Store, machine, id string) {
 	t.Helper()
