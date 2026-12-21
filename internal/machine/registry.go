@@ -3,6 +3,8 @@ package machine
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"os"
@@ -74,22 +76,33 @@ func (r *Registry) validate(m Machine) error {
 	return nil
 }
 
-// List reads a small TOML subset: [machines.NAME] tables with quoted kind and target.
+// List reads a small TOML subset: [machines.NAME] tables with quoted kind and
+// target, and one optional [self] table with a quoted id.
 func (r *Registry) List() ([]Machine, error) {
+	machines, _, err := r.read()
+	return machines, err
+}
+
+func (r *Registry) read() ([]Machine, string, error) {
 	f, err := os.Open(r.Path)
 	if errors.Is(err, os.ErrNotExist) {
-		return []Machine{}, nil
+		return []Machine{}, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer f.Close()
 	var machines []Machine
+	var self string
+	inSelf, seenSelf := false, false
 	seen := map[string]bool{}
 	keys := map[string]bool{}
 	line := 0
-	fail := func(err error) ([]Machine, error) { return nil, fmt.Errorf("%s:%d: %w", r.Path, line, err) }
+	fail := func(err error) ([]Machine, string, error) { return nil, "", fmt.Errorf("%s:%d: %w", r.Path, line, err) }
 	finish := func() error {
+		if inSelf {
+			return validSelfID(self)
+		}
 		if len(machines) == 0 {
 			return nil
 		}
@@ -107,7 +120,19 @@ func (r *Registry) List() ([]Machine, error) {
 				return fail(err)
 			}
 			end := strings.IndexByte(s, ']')
-			if end < 0 || !commentOnly(s[end+1:]) || !strings.HasPrefix(s[:end], "[machines.") {
+			if end < 0 || !commentOnly(s[end+1:]) {
+				return fail(fmt.Errorf("invalid table %q", s))
+			}
+			keys = map[string]bool{}
+			if s[:end] == "[self" {
+				if seenSelf {
+					return fail(fmt.Errorf("duplicate table [self]"))
+				}
+				inSelf, seenSelf = true, true
+				continue
+			}
+			inSelf = false
+			if !strings.HasPrefix(s[:end], "[machines.") {
 				return fail(fmt.Errorf("invalid table %q", s))
 			}
 			name, err := tableName(s[:end])
@@ -119,18 +144,22 @@ func (r *Registry) List() ([]Machine, error) {
 			}
 			seen[name] = true
 			machines = append(machines, Machine{Name: name})
-			keys = map[string]bool{}
 			continue
 		}
 		key, value, ok := strings.Cut(s, "=")
 		key = strings.TrimSpace(key)
-		if !ok || len(machines) == 0 || (key != "kind" && key != "target") || keys[key] {
+		valid := (inSelf && key == "id") || (!inSelf && len(machines) > 0 && (key == "kind" || key == "target"))
+		if !ok || !valid || keys[key] {
 			return fail(fmt.Errorf("invalid or duplicate key %q", key))
 		}
 		keys[key] = true
 		v, err := parseString(strings.TrimSpace(value))
 		if err != nil {
 			return fail(err)
+		}
+		if inSelf {
+			self = v
+			continue
 		}
 		m := &machines[len(machines)-1]
 		if key == "kind" {
@@ -149,7 +178,55 @@ func (r *Registry) List() ([]Machine, error) {
 	if machines == nil {
 		machines = []Machine{}
 	}
-	return machines, nil
+	return machines, self, nil
+}
+
+// SelfID returns this installation's permanent id, the machine name other
+// machines use in its Upstream addresses. The first call generates it and
+// stores it in machines.toml as [self] id; it never changes afterwards.
+func (r *Registry) SelfID() (string, error) {
+	if _, id, err := r.read(); err != nil || id != "" {
+		return id, err
+	}
+	lock, err := r.lock()
+	if err != nil {
+		return "", err
+	}
+	defer store.Unlock(lock)
+	_, id, err := r.read()
+	if err != nil || id != "" {
+		return id, err
+	}
+	var b [10]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	id = strings.ToLower(base32.StdEncoding.EncodeToString(b[:]))
+	data, err := os.ReadFile(r.Path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		data = append(data, '\n')
+	}
+	if len(data) > 0 {
+		data = append(data, '\n')
+	}
+	data = append(data, fmt.Appendf(nil, "[self]\nid = %s\n", strconv.Quote(id))...)
+	if err := r.write(data); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func validSelfID(id string) error {
+	if id == "" {
+		return fmt.Errorf("[self] needs an id")
+	}
+	if _, err := addr.Parse("recado+upstream://" + id + "/agent"); err != nil {
+		return fmt.Errorf("invalid [self] id %q", id)
+	}
+	return nil
 }
 
 func tableName(table string) (string, error) {
@@ -263,7 +340,8 @@ func (r *Registry) Remove(name string) error {
 		s := strings.TrimSpace(line)
 		if strings.HasPrefix(s, "[") {
 			end := strings.IndexByte(s, ']')
-			if end >= 0 {
+			skip = false
+			if end >= 0 && strings.HasPrefix(s[:end], "[machines.") {
 				key, err := tableName(s[:end])
 				if err != nil {
 					return err
