@@ -1,14 +1,19 @@
 # recado
 
 recado carries messages between coding agents running in different harnesses
-and on different machines, delivering each one as the recipient's next turn.
+and on different machines, including subagents a launcher starts, and delivers
+each one as the recipient's next turn.
 
 ## Participants
 
 **Agent**:
 An addressable participant that sends and receives messages. It keeps its
 address across sessions.
-_Avoid_: session (when you mean the recipient), pane, bot, launcher
+_Avoid_: session (when you mean the recipient), pane, bot
+
+**Subagent**:
+An agent created by a launch, which reports back to the agent that launched it.
+_Avoid_: child, worker
 
 **Name**:
 An agent's readable label, taken from the repository or directory its session
@@ -64,6 +69,23 @@ _Avoid_: parent, origin
 **Outbox**:
 The append-only file where a machine stores messages bound for its Upstream.
 _Avoid_: queue, spool
+
+## Launching
+
+**Launch**:
+Starting a new agent's session on a chosen machine, with work to do, on behalf
+of the agent that asked for it. Each launch creates a new agent.
+_Avoid_: spawn, dispatch, run
+
+**Placement**:
+The choice of which machine a launch runs on, made by the launching side from
+its own list of machines.
+_Avoid_: scheduling, routing
+
+**Launcher**:
+The program that places and launches subagents and gives each one its
+address.
+_Avoid_: spawner, manager (a manager is an agent)
 
 ## Messages
 
