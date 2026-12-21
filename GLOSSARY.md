@@ -61,12 +61,6 @@ The machine that reached this one through a command prefix. Replies to it go
 through the Outbox.
 _Avoid_: parent, origin
 
-**Installation id**:
-The permanent name other machines use for this one in Upstream addresses,
-`recado+upstream://<id>/<agent-id>`. Generated once into `machines.toml` as
-`[self] id`; the hostname is only a display label.
-_Avoid_: hostname, machine id
-
 **Outbox**:
 The append-only file where a machine stores messages bound for its Upstream.
 _Avoid_: queue, spool
