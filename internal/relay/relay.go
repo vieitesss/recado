@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,7 +27,8 @@ import (
 type Relay struct {
 	Delivery *deliver.Service
 	Start    func(machine string) error
-	Now      func() time.Time // defaults to time.Now; tests inject a clock
+	Now      func() time.Time       // defaults to time.Now; tests inject a clock
+	Hostname func() (string, error) // defaults to os.Hostname; tests inject one
 }
 
 func (r Relay) now() time.Time {
@@ -196,13 +198,12 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	if err := log.Chmod(store.FileMode); err != nil {
 		return err
 	}
-	host, err := os.Hostname()
+	id, err := r.Delivery.Machines.SelfID()
 	if err != nil {
-		return err
+		return fmt.Errorf("installation id: %w", err)
 	}
-	if _, err = addr.Parse("recado+upstream://" + host + "/agent"); err != nil {
-		return fmt.Errorf("invalid hostname %q: %w", host, err)
-	}
+	names := &upstreamNames{id: id, machine: machine, hostname: r.Hostname, log: log, now: now}
+	names.refresh()
 	cursor, err := readCursor(base)
 	if err != nil {
 		return err
@@ -216,7 +217,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		if exit {
 			return nil
 		}
-		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, log, instance.mayExitAtWatermark, now)
+		done, progressed, err := pull(ctx, r.Delivery, machine, names, base, &cursor, log, instance.mayExitAtWatermark, now)
 		if done || ctx.Err() != nil {
 			return nil
 		}
@@ -319,11 +320,13 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	}
 }
 
-func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, log *os.File, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
+func pull(ctx context.Context, svc *deliver.Service, machine string, names *upstreamNames, base string, cursor *int64, log *os.File, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
 	if now == nil {
 		now = time.Now
 	}
-	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, host, *cursor, log)
+	names.refresh()
+	accepted := names.list()
+	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, accepted, *cursor, log)
 	if err != nil {
 		return false, false, err
 	}
@@ -335,7 +338,7 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 	consumer := store.OutboxConsumer{
 		Cursor: cursor,
 		Deliver: func(env envelope.Envelope) error {
-			err := deliverOutbox(svc, machine, host, env)
+			err := deliverOutbox(svc, machine, accepted, env)
 			if err == nil {
 				if err := failures.clear(env.ID); err != nil {
 					return err
@@ -345,19 +348,20 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 			if !errors.Is(err, store.ErrUnknownAgent) {
 				return err
 			}
-			return handleUnknown(svc, failures, machine, host, base, env, err, now())
+			return handleUnknown(svc, failures, machine, env.To.Machine, base, env, err, now())
 		},
 		SaveCursor: func(n int64) error { return writeCursor(base, n) },
 		CaughtUp:   mayExit,
+		Others:     names.skipped,
 	}
 	return consumer.Consume(stream.Stdout)
 }
 
-func deliverOutbox(svc *deliver.Service, machine, host string, env envelope.Envelope) error {
+func deliverOutbox(svc *deliver.Service, machine string, names []string, env envelope.Envelope) error {
 	if !env.From.IsLocal() {
 		return fmt.Errorf("invalid remote sender %q", env.From)
 	}
-	if !env.To.Upstream || env.To.Machine != host {
+	if !env.To.Upstream || !slices.Contains(names, env.To.Machine) {
 		return fmt.Errorf("invalid upstream recipient %q", env.To)
 	}
 	env.From = addr.Address{Machine: machine, Agent: env.From.Agent}

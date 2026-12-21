@@ -17,7 +17,7 @@ func (a *app) newRelayCmd() *cobra.Command {
 }
 
 func (a *app) relayFor(svc *deliver.Service) relay.Relay {
-	return relay.Relay{Delivery: svc, Start: a.startRelay, Now: a.now}
+	return relay.Relay{Delivery: svc, Start: a.startRelay, Now: a.now, Hostname: a.hostname}
 }
 
 func (a *app) relay() (relay.Relay, error) {
