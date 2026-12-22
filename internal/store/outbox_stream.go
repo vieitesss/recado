@@ -76,10 +76,20 @@ type OutboxConsumer struct {
 	Deliver    func(envelope.Envelope) error
 	SaveCursor func(int64) error
 	CaughtUp   func() (bool, error)
+
+	// OutboxID names the outbox the cursor belongs to, empty when none is saved.
+	OutboxID string
+	// SaveOutboxID saves that name, or forgets it when empty. Without it the
+	// name is not tracked.
+	SaveOutboxID func(string) error
 }
 
 // Consume reads complete frames until CaughtUp requests a stop or an error occurs.
 // Progress reports whether at least one cursor update was saved.
+//
+// A frame that refuses the cursor, or that names another outbox than the saved
+// one, resets the cursor to 0 and ends consumption with an error: the next
+// stream reads from the start.
 func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) {
 	reader := bufio.NewReader(r)
 	for {
@@ -90,6 +100,15 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 		var f outboxFrame
 		if err = json.Unmarshal(line, &f); err != nil {
 			return false, progressed, fmt.Errorf("outbox frame: %w", err)
+		}
+		if f.InvalidCursor || (f.OutboxID != "" && c.OutboxID != "" && f.OutboxID != c.OutboxID) {
+			return false, true, c.reset(f.OutboxID)
+		}
+		if f.OutboxID != "" && c.OutboxID == "" && c.SaveOutboxID != nil {
+			if err = c.SaveOutboxID(f.OutboxID); err != nil {
+				return false, progressed, err
+			}
+			c.OutboxID = f.OutboxID
 		}
 		if f.Offset < *c.Cursor {
 			return false, progressed, fmt.Errorf("outbox offset moved backwards")
@@ -122,4 +141,22 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 			}
 		}
 	}
+}
+
+// reset moves the cursor to the start of the outbox named id and reports why.
+// The cursor is saved before the name: dying in between repeats the reset,
+// while the other order would keep a cursor of the earlier outbox under the new
+// name.
+func (c OutboxConsumer) reset(id string) error {
+	was := *c.Cursor
+	if err := c.SaveCursor(0); err != nil {
+		return err
+	}
+	*c.Cursor = 0
+	if c.SaveOutboxID != nil && id != c.OutboxID {
+		if err := c.SaveOutboxID(id); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("outbox does not match the saved cursor %d: reading it again from the start", was)
 }

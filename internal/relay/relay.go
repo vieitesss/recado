@@ -153,12 +153,38 @@ func readCursor(base string) (int64, error) {
 	return n, nil
 }
 func writeCursor(base string, n int64) error {
-	f, err := os.CreateTemp(filepath.Dir(base), ".cursor-*")
+	return replaceFile(base+".cursor", strconv.FormatInt(n, 10))
+}
+
+// The outbox id has a file of its own, so that the cursor file stays one
+// integer an older recado can read.
+func readOutboxID(base string) (string, error) {
+	b, err := os.ReadFile(base + ".outbox-id")
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return strings.TrimSpace(string(b)), err
+}
+
+// writeOutboxID saves id, or removes the saved one when id is empty.
+func writeOutboxID(base, id string) error {
+	if id != "" {
+		return replaceFile(base+".outbox-id", id)
+	}
+	if err := os.Remove(base + ".outbox-id"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// replaceFile atomically replaces the file at path with one line.
+func replaceFile(path, line string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".cursor-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = fmt.Fprintf(f, "%d\n", n); err == nil {
+	if _, err = fmt.Fprintln(f, line); err == nil {
 		err = f.Sync()
 	}
 	if e := f.Close(); err == nil {
@@ -167,7 +193,7 @@ func writeCursor(base string, n int64) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), base+".cursor")
+	return os.Rename(f.Name(), path)
 }
 
 // Run holds the instance lock and reconnects until the outbox is caught up and
@@ -345,8 +371,14 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 	if err != nil {
 		return false, false, err
 	}
+	outboxID, err := readOutboxID(base)
+	if err != nil {
+		return false, false, err
+	}
 	consumer := store.OutboxConsumer{
-		Cursor: cursor,
+		Cursor:       cursor,
+		OutboxID:     outboxID,
+		SaveOutboxID: func(id string) error { return writeOutboxID(base, id) },
 		Deliver: func(env envelope.Envelope) error {
 			err := deliverOutbox(svc, machine, host, env)
 			if err == nil {
