@@ -186,6 +186,13 @@ func TestSkillSetupGoesOnWithoutAHomeDirectory(t *testing.T) {
 	}
 }
 
+func TestPlainSkillPrintsTheGuide(t *testing.T) {
+	a, _ := newTestApp(t, true)
+	if out := mustExec(t, a, "", "skill"); out != skill.Guide {
+		t.Errorf("skill printed %d bytes, want the guide's %d", len(out), len(skill.Guide))
+	}
+}
+
 func TestSkillUsageErrorsExit2(t *testing.T) {
 	a, _ := claudeApp(t)
 	for _, command := range []string{"setup", "status", "remove"} {
