@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -377,5 +378,81 @@ func TestArchiveGoneTriesALimitedNumberPerCallAndReachesEveryEntry(t *testing.T)
 
 	if got := entryFiles(t, root, "gone"); !slices.Equal(got, []string{"zzzz-gone"}) {
 		t.Errorf("archived = %v, want the entry after those that cannot move", got)
+	}
+}
+
+func TestArchiveGoneKeepsAnAgentThatCameBackSinceItWasRead(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "back", deadPID)
+	returned := false
+	OnEntryRead(s, func() {
+		if !returned {
+			returned = true
+			register(t, s, "back", os.Getpid())
+		}
+	})
+	archiveGone(t, s, "")
+	requireEntries(t, root, []string{"back"}, nil)
+}
+
+func TestArchiveGoneNeverWaitsForTheRegistryLock(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "gone-1", deadPID)
+	// A writer's hold, on its own open file as another process has it.
+	release, err := s.lockRegistry(syscall.LOCK_SH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.ArchiveGone("") }()
+	select {
+	case err = <-done:
+		release()
+	case <-time.After(5 * time.Second):
+		release()
+		<-done
+		t.Fatal("ArchiveGone waited for the registry lock")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEntries(t, root, []string{"gone-1"}, nil)
+}
+
+func TestArchiveGoneGoesOnAfterAnEntryThatFailsToMove(t *testing.T) {
+	s, root := open(t)
+	// Alternating, so that wherever a call starts, a failure comes before an
+	// entry that can move.
+	for _, id := range []string{"a-stuck", "b-gone", "c-stuck", "d-gone"} {
+		register(t, s, id, deadPID)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "mail"), DirMode); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a-stuck", "c-stuck"} {
+		if err := os.WriteFile(filepath.Join(root, "mail", id), nil, FileMode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ArchiveGone(""); err == nil {
+		t.Error("ArchiveGone = nil, want the failure reported")
+	}
+	requireEntries(t, root, []string{"a-stuck", "c-stuck"}, []string{"b-gone", "d-gone"})
+}
+
+func TestResolveByIDPartReadsOnlyTheMatchingArchivedEntries(t *testing.T) {
+	s, _ := open(t)
+	for _, id := range []string{"abcd-target", "other-1", "other-2", "other-3"} {
+		register(t, s, id, deadPID)
+	}
+	archiveGone(t, s, "")
+	reads := 0
+	OnEntryRead(s, func() { reads++ })
+	a, err := s.ResolveRecipient("abcd")
+	if err != nil || a.ID != "abcd-target" {
+		t.Fatalf("ResolveRecipient = %q, %v; want abcd-target", a.ID, err)
+	}
+	if reads != 1 {
+		t.Errorf("entry reads = %d, want only the matching one", reads)
 	}
 }
