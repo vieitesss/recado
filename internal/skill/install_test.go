@@ -97,6 +97,24 @@ func TestFileInstallWritesThroughASymlink(t *testing.T) {
 	}
 }
 
+func TestFileInstallErrorNamesTheFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	f := shim(filepath.Join(t.TempDir(), "recado.ts"))
+	old := "// " + MarkerShim + " \"0\"\n"
+	if err := os.WriteFile(f.Path, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lock(t, f.Path)
+
+	wantNaming(t, f.Install(), "Install", f.Path)
+
+	if got := readFile(t, f.Path); got != old {
+		t.Errorf("%s holds %q after a failed install, want %q", f.Path, got, old)
+	}
+}
+
 func wantMode(t *testing.T, path string, mode os.FileMode) {
 	t.Helper()
 	info, err := os.Stat(path)

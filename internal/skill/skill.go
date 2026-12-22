@@ -87,7 +87,11 @@ func (f File) Install() error {
 	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
 		return err
 	}
-	return atomicfile.Write(atomicfile.Target(f.Path), f.Content, f.Mode)
+	// The error would otherwise name only the temporary file.
+	if err := atomicfile.Write(atomicfile.Target(f.Path), f.Content, f.Mode); err != nil {
+		return fmt.Errorf("%s: %w", f.Path, err)
+	}
+	return nil
 }
 
 // Remove deletes f, leaving a file recado did not write. It reports whether it
