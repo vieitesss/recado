@@ -45,3 +45,10 @@ a remote machine from the side that configured it already fails at once.
 - For an unknown or ambiguous recipient, this replaces the retry-forever rule
   that `TestRelayRetriesUndeliverableMessageWithoutAdvancing` pins; that test
   keeps its meaning for every other error.
+- A relay can read a message again: its cursor is behind after a crash, or
+  starts from 0 when the remote Outbox was recreated (ADR 0004) or the machine
+  was removed and added again. A message already in a local mailbox or in
+  `relay/<machine>.undeliverable` is skipped before its recipient is resolved,
+  so it is not delivered, recorded or announced twice, does not go to another
+  agent that now has the same name, and gets no second grace period. The relay
+  learns which messages those are from the files that already exist.

@@ -13,3 +13,9 @@ machine that started them, and they would need their own registry of how to.
 The relay therefore exists only on the side that configured the machine, one
 per remote machine, and agents never choose a route: they reply by message id
 and the envelope carries the address.
+
+The relay remembers its place in the remote Outbox as a byte offset, which means
+nothing once that Outbox is recreated. It therefore saves the Outbox's id, the
+envelope id of its first record, beside the cursor. A relay that sees another id
+starts again from 0 instead of skipping the new Outbox's first messages. An
+Outbox restored from a backup keeps its id, so this does not detect that case.
