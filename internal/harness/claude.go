@@ -217,7 +217,9 @@ func claudeVersion() (string, error) {
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("claude --version: no answer within %s", claudeVersionTimeout)
 	}
-	if err != nil {
+	// ErrWaitDelay means claude exited 0, so what it printed is its release,
+	// even with a child of it still holding the output open.
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", fmt.Errorf("claude --version: %w", err)
 	}
 	if fields := strings.Fields(string(out)); len(fields) > 0 {
