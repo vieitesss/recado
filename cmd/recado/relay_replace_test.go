@@ -222,6 +222,84 @@ func (b *switchbed) replacedRelay(old int) int {
 	return pid
 }
 
+// startSetup starts the new binary's `skill setup` and returns a function that
+// waits for it to succeed and returns its output.
+func (b *switchbed) startSetup() (wait func() string) {
+	b.t.Helper()
+	cmd := osExec.Command(b.newBin, "skill", "setup")
+	cmd.Env = b.env
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		b.t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	b.t.Cleanup(func() { _ = cmd.Process.Kill() })
+	return func() string {
+		b.t.Helper()
+		select {
+		case err := <-done:
+			if err != nil {
+				b.t.Fatalf("setup: %v: %s", err, &out)
+			}
+		case <-time.After(2 * replaceWait):
+			b.t.Fatal("setup did not end")
+		}
+		return out.String()
+	}
+}
+
+// successor takes the instance lock as soon as the running Relay lets go of it,
+// and hands it to a process that holds it as another Relay would. It returns
+// that process's PID.
+func (b *switchbed) successor() <-chan int {
+	b.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	started := make(chan int, 1)
+	stop := make(chan struct{})
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		lock, err := store.LockFile(b.lockPath(), os.O_RDWR, syscall.LOCK_EX)
+		if err != nil {
+			b.t.Error(err)
+			return
+		}
+		cmd := &osExec.Cmd{Path: self, Args: []string{self, "relay", "rpi"}, Env: append(b.env, actAsRelayEnv+"=1"), ExtraFiles: []*os.File{lock}}
+		err = cmd.Start()
+		_ = lock.Close() // the process keeps the lock
+		if err != nil {
+			b.t.Error(err)
+			return
+		}
+		started <- cmd.Process.Pid
+		<-stop
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	b.t.Cleanup(func() {
+		close(stop)
+		<-ended
+	})
+	return started
+}
+
+const actAsRelayEnv = "RECADO_TEST_ACT_AS_RELAY"
+
+// actAsRelay records itself in the instance lock it was given as its first
+// extra file, and holds it until killed.
+func actAsRelay() {
+	lock := os.NewFile(3, "instance lock")
+	pid := os.Getpid()
+	_ = lock.Truncate(0)
+	_, _ = lock.WriteAt(fmt.Appendf(nil, "%d %s\n", pid, store.ProcessStartID(pid)), 0)
+	time.Sleep(time.Minute)
+}
+
 func (b *switchbed) bodies(agent string) []string {
 	b.t.Helper()
 	msgs, err := b.local.Messages(agent)
@@ -306,6 +384,7 @@ type slowPi struct {
 	t       *testing.T
 	socket  string
 	held    atomic.Bool
+	dropped atomic.Bool   // the test kills the sender of the held push
 	arrived chan struct{} // a push is waiting
 	release chan struct{}
 
@@ -352,7 +431,7 @@ func (p *slowPi) take(conn net.Conn) {
 	// A sender that is gone reads as closed, not as quiet.
 	_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		if held {
+		if held && !p.dropped.Load() {
 			p.t.Error("the held push was abandoned before it was released")
 		}
 		return
@@ -409,16 +488,7 @@ func TestSetupSwitchLosesNoReply(t *testing.T) {
 	pi.hold(b, "manager", "reply-pushing")
 	// Sent now, the relay reads it only after the push it is inside.
 	b.reply("manager", "reply-during")
-	setup := osExec.Command(b.newBin, "skill", "setup")
-	setup.Env = b.env
-	var out bytes.Buffer
-	setup.Stdout, setup.Stderr = &out, &out
-	if err := setup.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- setup.Wait() }()
-	t.Cleanup(func() { _ = setup.Process.Kill() })
+	setup := b.startSetup()
 	// Setup has to get to the relay and leave it, well within the push's limit.
 	b.waitFor("setup to look at the relay", func() bool { return wasFrozen(old.Process.Pid) })
 	time.Sleep(100 * time.Millisecond)
@@ -426,14 +496,7 @@ func TestSetupSwitchLosesNoReply(t *testing.T) {
 		t.Error("the old relay was stopped in the middle of a push")
 	}
 	close(pi.release)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("setup: %v: %s", err, &out)
-		}
-	case <-time.After(replaceWait):
-		t.Fatal("setup did not end")
-	}
+	setup()
 	b.replacedRelay(old.Process.Pid)
 	b.reply("manager", "reply-after")
 
@@ -594,6 +657,85 @@ func TestSetupDoesNotWaitForAnotherDelivery(t *testing.T) {
 		release()
 	}
 	b.waitFor("the new relay to deliver", func() bool { return len(b.bodies("manager")) == 1 })
+}
+
+// relayMidPush starts a Relay and returns it inside a push that does not end by
+// itself.
+func (b *switchbed) relayMidPush() (*osExec.Cmd, *slowPi) {
+	b.t.Helper()
+	pi := newSlowPi(b.t)
+	b.enroll(store.Agent{ID: "manager", Harness: "pi", Endpoint: pi.socket})
+	cmd := b.startRelay(b.oldBin)
+	b.stopSetupRelays()
+	pi.hold(b, "manager", "pushing")
+	return cmd, pi
+}
+
+// exit kills the Relay under setup, as if it had ended by itself.
+func (b *switchbed) exit(cmd *osExec.Cmd, pi *slowPi) {
+	b.t.Helper()
+	b.waitFor("setup to look at the relay", func() bool { return wasFrozen(cmd.Process.Pid) })
+	pi.dropped.Store(true)
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+func TestSetupDoesNotRestartRelayThatExits(t *testing.T) {
+	b := newSwitchbed(t)
+	old, pi := b.relayMidPush()
+	setup := b.startSetup()
+
+	b.exit(old, pi)
+	out := setup()
+
+	if strings.Contains(out, "replaced") || strings.Contains(out, "warning") {
+		t.Errorf("setup output:\n%s", out)
+	}
+	if !relayLockFree(b.lockPath()) {
+		t.Errorf("a relay was started: %q", commandLine(recordedPID(b.lockPath())))
+	}
+}
+
+// Another Relay, started by another setup or by a send, may take over while
+// setup is at work: the switch is then done.
+func TestSetupLeavesSuccessorToRun(t *testing.T) {
+	check := func(t *testing.T, b *switchbed, setup func() string, next <-chan int) {
+		t.Helper()
+		start := time.Now()
+		out := setup()
+		if took := time.Since(start); took > replaceWait {
+			t.Errorf("setup took %s", took)
+		}
+		if !strings.Contains(out, "replaced") || strings.Contains(out, "warning") {
+			t.Errorf("setup output:\n%s", out)
+		}
+		select {
+		case pid := <-next:
+			if got := recordedPID(b.lockPath()); got != pid {
+				t.Errorf("recorded relay PID = %d, want the successor %d", got, pid)
+			}
+		default:
+			t.Error("no successor took over")
+		}
+	}
+	t.Run("once setup has stopped the old relay", func(t *testing.T) {
+		b := newSwitchbed(t)
+		b.enroll(store.Agent{ID: "manager"})
+		b.startRelay(b.oldBin)
+		b.stopSetupRelays()
+		next := b.successor()
+		check(t, b, b.startSetup(), next)
+	})
+	t.Run("after the old relay exits by itself", func(t *testing.T) {
+		b := newSwitchbed(t)
+		old, pi := b.relayMidPush()
+		setup := b.startSetup()
+		b.waitFor("setup to look at the relay", func() bool { return wasFrozen(old.Process.Pid) })
+		next := b.successor()
+		b.exit(old, pi)
+		check(t, b, setup, next)
+	})
 }
 
 // busy keeps the running Relay from being stopped, and returns how to let it go.

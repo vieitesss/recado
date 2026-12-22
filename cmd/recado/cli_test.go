@@ -21,6 +21,10 @@ import (
 func TestMain(m *testing.M) {
 	os.Unsetenv("REX_SESSION")
 	os.Unsetenv("REX_BLOCK")
+	if os.Getenv(actAsRelayEnv) != "" {
+		actAsRelay()
+		return
+	}
 	code := m.Run()
 	if build.dir != "" {
 		_ = os.RemoveAll(build.dir)
