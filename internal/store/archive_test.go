@@ -319,13 +319,13 @@ func TestLookupWhileAnEntryIsArchivedAndRegistered(t *testing.T) {
 	}
 }
 
-func TestArchiveGoneReachesPastEntriesThatCannotMove(t *testing.T) {
-	s, root := open(t)
-	register(t, s, "zzzz-gone", deadPID)
+// stuckEntries writes n gone entries that sort before "zzzz" and cannot move.
+func stuckEntries(t *testing.T, root string, n int) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(root, "mail"), DirMode); err != nil {
 		t.Fatal(err)
 	}
-	for i := range archiveLimit {
+	for i := range n {
 		id := fmt.Sprintf("stuck-%04d", i)
 		// A file where the mailbox goes keeps the delivery lock from being taken.
 		for path, data := range map[string]string{
@@ -337,9 +337,42 @@ func TestArchiveGoneReachesPastEntriesThatCannotMove(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestArchiveGoneReachesPastEntriesThatCannotMove(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "zzzz-gone", deadPID)
+	stuckEntries(t, root, archiveLimit)
 
 	if err := s.ArchiveGone(""); err == nil {
 		t.Error("ArchiveGone = nil, want why the entries cannot move")
+	}
+
+	if got := entryFiles(t, root, "gone"); !slices.Equal(got, []string{"zzzz-gone"}) {
+		t.Errorf("archived = %v, want the entry after those that cannot move", got)
+	}
+}
+
+func TestArchiveGoneTriesALimitedNumberPerCallAndReachesEveryEntry(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "zzzz-gone", deadPID)
+	stuckEntries(t, root, archiveAttempts+100)
+	reads := 0
+	OnEntryRead(s, func() { reads++ })
+
+	// A call may start where zzzz-gone is beyond its attempts, hardly 20 times over.
+	for range 20 {
+		reads = 0
+		if err := s.ArchiveGone(""); err == nil {
+			t.Fatal("ArchiveGone = nil, want why the entries cannot move")
+		}
+		// A moved entry is read twice.
+		if reads > archiveAttempts+1 {
+			t.Fatalf("one call read %d entries, want at most %d", reads, archiveAttempts+1)
+		}
+		if len(entryFiles(t, root, "gone")) > 0 {
+			break
+		}
 	}
 
 	if got := entryFiles(t, root, "gone"); !slices.Equal(got, []string{"zzzz-gone"}) {
