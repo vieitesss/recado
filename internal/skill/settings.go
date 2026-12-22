@@ -170,21 +170,35 @@ func (h Hooks) write(root object) error {
 		return err
 	}
 	out.WriteByte('\n')
-	return writeFile(h.Path, out.Bytes())
+	// The error would otherwise name only the temporary file.
+	if err := writeFile(h.Path, out.Bytes()); err != nil {
+		return fmt.Errorf("%s: %w", h.Path, err)
+	}
+	return nil
 }
 
 func (h Hooks) stripOurs(events object) (object, []HookEntry, error) {
+	strip := stripOurs
 	if h.Flat {
-		return stripOursFlat(events, h.Prefix)
+		strip = stripOursFlat
 	}
-	return stripOurs(events, h.Prefix)
+	kept, removed, err := strip(events, h.Prefix)
+	if err != nil {
+		return object{}, nil, fmt.Errorf("%s: %w", h.Path, err)
+	}
+	return kept, removed, nil
 }
 
 func (h Hooks) addEntry(events object, entry HookEntry) (object, error) {
+	add := addEntry
 	if h.Flat {
-		return addEntryFlat(events, entry)
+		add = addEntryFlat
 	}
-	return addEntry(events, entry)
+	events, err := add(events, entry)
+	if err != nil {
+		return object{}, fmt.Errorf("%s: %w", h.Path, err)
+	}
+	return events, nil
 }
 
 func stripOursFlat(events object, prefix string) (object, []HookEntry, error) {
