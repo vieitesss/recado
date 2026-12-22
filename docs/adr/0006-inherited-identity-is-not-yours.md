@@ -8,13 +8,19 @@ reported the parent's address.
 
 Three rules keep an agent's identity with the harness that hosts its session:
 
-1. A hook named for harness H ignores `RECADO_ADDR` when `RECADO_HARNESS` names
-   another harness. It falls through to H's own detection (Antigravity's
-   `ANTIGRAVITY_CONVERSATION_ID`) or to the id H's hook input carries. Shims
-   that pick their own agent id (Pi, OpenCode) apply the same rule before
-   adopting `RECADO_ADDR` as a launcher override. `RECADO_ADDR` without
-   `RECADO_HARNESS`, or with H's own name, still names the agent: a launcher
-   keeps the power to choose the address.
+1. A new session takes its name from `RECADO_ADDR` only when `RECADO_HARNESS` is
+   unset: that is a launcher choosing the address. Beside `RECADO_HARNESS`, even
+   naming the same harness, the pair was exported by a parent session, so the
+   new one falls through to its own detection (Antigravity's
+   `ANTIGRAVITY_CONVERSATION_ID`) or to the id its hook input carries. Without
+   this, a nested `claude -p` registered under its parent's id. Shims that pick
+   their own agent id (Pi, OpenCode) apply the same test before adopting
+   `RECADO_ADDR`. The one same-name pair a hook honours is a shim's own: Pi and
+   OpenCode run `recado hook` themselves and pass their session's id that way.
+   The harnesses installed through their settings file (`claude`, `codex`,
+   `agy`) run hooks in the environment they started with, so there the pair is
+   always inherited. Commands inside a session are unaffected, because the
+   session's own pair overrides the parent's.
 2. `recado whoami` asks the harnesses that natively recognise the session
    first, leaving out the harness the environment names. When one of them
    reports the session, its id is the answer; otherwise `RECADO_ADDR` stands.

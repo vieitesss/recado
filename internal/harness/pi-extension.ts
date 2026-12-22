@@ -22,12 +22,11 @@ function ownedDir(dir: string): void {
 }
 
 // launcherAddr is RECADO_ADDR as the launcher set it, before this extension
-// writes a session id. A RECADO_ADDR exported by another harness belongs to
-// the parent that spawned Pi, not to this session. Shutdown restores it before
-// /reload reevaluates the extension, so a derived id never becomes a launcher
-// override.
-const launcherAddr =
-	!process.env.RECADO_HARNESS || process.env.RECADO_HARNESS === "pi" ? process.env.RECADO_ADDR : undefined;
+// writes a session id. Beside RECADO_HARNESS, even "pi", it was exported by the
+// parent session that spawned Pi. Shutdown restores both before /reload
+// reevaluates the extension, so this session's own pair reads as neither.
+const startHarness = process.env.RECADO_HARNESS;
+const launcherAddr = startHarness ? undefined : process.env.RECADO_ADDR;
 
 function agentID(ctx: ExtensionContext): string {
 	if (launcherAddr) return launcherAddr.slice(launcherAddr.lastIndexOf("/") + 1);
@@ -174,6 +173,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		if (launcherAddr === undefined) delete process.env.RECADO_ADDR;
 		else process.env.RECADO_ADDR = launcherAddr;
+		if (startHarness === undefined) delete process.env.RECADO_HARNESS;
+		else process.env.RECADO_HARNESS = startHarness;
 		server?.close();
 		server = undefined;
 		try {

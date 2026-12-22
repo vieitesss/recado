@@ -48,7 +48,11 @@ func (i Identity) Whoami() (addr.Address, error) {
 // id its hook payload carried, when any.
 func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 	marker := EnvHarness(i.Env)
-	if marker == "" || marker == h.Name() {
+	// A shim runs its own hook with its own pair. A harness installed through
+	// its settings file runs hooks in the environment it started with, so there
+	// a pair naming that harness came from a parent session.
+	_, fromSettings := h.(Settings)
+	if marker == "" || (marker == h.Name() && !fromSettings) {
 		self, ok, err := i.launcherAddr()
 		if err != nil {
 			return "", err
