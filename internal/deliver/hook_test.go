@@ -682,3 +682,67 @@ func TestHookTurnKeepsARecordMadeWhileItRegisters(t *testing.T) {
 		}
 	})
 }
+
+// sessionStart runs id's session-start hook and returns what it wrote.
+func (f *fixture) sessionStart(t *testing.T, id string, pid int, plan harness.HookPlan) string {
+	t.Helper()
+	plan.Event = "session-start"
+	var out bytes.Buffer
+	if err := f.svc.Hook(store.Agent{ID: id, Harness: "fake", PID: pid}, plan, &out, false, writeStored); err != nil {
+		t.Fatalf("session-start of %s: %v", id, err)
+	}
+	return out.String()
+}
+
+func (f *fixture) archived(t *testing.T, id string) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(f.st.Root(), "agents", "gone", id+".json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+func TestHookSessionStartHandsOverMailWhenArchivingFails(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, store.AgentBusy)
+	if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)); err != nil {
+		t.Fatal(err)
+	}
+	f.register(t, "stuck", deadPID, "")
+	// A file where the mailbox goes keeps the delivery lock from being taken.
+	if err := os.WriteFile(filepath.Join(f.st.Root(), "mail", "stuck"), nil, store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	if out := f.sessionStart(t, "worker", deadPID, harness.HookPlan{}); out != "waiting\n" {
+		t.Fatalf("session-start output = %q, want the waiting message", out)
+	}
+}
+
+func TestHookSessionStartKeepsItsOwnEntryActive(t *testing.T) {
+	f := setup(t, false)
+	f.sessionStart(t, "new", deadPID, harness.HookPlan{})
+	if f.archived(t, "new") {
+		t.Error("the session that started was archived by its own start")
+	}
+}
+
+func TestHookSessionStartOfAContinuedSessionArchives(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "old", deadPID, "")
+	f.sessionStart(t, "new", os.Getpid(), harness.HookPlan{KeepSession: true})
+	if !f.archived(t, "old") {
+		t.Error("the gone agent was not archived")
+	}
+}
+
+func TestHookSessionStartArchivesTheIDsItRetires(t *testing.T) {
+	f := setup(t, false)
+	f.fake.Single = true
+	f.sessionStart(t, "old", os.Getpid(), harness.HookPlan{})
+	f.sessionStart(t, "new", os.Getpid(), harness.HookPlan{})
+	if !f.archived(t, "old") {
+		t.Error("the id retired by this start was not archived by it")
+	}
+}

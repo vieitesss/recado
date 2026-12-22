@@ -51,7 +51,7 @@ func TestRegisterLookupList(t *testing.T) {
 		t.Error("agent with this process's pid reported gone")
 	}
 
-	agents, _, err := s.List()
+	agents, _, err := s.List(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
