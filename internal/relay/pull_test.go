@@ -68,12 +68,19 @@ func newPullRig(t *testing.T) *pullRig {
 func (rig *pullRig) pull(t *testing.T, at time.Time) (bool, error) {
 	t.Helper()
 	var wire bytes.Buffer
-	if _, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, "host", true, true); err != nil {
+	_, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, "host", true, true)
+	if err != nil && !errors.Is(err, store.ErrOutboxCursorRefused) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(rig.wire, wire.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return rig.run(t, at)
+}
+
+// run pulls whatever the transport now holds.
+func (rig *pullRig) run(t *testing.T, at time.Time) (bool, error) {
+	t.Helper()
 	caughtUp := func() (bool, error) { return true, nil }
 	done, _, err := pull(context.Background(), rig.svc, "rpi", "host", rig.base, &rig.cursor, rig.log, caughtUp, func() time.Time { return at })
 	return done, err

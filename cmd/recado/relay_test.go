@@ -1027,3 +1027,47 @@ func TestRelayCountsASenderWhoseEntryIsNotAFileAsNotLive(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayRecoversFromAStaleCursorAndLogsOneLine(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, remote, "", "send", "recado+upstream://"+hostname(t)+"/manager", "answer")
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(local.Root, "relay", "rpi")
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(base+".cursor", []byte("1000000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := (relay.Relay{Delivery: &deliver.Service{Store: st, Machines: local.Machines}}).Run(ctx, "rpi"); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(base + ".log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("relay never caught up; log: %.500s", log)
+	}
+	messages, err := st.Messages("manager")
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("messages = %+v, %v", messages, err)
+	}
+	if lines := strings.Count(string(log), "\n"); lines != 1 || !strings.Contains(string(log), "reading it again from the start") {
+		t.Fatalf("log = %q, want one line for the reset", log)
+	}
+}
