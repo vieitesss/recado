@@ -549,7 +549,7 @@ func TestPiExtensionAnswersEachPush(t *testing.T) {
 			t.Fatalf("the session took %d messages, want 1", len(sends))
 		}
 		if msg, _ := sends[0].(map[string]any); msg["text"] != "hello from recado" || msg["deliverAs"] != "steer" {
-			t.Errorf("the session was given %v, want the pushed text as a follow-up turn", sends[0])
+			t.Errorf("the session was given %v, want the pushed text, sent as steer", sends[0])
 		}
 	})
 
@@ -581,17 +581,17 @@ func TestPiExtensionAnswersEachPush(t *testing.T) {
 		}
 	})
 
-	t.Run("busy turn accepts a follow-up", func(t *testing.T) {
+	t.Run("busy turn accepts a steered message", func(t *testing.T) {
 		got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{"SCENARIO": "busy"}, 10*time.Second)
 		if got["reply"] != `{"ok":true}` {
 			t.Errorf("the answer while the agent is busy = %v, want an acceptance", got["reply"])
 		}
 		if sends, _ := got["sends"].([]any); len(sends) != 1 {
-			t.Errorf("the busy session received %v, want one follow-up", sends)
+			t.Errorf("the busy session received %v, want one steered message", sends)
 		}
 	})
 
-	t.Run("turn-end drain accepts a follow-up", func(t *testing.T) {
+	t.Run("turn-end drain accepts a steered message", func(t *testing.T) {
 		got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{
 			"SCENARIO": "busy", "FAKE_RECADO": "turnend",
 		}, 10*time.Second)
@@ -600,7 +600,7 @@ func TestPiExtensionAnswersEachPush(t *testing.T) {
 			t.Fatalf("the session received %v, want the push and turn-end backlog", sends)
 		}
 		if msg, _ := sends[1].(map[string]any); msg["text"] != "handed over at turn end" || msg["deliverAs"] != "steer" {
-			t.Errorf("the turn-end backlog = %v, want a follow-up", sends[1])
+			t.Errorf("the turn-end backlog = %v, want it sent as steer", sends[1])
 		}
 	})
 

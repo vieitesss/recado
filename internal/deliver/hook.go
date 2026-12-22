@@ -83,12 +83,12 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		if err := s.ensureHookAgent(agent, plan.Configure); err != nil {
 			return err
 		}
-		switch {
-		case plan.StayBusy:
+		switch plan.TurnEnd {
+		case harness.TurnEndBusy:
 			err = s.markBusy(id)
-		case plan.SkipDrain:
+		case harness.TurnEndIdle:
 			err = s.markIdle(id)
-		case plan.HoldTurn:
+		case harness.TurnEndHold:
 			drained, err = s.hold(id)
 		default:
 			drained, err = s.turnEnd(id)
@@ -103,7 +103,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		_, _ = s.release(id, drained.Stored)
 		return err
 	}
-	if plan.HoldTurn && len(drained.Stored) > 0 {
+	if plan.TurnEnd == harness.TurnEndHold && len(drained.Stored) > 0 {
 		ids := make([]string, len(drained.Stored))
 		for i, msg := range drained.Stored {
 			ids[i] = msg.Envelope.ID
@@ -124,8 +124,13 @@ type hookDecision struct {
 // hand-over renders the queued messages once and builds the harness's
 // decision; a harness whose NonStop line is set prints it for hooks that are
 // not a Stop hand-over; everything else uses the standard shim report.
+//
+// A dialect with a NonStop line sets its decision word on every hook, so only a
+// held turn is a hand-over for it. One without sets it where --hold asked for a
+// decision, which includes a failed Claude Code turn: that one has nothing to
+// hand over and prints nothing.
 func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
-	if plan.HoldTurn && plan.Response.StopDecision != "" {
+	if plan.Response.StopDecision != "" && (plan.TurnEnd == harness.TurnEndHold || plan.Response.NonStop == "") {
 		return writeStopDecision(out, plan.Response, drained.Stored)
 	}
 	if plan.Response.NonStop != "" {

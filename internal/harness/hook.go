@@ -38,6 +38,16 @@ type HookResponse struct {
 // blockHandover is the Stop dialect Claude Code and Codex share.
 var blockHandover = HookResponse{StopDecision: "block"}
 
+// TurnEnd is what a turn-end does about the agent's state and mailbox.
+type TurnEnd int
+
+const (
+	TurnEndDrain TurnEnd = iota // record idle, then push the stored messages
+	TurnEndHold                 // claim unread messages without pushing; response hands them over
+	TurnEndBusy                 // the turn ended without the session becoming pushable
+	TurnEndIdle                 // record idle without draining or pushing
+)
+
 // HookPlan describes how to handle an invocation without giving adapters
 // access to the store. A zero Response uses the standard shim report.
 type HookPlan struct {
@@ -49,9 +59,7 @@ type HookPlan struct {
 	// state, if it has one, and its mailbox stay as they are.
 	KeepSession bool
 	Ignore      bool // the hook is not about the session: record, drain and write nothing
-	HoldTurn    bool // claim unread messages without pushing; response hands them over
-	StayBusy    bool // the turn ended without the session becoming pushable
-	SkipDrain   bool // record idle at turn end without draining or pushing
+	TurnEnd     TurnEnd
 	Response    HookResponse
 	// TurnPrompt is the prompt a turn-start hook carried, when its dialect
 	// reports one. Nil means the turn start proves every queued message
