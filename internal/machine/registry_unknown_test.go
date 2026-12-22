@@ -229,16 +229,18 @@ func TestListStaysStrictAfterUnknownContent(t *testing.T) {
 		broken string
 		line   int
 	}{
-		"duplicate kind":      {"[machines.pi]\nkind = \"ssh\"\nkind = \"ssh\"\n", 10},
-		"duplicate target":    {"[machines.pi]\ntarget = \"a\"\n\"target\" = \"a\"\n", 10},
+		"duplicate kind":      {"[machines.pi]\nkind = \"ssh\"\nkind = \"ssh\"\ntarget = \"a\"\n", 10},
+		"duplicate target":    {"[machines.pi]\ntarget = \"a\"\n\"target\" = \"a\"\nkind = \"ssh\"\n", 10},
+		"dotted kind":         {"[machines.pi]\nkind.x = \"ssh\"\ntarget = \"a\"\n", 9},
 		"bad kind":            {"[machines.pi]\nkind = \"telnet\"\ntarget = \"a\"\n", 10},
 		"bad target":          {"[machines.pi]\nkind = \"ssh\"\ntarget = [\n  \"a\",\n]\n", 10},
 		"duplicate machine":   {pi + "[self.x]\n[machines.\"pi\"]\n", 12},
 		"invalid name":        {"[machines.a/b]\nkind = \"ssh\"\ntarget = \"a\"\n[self.x]\n", 11},
-		"machine as array":    {"[[machines.pi]]\n", 8},
+		"machine as array":    {"[[machines.pi]]\nkind = \"ssh\"\ntarget = \"a\"\n", 8},
+		"text after a header": {"[machines.pi] junk\nkind = \"ssh\"\ntarget = \"a\"\n", 8},
 		"unterminated array":  {"z = [\n" + pi, 8},
 		"unterminated string": {"z = \"\"\"\n" + pi, 8},
-		"unterminated quote":  {"z = \"abc\n" + pi, 8},
+		"unterminated quote":  {"z = \"abc\n\"\n" + pi, 8},
 		"stray bracket":       {"z = ]\n" + pi, 8},
 		"unterminated table":  {"[pins\n" + pi, 8},
 	}
