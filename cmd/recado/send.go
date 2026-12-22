@@ -16,6 +16,7 @@ import (
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/relay"
+	"github.com/vieitesss/recado/internal/remote"
 )
 
 func (a *app) newSendCmd() *cobra.Command {
@@ -152,7 +153,7 @@ This is the one entry point for remote sends, the relay and other software.`,
 				return err
 			}
 			in := bufio.NewReader(cmd.InOrStdin())
-			delivered := []sent{}
+			delivered := []remote.Delivered{}
 			for {
 				line, rerr := in.ReadBytes('\n')
 				if len(bytes.TrimSpace(line)) > 0 {
@@ -174,9 +175,7 @@ This is the one entry point for remote sends, the relay and other software.`,
 				}
 			}
 			if jsonFlag(cmd) {
-				return printJSON(cmd.OutOrStdout(), struct {
-					Delivered []sent `json:"delivered"`
-				}{delivered})
+				return printJSON(cmd.OutOrStdout(), remote.DeliverResponse{Delivered: delivered})
 			}
 			for _, r := range delivered {
 				if _, err := fmt.Fprintln(cmd.OutOrStdout(), r.Short); err != nil {

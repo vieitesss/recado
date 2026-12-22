@@ -17,8 +17,12 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
+
+// sent is what send, ask, reply and deliver report about one message.
+type sent = remote.Delivered
 
 func TestMain(m *testing.M) {
 	os.Unsetenv("REX_SESSION")
