@@ -102,7 +102,8 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 			return false, progressed, fmt.Errorf("outbox frame: %w", err)
 		}
 		if f.InvalidCursor || (f.OutboxID != "" && c.OutboxID != "" && f.OutboxID != c.OutboxID) {
-			return false, true, c.reset(f.OutboxID)
+			saved, err := c.reset(f.OutboxID)
+			return false, progressed || saved, err
 		}
 		if f.OutboxID != "" && c.OutboxID == "" && c.SaveOutboxID != nil {
 			if err = c.SaveOutboxID(f.OutboxID); err != nil {
@@ -146,17 +147,17 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 // reset moves the cursor to the start of the outbox named id and reports why.
 // The cursor is saved before the name: dying in between repeats the reset,
 // while the other order would keep a cursor of the earlier outbox under the new
-// name.
-func (c OutboxConsumer) reset(id string) error {
+// name. saved reports that both were, and err is then the reason for the reset.
+func (c OutboxConsumer) reset(id string) (saved bool, err error) {
 	was := *c.Cursor
 	if err := c.SaveCursor(0); err != nil {
-		return err
+		return false, err
 	}
 	*c.Cursor = 0
 	if c.SaveOutboxID != nil && id != c.OutboxID {
 		if err := c.SaveOutboxID(id); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return fmt.Errorf("outbox does not match the saved cursor %d: reading it again from the start", was)
+	return true, fmt.Errorf("outbox does not match the saved cursor %d: reading it again from the start", was)
 }
