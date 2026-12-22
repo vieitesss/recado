@@ -11,7 +11,7 @@ the original sender through the normal send path, and advances the Outbox
 cursor. The notice names the recipient address, the message id and the reason,
 so the sender knows to stop writing to that address.
 
-Only an unregistered address and an ambiguous name (ADR 0009) qualify. A name
+Only an unregistered address and an ambiguous recipient (ADR 0009) qualify. One
 that stops being ambiguous within the grace period is delivered to normally. A
 gone agent keeps its address and mailbox, so delivery to it succeeds and its
 messages wait; that does not change. Any other delivery error, such as an
