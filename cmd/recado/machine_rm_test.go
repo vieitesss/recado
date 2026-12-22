@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -163,6 +164,44 @@ func TestMachineAddedAgainWhileRmWaitsKeepsARelay(t *testing.T) {
 	b.waitFor("the reply", func() bool { return slices.Contains(b.bodies("manager"), "later") })
 	if n := pi.pushes("pushing"); n != 1 {
 		t.Errorf("pushed the earlier message %d times, want once", n)
+	}
+}
+
+func TestMachineRmWarnsWhenTheStateDirectoryIsUnusable(t *testing.T) {
+	// The path, under the state root, that is a file and should not be.
+	for name, path := range map[string]string{"state directory": "", "relay directory": "relay"} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			blocked := filepath.Join(a.Root, path)
+			if err := os.MkdirAll(filepath.Dir(blocked), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(blocked, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Machines.Add("rpi", "ssh", "rpi"); err != nil {
+				t.Fatal(err)
+			}
+			root := newRootCmd(a)
+			var stderr bytes.Buffer
+			root.SetOut(io.Discard)
+			root.SetErr(&stderr)
+			root.SetArgs([]string{"machine", "rm", "rpi"})
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("rm failed: %v: %s", err, &stderr)
+			}
+
+			for _, want := range []string{
+				"warning: the rpi machine was removed, but its relay state could not be reached",
+				"Make the state directory usable, then stop the process that holds relay/rpi.lock in it",
+				"delete relay/rpi.cursor and relay/rpi.outbox-id there",
+			} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr lacks %q:\n%s", want, &stderr)
+				}
+			}
+		})
 	}
 }
 
