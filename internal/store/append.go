@@ -8,10 +8,18 @@ import (
 	"syscall"
 )
 
-// AppendLines appends whole lines to f, which the caller holds locked and opened
-// for appending. It first trims a torn tail. With sync, the lines are on disk
-// when it returns. When it returns an error, none of the lines are stored.
-func (s *Store) AppendLines(f *os.File, lines []byte, sync bool) error {
+// Durability says whether AppendLines has its lines on disk when it returns.
+type Durability bool
+
+const (
+	Synced   Durability = true
+	Unsynced Durability = false
+)
+
+// AppendLines appends whole lines to f, opened for appending, while the caller
+// holds the file's lock. It first trims a torn tail. When it returns an error it
+// removes the lines again, and the error says so if it cannot.
+func (s *Store) AppendLines(f *os.File, lines []byte, durability Durability) error {
 	if err := TrimTail(f); err != nil {
 		return err
 	}
@@ -25,7 +33,7 @@ func (s *Store) AppendLines(f *os.File, lines []byte, sync bool) error {
 		write = s.write
 	}
 	_, err = write(f, lines)
-	if err == nil && sync {
+	if err == nil && durability == Synced {
 		err = s.fsync(f)
 		// A new file is lost with its lines until its directory entry is on
 		// disk too.

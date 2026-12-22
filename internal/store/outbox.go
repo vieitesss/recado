@@ -24,7 +24,7 @@ func (s *Store) AppendOutbox(env envelope.Envelope) error {
 		return err
 	}
 	defer Unlock(f)
-	return s.AppendLines(f, line, true)
+	return s.AppendLines(f, line, Synced)
 }
 
 // ErrInvalidOutboxOffset means an offset is not a complete record boundary.

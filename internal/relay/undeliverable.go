@@ -198,7 +198,7 @@ func appendUndeliverable(st *store.Store, path string, rec undeliverableRecord) 
 	if err != nil {
 		return false, err
 	}
-	if err := st.AppendLines(f, append(line, '\n'), true); err != nil {
+	if err := st.AppendLines(f, append(line, '\n'), store.Synced); err != nil {
 		return false, err
 	}
 	return true, nil

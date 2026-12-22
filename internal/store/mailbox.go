@@ -27,6 +27,9 @@ const (
 	FileMode os.FileMode = 0o600
 )
 
+// mailboxFile is the file in an agent's mail directory that holds its messages.
+const mailboxFile = "inbox.jsonl"
+
 // MessageState is where a message is in its delivery path: stored until
 // someone claims it for push or drain (queued), and read once its harness
 // reports the turn started.
@@ -151,7 +154,7 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 			return Appended{}, err
 		}
 	} else {
-		if err := s.AppendLines(f, line, true); err != nil {
+		if err := s.AppendLines(f, line, Synced); err != nil {
 			return Appended{}, err
 		}
 		// What a later read of this line returns.
@@ -478,7 +481,7 @@ func (s *Store) lockMailbox(id string, how int) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return LockFile(filepath.Join(dir, "inbox.jsonl"), os.O_RDWR|os.O_APPEND|os.O_CREATE, how)
+	return LockFile(filepath.Join(dir, mailboxFile), os.O_RDWR|os.O_APPEND|os.O_CREATE, how)
 }
 
 // LockDelivery takes id's delivery lock: the one lock that covers reading the
@@ -634,7 +637,7 @@ func (s *Store) appendReceipts(id string, receipts []receipt) error {
 		return err
 	}
 	// Not synced: losing a receipt shows a message again, it never loses one.
-	return s.AppendLines(f, data, false)
+	return s.AppendLines(f, data, Unsynced)
 }
 
 // tailFile is all TrimTail does with a file, so a test can count what it reads.
@@ -722,11 +725,6 @@ func (s *Store) withStates(id string, envs []envelope.Envelope) ([]Message, erro
 		}
 	}
 	return msgs, nil
-}
-
-// InboxPath is the file that holds agent id's messages.
-func (s *Store) InboxPath(id string) string {
-	return filepath.Join(s.root, "mail", id, "inbox.jsonl")
 }
 
 func (s *Store) receiptsPath(id string) string {
