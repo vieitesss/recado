@@ -244,12 +244,15 @@ func TestAgyPassiveCaptureLauncherOverrideAndNestedChildGuard(t *testing.T) {
 		t.Run("marker="+marker, func(t *testing.T) {
 			a, _, _ := newAgyApp(t)
 			t.Setenv("RECADO_ADDR", "subagent-1")
-			t.Setenv("RECADO_HARNESS", marker)
+			t.Setenv("RECADO_HARNESS", "")
 			t.Setenv("ANTIGRAVITY_CONVERSATION_ID", parentConv)
 
 			startInput := fmt.Sprintf(`{"conversationId":%q,"cwd":"/tmp/parent-repo","hookEventName":"SessionStart"}`, parentConv)
 			mustExec(t, a, startInput, "hook", "agy", "session-start", "--store")
 
+			// The marker applies to the session's commands only: a launcher
+			// names a session before any marker exists.
+			t.Setenv("RECADO_HARNESS", marker)
 			t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:64177")
 			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "parent-tok-1")
 			mustExec(t, a, "", "whoami")
