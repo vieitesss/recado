@@ -210,6 +210,10 @@ func (s *Service) register(agent store.Agent, goesOn bool) error {
 	return s.Store.Register(agent)
 }
 
+// ensureHookAgent registers the agent a turn hook names when no session start
+// did. Configure is slow (it runs rex), so it runs before the delivery lock is
+// taken; a record made in the meantime is kept, and checked as Hook checked the
+// one it found.
 func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent) error) error {
 	_, err := s.Store.Lookup(agent.ID)
 	if err == nil {
@@ -223,5 +227,17 @@ func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent
 			return err
 		}
 	}
-	return s.Store.Register(agent)
+	release, err := s.Store.LockDelivery(agent.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = s.Store.Lookup(agent.ID)
+	if errors.Is(err, store.ErrUnknownAgent) {
+		return s.Store.Register(agent)
+	}
+	if err != nil {
+		return err
+	}
+	return s.refuseForeignAgent(agent)
 }
