@@ -108,7 +108,7 @@ func TestDefaultRegistersPi(t *testing.T) {
 		t.Fatal("Default does not register pi")
 	}
 	if !h.QueuesWhileBusy() {
-		t.Error("Pi must be pushed to mid-turn: it queues follow-ups")
+		t.Error("Pi must be pushed to mid-turn: its extension steers")
 	}
 }
 
