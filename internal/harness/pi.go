@@ -96,7 +96,7 @@ func (p *Pi) shim() (skill.File, error) {
 //go:embed pi-extension.ts
 var piExtension string
 
-const shimVersion = "5"
+const shimVersion = "6"
 
 // Extension is the file `recado skill setup` installs into Pi, version-stamped
 // on its first line.
@@ -105,7 +105,8 @@ func Extension() []byte {
 }
 
 // Push writes one JSON line to the socket the Pi extension listens on, with
-// the text the agent should read, and waits for the extension's answer. Pi's
+// the text the agent should read and the message id by which the extension
+// knows a repeat, and waits for the extension's answer. Pi's
 // extension API does not confirm admission: an acceptance means the extension
 // attempted a follow-up, not that the session took it or answered it.
 func (p *Pi) Push(agent store.Agent, msg Outgoing) error {
@@ -120,7 +121,7 @@ func (p *Pi) Push(agent store.Agent, msg Outgoing) error {
 	if err := conn.SetWriteDeadline(time.Now().Add(piTimeout)); err != nil {
 		return err
 	}
-	line, err := json.Marshal(followUp{Text: msg.Text})
+	line, err := json.Marshal(followUp{ID: msg.Envelope.ID, Text: msg.Text})
 	if err != nil {
 		return err
 	}
@@ -131,5 +132,6 @@ func (p *Pi) Push(agent store.Agent, msg Outgoing) error {
 }
 
 type followUp struct {
+	ID   string `json:"id,omitempty"`
 	Text string `json:"text"`
 }

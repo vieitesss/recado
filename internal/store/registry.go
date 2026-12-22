@@ -65,6 +65,13 @@ func (a Agent) Live() bool {
 // may be.
 const startTolerance = 5 * time.Second
 
+// ReplacedBy reports that the process pid is not the one this entry names:
+// another pid, or the same one held by a later process. A pid of 0 or less
+// says nothing.
+func (a Agent) ReplacedBy(pid int) bool {
+	return pid > 0 && (pid != a.PID || a.pidReused())
+}
+
 // pidReused reports whether the process now holding a.PID is not the one the
 // entry was registered for. It says no whenever the OS will not tell when that
 // process started.
