@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // AppendLines appends whole lines to f, which the caller holds locked and opened
@@ -61,15 +62,21 @@ func (s *Store) syncDirs(path string) error {
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
 		rel, err := filepath.Rel(s.root, dir)
 		inRoot := err == nil && filepath.IsLocal(rel)
-		// The root may be in a directory that cannot be opened to be synced,
-		// which must not stop every send.
-		if err := s.syncDir(dir); err != nil && (inRoot || !errors.Is(err, os.ErrPermission)) {
+		// The root may be in a directory that cannot be synced, which must not
+		// stop every send.
+		if err := s.syncDir(dir); err != nil && (inRoot || !cannotSync(err)) {
 			return err
 		}
 		if !inRoot || dir == filepath.Dir(dir) {
 			return nil
 		}
 	}
+}
+
+// cannotSync reports whether err says that a directory is not recado's to open,
+// or that its filesystem does not support syncing one.
+func cannotSync(err error) bool {
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP)
 }
 
 func (s *Store) syncDir(dir string) error {
