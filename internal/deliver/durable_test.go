@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/vieitesss/recado/internal/addr"
@@ -170,19 +171,36 @@ func TestSendOfAStoredIDSyncsItBeforeSucceeding(t *testing.T) {
 	}
 }
 
-// The directory that holds the state root may not be recado's to open, and that
-// must not stop every first send.
-func TestSendSucceedsWhenTheDirectoryAboveTheStateRootCannotBeOpened(t *testing.T) {
-	f := setup(t, true)
-	f.register(t, "sub-1", deadPID, "")
-	f.watchSyncs(t, func(name string) error {
-		if name == ".." {
-			return os.ErrPermission
-		}
-		return nil
-	})
+// The directory that holds the state root may not be recado's to open, or be on
+// a filesystem that cannot sync a directory, and neither must stop every first
+// send. A failure to sync it still does.
+func TestSendAndTheDirectoryAboveTheStateRoot(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		fails bool
+	}{
+		{err: os.ErrPermission},
+		{err: syscall.EINVAL},
+		{err: syscall.ENOTSUP},
+		{err: syscall.EIO, fails: true},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			f := setup(t, true)
+			f.register(t, "sub-1", deadPID, "")
+			f.watchSyncs(t, func(name string) error {
+				if name == ".." {
+					return &os.PathError{Op: "sync", Path: name, Err: tc.err}
+				}
+				return nil
+			})
 
-	if _, err := f.svc.Deliver(f.envTo(t, sends[0].to, "hi")); err != nil {
-		t.Fatal(err)
+			_, err := f.svc.Deliver(f.envTo(t, sends[0].to, "hi"))
+			if tc.fails && !errors.Is(err, tc.err) {
+				t.Fatalf("Deliver = %v, want %v", err, tc.err)
+			}
+			if !tc.fails && err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
