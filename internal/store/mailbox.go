@@ -647,10 +647,17 @@ func (s *Store) writeReceipts(f *os.File, data []byte) (int, error) {
 	return s.write(f, data)
 }
 
+// tailFile is all TrimTail does with a file, so a test can count what it reads.
+type tailFile interface {
+	io.ReaderAt
+	Stat() (os.FileInfo, error)
+	Truncate(size int64) error
+}
+
 // TrimTail truncates f to its last complete line, so the next append never
 // concatenates onto a record a crashed writer left torn. The caller must hold
 // the file's corresponding lock exclusively.
-func TrimTail(f *os.File) error {
+func TrimTail(f tailFile) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err

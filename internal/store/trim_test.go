@@ -1,21 +1,20 @@
 package store
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-type countedReader struct {
-	r    *bytes.Reader
+type countedFile struct {
+	*os.File
 	read int
 }
 
-func (c *countedReader) ReadAt(p []byte, off int64) (int, error) {
+func (c *countedFile) ReadAt(p []byte, off int64) (int, error) {
 	c.read += len(p)
-	return c.r.ReadAt(p, off)
+	return c.File.ReadAt(p, off)
 }
 
 func TestTrimTailReadsOnlyTheEndOfTheFile(t *testing.T) {
@@ -31,18 +30,6 @@ func TestTrimTailReadsOnlyTheEndOfTheFile(t *testing.T) {
 		{"one torn line longer than one read", long, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := &countedReader{r: bytes.NewReader([]byte(c.data))}
-			end, err := lastLineEnd(r, int64(len(c.data)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if end != int64(len(c.want)) {
-				t.Errorf("lastLineEnd = %d, want %d", end, len(c.want))
-			}
-			if most := len(c.data) - len(c.want) + tailRead; r.read > most {
-				t.Errorf("read %d of %d bytes, want at most %d", r.read, len(c.data), most)
-			}
-
 			path := filepath.Join(t.TempDir(), "records.jsonl")
 			if err := os.WriteFile(path, []byte(c.data), FileMode); err != nil {
 				t.Fatal(err)
@@ -52,8 +39,12 @@ func TestTrimTailReadsOnlyTheEndOfTheFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer f.Close()
-			if err := TrimTail(f); err != nil {
+			counted := &countedFile{File: f}
+			if err := TrimTail(counted); err != nil {
 				t.Fatal(err)
+			}
+			if most := len(c.data) - len(c.want) + tailRead; counted.read > most {
+				t.Errorf("read %d of %d bytes, want at most %d", counted.read, len(c.data), most)
 			}
 			got, err := os.ReadFile(path)
 			if err != nil {
