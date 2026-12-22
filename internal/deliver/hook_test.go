@@ -139,7 +139,7 @@ func TestHookDoesNotHoldDeliveryLockDuringResponse(t *testing.T) {
 	}
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
 	started, resume := make(chan struct{}), make(chan struct{})
-	plan := harness.HookPlan{Event: "turn-end", HoldTurn: true}
+	plan := harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndHold}
 	blocking := func(io.Writer, []store.Message, []store.Message, bool) error {
 		close(started)
 		<-resume
@@ -279,7 +279,7 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 	}
 
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
-	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", StayBusy: true}, io.Discard, false, writeStored); err != nil {
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndBusy}, io.Discard, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	registered, err := f.st.Lookup("worker")
@@ -305,7 +305,7 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", HoldTurn: true}, &out, false, writeStored); err != nil {
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndHold}, &out, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != "waiting\nafter the interrupt\n" {
@@ -315,6 +315,61 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 		if got := f.state(t, "worker", id); got != store.StateRead {
 			t.Errorf("%s state after hold = %q, want %q", id, got, store.StateRead)
 		}
+	}
+}
+
+func TestHookEveryTurnEndValue(t *testing.T) {
+	standard := func(w io.Writer, pushed, stored []store.Message, _ bool) error {
+		_, err := fmt.Fprintf(w, "pushed=%d stored=%d\n", len(pushed), len(stored))
+		return err
+	}
+	block := harness.HookResponse{StopDecision: "block"}
+	for _, tc := range []struct {
+		name     string
+		turnEnd  harness.TurnEnd
+		response harness.HookResponse
+		from     store.AgentState
+		state    store.AgentState
+		message  store.MessageState
+		pushes   int
+		out      string
+	}{
+		{name: "drain and push", turnEnd: harness.TurnEndDrain, from: store.AgentBusy, state: store.AgentIdle, message: store.StateQueued, pushes: 1, out: "pushed=1 stored=0\n"},
+		{name: "hold", turnEnd: harness.TurnEndHold, from: store.AgentBusy, state: store.AgentBusy, message: store.StateRead, out: "pushed=0 stored=1\n"},
+		{name: "stay busy", turnEnd: harness.TurnEndBusy, from: store.AgentIdle, state: store.AgentBusy, message: store.StateStored, out: "pushed=0 stored=0\n"},
+		{name: "idle without draining", turnEnd: harness.TurnEndIdle, from: store.AgentBusy, state: store.AgentIdle, message: store.StateStored, out: "pushed=0 stored=0\n"},
+		// Claude Code's failed turn: --hold asked for a decision, and nothing
+		// is handed over.
+		{name: "idle with a stop decision", turnEnd: harness.TurnEndIdle, response: block, from: store.AgentBusy, state: store.AgentIdle, message: store.StateStored},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, false)
+			f.register(t, "worker", os.Getpid(), tc.from)
+			waiting := f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)
+			if _, err := f.st.Append("worker", waiting, false); err != nil {
+				t.Fatal(err)
+			}
+
+			agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+			plan := harness.HookPlan{Event: "turn-end", TurnEnd: tc.turnEnd, Response: tc.response}
+			var out bytes.Buffer
+			if err := f.svc.Hook(agent, plan, &out, true, standard); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != tc.out {
+				t.Errorf("output = %q, want %q", got, tc.out)
+			}
+			registered, err := f.st.Lookup("worker")
+			if err != nil || registered.State != tc.state {
+				t.Errorf("agent = %+v, %v; want %s", registered, err, tc.state)
+			}
+			if got := f.state(t, "worker", waiting.ID); got != tc.message {
+				t.Errorf("message = %q, want %q", got, tc.message)
+			}
+			if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != tc.pushes {
+				t.Errorf("pushes = %+v, %v; want %d", pushes, err, tc.pushes)
+			}
+		})
 	}
 }
 

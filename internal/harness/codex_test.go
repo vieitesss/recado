@@ -20,22 +20,26 @@ func testCodexHome(t *testing.T) string {
 }
 
 func TestCodexAgentIDIsTheSessionTail(t *testing.T) {
+	codexID := func(thread string) string {
+		id, _ := (&Codex{}).SessionID([]string{"CODEX_THREAD_ID=" + thread})
+		return id
+	}
 	first := "01a2231d-2d78-7922-9df2-27c155547f35"
 	second := "01a2231d-b7a5-75c2-bc9e-e34da12e2b17"
-	if got, want := codexShortID(first), "55547f35"; got != want {
-		t.Errorf("codexShortID(%q) = %q, want %q", first, got, want)
+	if got, want := codexID(first), "55547f35"; got != want {
+		t.Errorf("SessionID(%q) = %q, want %q", first, got, want)
 	}
-	if got, want := codexShortID(second), "a12e2b17"; got != want {
-		t.Errorf("codexShortID(%q) = %q, want %q", second, got, want)
+	if got, want := codexID(second), "a12e2b17"; got != want {
+		t.Errorf("SessionID(%q) = %q, want %q", second, got, want)
 	}
-	if codexShortID(first) == codexShortID(second) {
+	if codexID(first) == codexID(second) {
 		t.Fatal("two sessions sharing a prefix got the same recado id, so one would take the other's mailbox")
 	}
-	if got, want := codexShortID("01A2231D-2D78-7922-9DF2-27C155547F35"), "55547f35"; got != want {
-		t.Errorf("codexShortID of an upper-case id = %q, want the lower-case %q", got, want)
+	if got, want := codexID("01A2231D-2D78-7922-9DF2-27C155547F35"), "55547f35"; got != want {
+		t.Errorf("SessionID of an upper-case id = %q, want the lower-case %q", got, want)
 	}
-	if got, want := codexShortID("  abcd1234  "), "abcd1234"; got != want {
-		t.Errorf("codexShortID of a short id = %q, want %q", got, want)
+	if got, want := codexID("  abcd1234  "), "abcd1234"; got != want {
+		t.Errorf("SessionID of a short id = %q, want %q", got, want)
 	}
 }
 
@@ -221,14 +225,12 @@ const codexSessionInput = `{"session_id":"01a2231d-2d78-7922-9df2-27c155547f35",
 func TestCodexHookPlanForEveryEvent(t *testing.T) {
 	const thread = "01a2231d-2d78-7922-9df2-27c155547f35"
 	cases := []struct {
-		name          string
-		req           HookRequest
-		wantEvent     string
-		wantKeep      bool
-		wantHold      bool
-		wantStayBusy  bool
-		wantSkipDrain bool
-		wantResponse  HookResponse
+		name         string
+		req          HookRequest
+		wantEvent    string
+		wantKeep     bool
+		wantTurnEnd  TurnEnd
+		wantResponse HookResponse
 	}{
 		{
 			name:      "session start",
@@ -250,7 +252,7 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			name:         "stop holds the turn",
 			req:          HookRequest{Event: "turn-end", Hold: true},
 			wantEvent:    "turn-end",
-			wantHold:     true,
+			wantTurnEnd:  TurnEndHold,
 			wantResponse: HookResponse{StopDecision: "block"},
 		},
 		{
@@ -259,10 +261,10 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			wantEvent: "turn-end",
 		},
 		{
-			name:         "interrupt keeps the session busy",
-			req:          HookRequest{Event: "interrupt"},
-			wantEvent:    "turn-end",
-			wantStayBusy: true,
+			name:        "interrupt keeps the session busy",
+			req:         HookRequest{Event: "interrupt"},
+			wantEvent:   "turn-end",
+			wantTurnEnd: TurnEndBusy,
 		},
 	}
 	for _, c := range cases {
@@ -279,14 +281,8 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			if plan.KeepStored != c.wantKeep {
 				t.Errorf("KeepStored = %v, want %v", plan.KeepStored, c.wantKeep)
 			}
-			if plan.HoldTurn != c.wantHold {
-				t.Errorf("HoldTurn = %v, want %v", plan.HoldTurn, c.wantHold)
-			}
-			if plan.StayBusy != c.wantStayBusy {
-				t.Errorf("StayBusy = %v, want %v", plan.StayBusy, c.wantStayBusy)
-			}
-			if plan.SkipDrain != c.wantSkipDrain {
-				t.Errorf("SkipDrain = %v, want %v", plan.SkipDrain, c.wantSkipDrain)
+			if plan.TurnEnd != c.wantTurnEnd {
+				t.Errorf("TurnEnd = %v, want %v", plan.TurnEnd, c.wantTurnEnd)
 			}
 			if plan.Response != c.wantResponse {
 				t.Errorf("Response = %+v, want %+v", plan.Response, c.wantResponse)

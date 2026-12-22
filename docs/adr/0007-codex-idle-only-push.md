@@ -50,7 +50,7 @@ and `Detect` apply this rule. `SessionStart` reads `session_id` from stdin, and
 When a user interrupts an active turn with `Esc`, Codex fires `Interrupt` and
 never runs `Stop`. Without an `Interrupt` hook, nothing records that the turn
 was aborted, so `recado hook codex interrupt` rewrites the hook plan to
-`turn-end` with `StayBusy = true` and prints nothing: the session stays `busy`
+`turn-end` with `TurnEnd = TurnEndBusy` and prints nothing: the session stays `busy`
 until the next `Stop`, with no push attempted.
 
 An interrupted turn is not an ended turn: Codex keeps the thread looking busy

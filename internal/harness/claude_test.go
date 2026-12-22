@@ -309,15 +309,15 @@ func TestClaudeHookReadsTheSessionFromItsInput(t *testing.T) {
 func TestClaudeHookDialect(t *testing.T) {
 	claude := &Claude{}
 	for _, tc := range []struct {
-		name     string
-		req      HookRequest
-		want     HookResponse
-		wantHold bool
+		name    string
+		req     HookRequest
+		want    HookResponse
+		wantEnd TurnEnd
 	}{
-		{"session start", HookRequest{Event: "session-start", Store: true}, HookResponse{}, false},
-		{"turn start", HookRequest{Event: "turn-start"}, HookResponse{}, false},
-		{"stop holds the turn", HookRequest{Event: "turn-end", Hold: true}, HookResponse{StopDecision: "block"}, true},
-		{"stop without --hold", HookRequest{Event: "turn-end"}, HookResponse{}, false},
+		{"session start", HookRequest{Event: "session-start", Store: true}, HookResponse{}, TurnEndDrain},
+		{"turn start", HookRequest{Event: "turn-start"}, HookResponse{}, TurnEndDrain},
+		{"stop holds the turn", HookRequest{Event: "turn-end", Hold: true}, HookResponse{StopDecision: "block"}, TurnEndHold},
+		{"stop without --hold", HookRequest{Event: "turn-end"}, HookResponse{}, TurnEndDrain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.req.Input = strings.NewReader(`{"session_id":"abcd1234"}`)
@@ -325,8 +325,8 @@ func TestClaudeHookDialect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if plan.Response != tc.want || plan.HoldTurn != tc.wantHold {
-				t.Errorf("plan = response %+v hold %v, want response %+v hold %v", plan.Response, plan.HoldTurn, tc.want, tc.wantHold)
+			if plan.Response != tc.want || plan.TurnEnd != tc.wantEnd {
+				t.Errorf("plan = response %+v turn end %v, want response %+v turn end %v", plan.Response, plan.TurnEnd, tc.want, tc.wantEnd)
 			}
 		})
 	}

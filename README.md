@@ -1,6 +1,6 @@
 # recado
 
-Messages between coding agents, delivered as their next turn, across harnesses
+Messages between coding agents, delivered into their sessions, across harnesses
 and machines. No daemon.
 
 **Status:** usable, not stable. The CLI, the envelope format and the state
@@ -10,9 +10,9 @@ release notes.
 ## Why
 
 - **A message arrives as a turn.** recado hands it to the recipient's harness
-  through the harness's own API. Nothing is typed into a terminal, and nothing
-  lands in the middle of a running turn: a busy agent gets it when its turn
-  ends, an idle one is woken.
+  through the harness's own API. Nothing is typed into a terminal. An idle agent
+  is woken; a busy one gets it when its turn ends, except Pi, which gets it
+  inside the running turn.
 - **Send and forget.** `recado send` returning 0 means the message is stored
   and recado owns its delivery. The sender never polls or waits.
 - **Any machine you can reach.** An agent on your laptop can talk to one over
@@ -75,7 +75,7 @@ recado reply 7k2q "Reuse the session helper."
 ```
 
 `ask` does not block: the asking agent ends its turn and the answer arrives as
-its next one. The recipient sees each message as a new turn:
+its next one. The recipient sees each message like this:
 
 ```
 [recado] from subagent-build-4188 · question (id 7k2q)
@@ -150,6 +150,9 @@ success, `1` failure, `2` usage error or unknown address.
   `recado send manager-4123 --kind complete --meta report=out.md "summary"`.
   A harness exports its own address to whatever it spawns; the child ignores it
   and keeps the session it runs in (see [docs/adr/0006](docs/adr/0006-inherited-identity-is-not-yours.md)).
+  A launcher that itself runs inside an agent's session has to unset
+  `RECADO_HARNESS` for the agent it starts, or `RECADO_ADDR` does not name that
+  agent.
 - `--kind` is free text (`message` by default; only `question` changes how the
   message is shown). `--meta k=v` attaches string metadata recado passes
   through untouched.

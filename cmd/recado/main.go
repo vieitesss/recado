@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/agents"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
@@ -91,7 +92,7 @@ type app struct {
 	now        func() time.Time
 	execCmd    func(*osexec.Cmd) error
 	executable func() (string, error)
-	rex        func(...string) ([]byte, error)
+	rex        agents.Rex
 	stopWait   time.Duration // relay.Relay.StopWait
 }
 

@@ -69,7 +69,7 @@ func (c *Claude) SingleSession() bool { return true }
 func DefaultHook(req HookRequest) HookPlan {
 	plan := HookPlan{Event: req.Event, KeepStored: req.Event == "session-start" && req.Store}
 	if req.Event == "turn-end" && req.Hold {
-		plan.HoldTurn = true
+		plan.TurnEnd = TurnEndHold
 		plan.Response = blockHandover
 	}
 	return plan
@@ -92,11 +92,7 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		Prompt    *string `json:"prompt"`
 	}
 	if json.Unmarshal(input, &in) == nil {
-		id := strings.ReplaceAll(in.SessionID, "-", "")
-		if len(id) > 8 {
-			id = id[:8]
-		}
-		if addr.ValidID(id) {
+		if id := shortSessionID(in.SessionID, idHead); addr.ValidID(id) {
 			plan.AgentID = id
 		}
 		switch {
@@ -121,7 +117,7 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 			// Stop does not run for these turns, and Claude Code ignores what
 			// these hooks print. A push would start a turn right after the
 			// user interrupted one, or against a failing API.
-			plan.SkipDrain = true
+			plan.TurnEnd = TurnEndIdle
 		}
 	}
 	return plan, nil

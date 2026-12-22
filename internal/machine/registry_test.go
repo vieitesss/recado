@@ -286,13 +286,13 @@ func TestKindsAreCommandPrefixes(t *testing.T) {
 
 func TestDefaultPathFollowsXDG(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/xdg")
-	if got, err := DefaultPath(); err != nil || got != "/xdg/recado/machines.toml" {
-		t.Errorf("DefaultPath() = %q, %v", got, err)
+	if got, err := defaultPath(); err != nil || got != "/xdg/recado/machines.toml" {
+		t.Errorf("defaultPath() = %q, %v", got, err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "/home/u")
-	if got, err := DefaultPath(); err != nil || got != "/home/u/.config/recado/machines.toml" {
-		t.Errorf("DefaultPath() = %q, %v", got, err)
+	if got, err := defaultPath(); err != nil || got != "/home/u/.config/recado/machines.toml" {
+		t.Errorf("defaultPath() = %q, %v", got, err)
 	}
 }
 
