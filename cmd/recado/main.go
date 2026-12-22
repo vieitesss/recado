@@ -211,7 +211,7 @@ func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
 	}
 	ag.Endpoint = endpoint
 	ag.Token = token
-	_ = st.Register(ag)
+	_ = st.Rewrite(ag)
 }
 
 func canRefreshEndpoint(ag store.Agent, harnessName, endpoint, token string) bool {

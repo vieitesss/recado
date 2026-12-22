@@ -456,8 +456,8 @@ func TestAgentsJSONShowsCWD(t *testing.T) {
 		t.Fatal(err)
 	}
 	records := map[string]string{
-		"with-cwd": `{"harness":"fake","endpoint":"/secret/endpoint.sock","token":"secret-token","pid":1,"cwd":"/work/tree","started":"2026-01-01T00:00:00Z"}`,
-		"old":      `{"harness":"fake","endpoint":"/secret/endpoint.sock","token":"secret-token","pid":1,"started":"2026-01-01T00:00:00Z"}`,
+		"with-cwd": `{"harness":"fake","endpoint":"/secret/endpoint.sock","token":"secret-token","pid":1,"cwd":"/work/tree"}`,
+		"old":      `{"harness":"fake","endpoint":"/secret/endpoint.sock","token":"secret-token","pid":1}`,
 	}
 	for id, record := range records {
 		if err := os.WriteFile(filepath.Join(agentsDir, id+".json"), []byte(record), 0o600); err != nil {
