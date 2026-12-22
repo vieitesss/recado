@@ -655,14 +655,19 @@ const tailRead = 4096
 // lastLineEnd is the offset just past the last newline in r's first size bytes,
 // or zero when they hold none.
 func lastLineEnd(r io.ReaderAt, size int64) (int64, error) {
-	if size == 0 {
-		return 0, nil
+	buf := make([]byte, tailRead)
+	for end := size; end > 0; {
+		start := max(end-tailRead, 0)
+		chunk := buf[:end-start]
+		if _, err := r.ReadAt(chunk, start); err != nil {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(chunk, '\n'); i >= 0 {
+			return start + int64(i) + 1, nil
+		}
+		end = start
 	}
-	data := make([]byte, size)
-	if _, err := r.ReadAt(data, 0); err != nil {
-		return 0, err
-	}
-	return int64(bytes.LastIndexByte(data, '\n') + 1), nil
+	return 0, nil
 }
 
 func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
