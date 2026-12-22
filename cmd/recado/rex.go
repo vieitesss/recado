@@ -92,6 +92,17 @@ func (a *app) rexBlockSessions(list []store.Agent) map[string]rexSession {
 	return out
 }
 
+// recordRexSession fills in the Rex session when the environment named only the
+// block. It runs `rex`, so only a registration pays for it.
+func (a *app) recordRexSession(ag *store.Agent) {
+	if ag.RexSession != "" || ag.RexBlock == "" {
+		return
+	}
+	if s, ok := a.rexBlockSession(ag.RexBlock); ok {
+		ag.RexSession = s.ID
+	}
+}
+
 // rexBlockSession is the Rex session containing block, through
 // `rex session inspect`, which accepts a block wherever a session goes.
 func (a *app) rexBlockSession(block string) (rexSession, bool) {
