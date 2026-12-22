@@ -15,7 +15,7 @@ func BenchmarkLive5000(b *testing.B) {
 		entry Agent
 	}{
 		{"gone", Agent{PID: deadPID, ProcStart: "an-earlier-process"}},
-		{"running", Agent{PID: self, ProcStart: processStartID(self)}},
+		{"running", Agent{PID: self, ProcStart: ProcessStartID(self)}},
 		{"running-without-identifier", Agent{PID: self, Started: time.Now()}},
 	} {
 		agents := make([]Agent, 5000)

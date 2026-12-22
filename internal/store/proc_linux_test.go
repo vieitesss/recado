@@ -18,8 +18,8 @@ func TestProcessStartIsTheBootAndTheTicksSinceIt(t *testing.T) {
 	// The test binary's name holds no space, so starttime is simply the 22nd field.
 	want := strings.TrimSpace(string(boot)) + ":" + strings.Fields(string(stat))[21]
 
-	if got := processStartID(os.Getpid()); got != want {
-		t.Errorf("processStartID = %q, want %q", got, want)
+	if got := ProcessStartID(os.Getpid()); got != want {
+		t.Errorf("ProcessStartID = %q, want %q", got, want)
 	}
 }
 

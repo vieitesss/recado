@@ -21,10 +21,10 @@ var bootID = sync.OnceValue(func() string {
 	return strings.TrimSpace(string(data))
 })
 
-// processStartID identifies the start of process pid for as long as it runs, or
+// ProcessStartID identifies the start of process pid for as long as it runs, or
 // is empty if the OS will not say. It is the boot and the ticks since it: unlike
 // a wall-clock time, neither moves when the clock is stepped.
-func processStartID(pid int) string {
+func ProcessStartID(pid int) string {
 	ticks, ok := startTicks(pid)
 	if !ok || bootID() == "" {
 		return ""
