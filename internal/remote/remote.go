@@ -97,11 +97,19 @@ func decode(machineName, operation string, data []byte, out any) error {
 	return nil
 }
 
-// Delivered is the remote machine's record of one delivered Envelope.
+// Delivered is one delivered Envelope as recado's --json output reports it. To
+// is the recipient as addressed on the machine that printed it.
 type Delivered struct {
-	Short  string
-	Pushed bool
-	Gone   bool
+	ID     string `json:"id"`
+	Short  string `json:"short"`
+	To     string `json:"to"`
+	Pushed bool   `json:"pushed"`
+	Gone   bool   `json:"gone,omitempty"`
+}
+
+// DeliverResponse is what `recado deliver --json` prints.
+type DeliverResponse struct {
+	Delivered []Delivered `json:"delivered"`
 }
 
 // Deliver sends env to machine as the local agent in from and checks the
@@ -131,15 +139,7 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 	if err != nil {
 		return Delivered{}, err
 	}
-	var response struct {
-		Delivered []struct {
-			ID     string `json:"id"`
-			Short  string `json:"short"`
-			To     string `json:"to"`
-			Pushed bool   `json:"pushed"`
-			Gone   bool   `json:"gone"`
-		} `json:"delivered"`
-	}
+	var response DeliverResponse
 	if err := decode(machineName, "deliver", out, &response); err != nil {
 		return Delivered{}, err
 	}
@@ -153,7 +153,7 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 	if delivered, err := addr.Parse(r.To); err != nil || !delivered.IsLocal() {
 		return Delivered{}, fmt.Errorf("machine %q: invalid deliver response", machineName)
 	}
-	return Delivered{Short: r.Short, Pushed: r.Pushed, Gone: r.Gone}, nil
+	return r, nil
 }
 
 // Validate reports whether machine is configured and its transport has a

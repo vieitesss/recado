@@ -373,19 +373,11 @@ func printJSON(w io.Writer, v any) error {
 	return err
 }
 
-type sent struct {
-	ID     string `json:"id"`
-	Short  string `json:"short"`
-	To     string `json:"to"`
-	Pushed bool   `json:"pushed"`
-	Gone   bool   `json:"gone,omitempty"`
+func view(res deliver.Result) remote.Delivered {
+	return remote.Delivered{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), Pushed: res.Pushed, Gone: res.Gone}
 }
 
-func view(res deliver.Result) sent {
-	return sent{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), Pushed: res.Pushed, Gone: res.Gone}
-}
-
-func printSent(cmd *cobra.Command, r sent) error {
+func printSent(cmd *cobra.Command, r remote.Delivered) error {
 	if jsonFlag(cmd) {
 		return printJSON(cmd.OutOrStdout(), r)
 	}
