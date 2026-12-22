@@ -162,7 +162,7 @@ func (s *Store) RetireOthers(pid int, harnessName, keepID string) error {
 	return nil
 }
 
-// DamagedError reports a registry file that is there but cannot be read or
+// DamagedError reports a registry entry that is there but cannot be read or
 // parsed. It concerns that one agent only.
 type DamagedError struct{ Err error }
 
@@ -181,9 +181,7 @@ func (s *Store) Lookup(id string) (Agent, error) {
 		return Agent{}, fmt.Errorf("%w: %s", ErrUnknownAgent, id)
 	}
 	if err != nil {
-		// A file that can be seen but not opened is damaged; a directory that
-		// cannot be searched is not.
-		if _, serr := os.Stat(path); serr == nil && errors.Is(err, os.ErrPermission) {
+		if damagedEntry(path, err) {
 			return Agent{}, &DamagedError{err}
 		}
 		return Agent{}, err
@@ -196,8 +194,28 @@ func (s *Store) Lookup(id string) (Agent, error) {
 	return a, nil
 }
 
+// damagedEntry reports whether err, from reading the registry entry at path,
+// will come back until that entry is repaired. An error that may pass, or one
+// that comes from the registry directory, is not damage.
+func damagedEntry(path string, err error) bool {
+	var stat func(string) (os.FileInfo, error)
+	switch {
+	case errors.Is(err, syscall.EISDIR):
+		return true
+	case errors.Is(err, os.ErrPermission):
+		stat = os.Stat
+	case errors.Is(err, syscall.ELOOP):
+		stat = os.Lstat
+	default:
+		return false
+	}
+	// The entry is out of reach when its directory cannot be searched or loops.
+	_, serr := stat(path)
+	return serr == nil
+}
+
 // List returns every registered agent, sorted by id, live or gone. An agent
-// whose file is damaged is left out and its *DamagedError is in damaged.
+// whose entry is damaged is left out and its *DamagedError is in damaged.
 func (s *Store) List() (agents []Agent, damaged []error, err error) {
 	entries, err := os.ReadDir(filepath.Join(s.root, "agents"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -209,7 +227,7 @@ func (s *Store) List() (agents []Agent, damaged []error, err error) {
 	agents = make([]Agent, 0, len(entries))
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), ".json")
-		if e.IsDir() || !ok || !addr.ValidID(name) {
+		if !ok || !addr.ValidID(name) {
 			continue
 		}
 		a, err := s.Lookup(name)
