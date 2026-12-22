@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1093,6 +1094,82 @@ func TestInboxAsUnregisteredIDReadsItsMailbox(t *testing.T) {
 	}](t, mustExec(t, a, "", "inbox", "--peek", "--as", "sub-9", "--json"))
 	if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "hi" {
 		t.Errorf("inbox --as sub-9 = %+v, want the message stored for the unregistered id", inbox.Messages)
+	}
+}
+
+func TestInboxAsUnknownIDCreatesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		caller string
+		args   []string
+	}{
+		{"claiming", "manager", []string{"inbox", "--as", "typo"}},
+		{"peeking", "manager", []string{"inbox", "--peek", "--as", "typo"}},
+		{"caller without identity", "", []string{"inbox", "--as", "typo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			namedAgent(t, a, "sub-4123", "sb", "/work/one", os.Getpid())
+			t.Setenv("RECADO_ADDR", tc.caller)
+			before := tree(t, a.Root)
+
+			_, err := exec(t, a, "", tc.args...)
+			if exitCode(err) != 2 || !errors.Is(err, store.ErrUnknownAgent) {
+				t.Errorf("recado %s: exit %d, want 2 with unknown agent (%v)", strings.Join(tc.args, " "), exitCode(err), err)
+			}
+			if after := tree(t, a.Root); !slices.Equal(before, after) {
+				t.Errorf("state = %v, want it unchanged from %v", after, before)
+			}
+		})
+	}
+}
+
+func tree(t *testing.T, root string) []string {
+	t.Helper()
+	var paths []string
+	err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+		paths = append(paths, path)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
+}
+
+func TestInboxAsOwnEmptyMailboxIsReadable(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	namedAgent(t, a, "manager-1", "", "/work/one", deadPID)
+	namedAgent(t, a, "manager-2", "", "/work/two", deadPID)
+	for _, own := range []string{"manager", "solo"} {
+		t.Setenv("RECADO_ADDR", own)
+		if out := mustExec(t, a, "", "inbox", "--as", own, "--json"); strings.Contains(out, "envelope") {
+			t.Errorf("inbox --as %s = %q, want no messages", own, out)
+		}
+	}
+}
+
+func TestInboxAsAMailboxWithoutAnEntryWinsOverSeveralGoneMatches(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	namedAgent(t, a, "sub-4123", "", "/work/one", deadPID)
+	namedAgent(t, a, "sub-4188", "", "/work/two", deadPID)
+	env, err := envelope.New(addr.Local("manager"), addr.Local("sub-4"), envelope.KindMessage, "hi", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Append("sub-4", env); err != nil {
+		t.Fatal(err)
+	}
+
+	inbox := decode[struct {
+		Messages []message `json:"messages"`
+	}](t, mustExec(t, a, "", "inbox", "--peek", "--as", "sub-4", "--json"))
+	if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "hi" {
+		t.Errorf("inbox --as sub-4 = %+v, want its stored message", inbox.Messages)
 	}
 }
 
