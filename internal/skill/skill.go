@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/vieitesss/recado/internal/atomicfile"
 )
 
 // Guide is the text `recado skill` prints for agents.
@@ -72,8 +74,8 @@ func (f File) Inspect() (State, error) {
 	}
 }
 
-// Install writes f, replacing an outdated copy. It refuses to overwrite a file
-// recado did not write.
+// Install writes f whole, replacing an outdated copy, through f.Path if that is
+// a symlink. It refuses to overwrite a file recado did not write.
 func (f File) Install() error {
 	state, err := f.Inspect()
 	if err != nil {
@@ -85,7 +87,7 @@ func (f File) Install() error {
 	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(f.Path, f.Content, f.Mode)
+	return atomicfile.Write(atomicfile.Target(f.Path), f.Content, f.Mode)
 }
 
 // Remove deletes f, leaving a file recado did not write. It reports whether it
