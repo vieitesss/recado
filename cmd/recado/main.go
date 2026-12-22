@@ -390,9 +390,7 @@ func printSent(cmd *cobra.Command, r sent) error {
 		return printJSON(cmd.OutOrStdout(), r)
 	}
 	if r.Gone {
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is gone; the message waits for a new session\n", r.To); err != nil {
-			return err
-		}
+		remark(cmd, "note: %s is gone; the message waits for a new session\n", r.To)
 	}
 	_, err := fmt.Fprintln(cmd.OutOrStdout(), r.Short)
 	return err

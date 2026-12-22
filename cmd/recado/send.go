@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -116,13 +119,22 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 func printDelivered(cmd *cobra.Command, res deliver.Result, err error) error {
 	var enrollment *relay.EnrollError
 	if errors.As(err, &enrollment) {
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", enrollment); err != nil {
-			return err
-		}
+		remark(cmd, "warning: %v\n", enrollment)
 	} else if err != nil {
 		return err
 	}
 	return printSent(cmd, view(res))
+}
+
+// remark writes to stderr about a message already delivered, so failing to
+// write it changes nothing.
+func remark(cmd *cobra.Command, format string, args ...any) {
+	// Unless someone listens for it, SIGPIPE from a write to stderr kills the
+	// process.
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	defer signal.Stop(pipe)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), format, args...)
 }
 
 func (a *app) newDeliverCmd() *cobra.Command {

@@ -123,22 +123,36 @@ func sendWithoutRelay(t *testing.T) (local *app, remoteStore *store.Store) {
 	return local, remoteStore
 }
 
-func TestDeliveredSendSucceedsWhenItsWarningCannotBeWritten(t *testing.T) {
-	local, remoteStore := sendWithoutRelay(t)
-	root := newRootCmd(local)
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(brokenWriter{syscall.ENOSPC})
-	root.SetArgs([]string{"send", "rpi/worker", "hello"})
-	if err := root.Execute(); err != nil {
-		t.Fatalf("send after delivery: %v", err)
-	}
-	messages, err := remoteStore.Messages("worker")
-	if err != nil || len(messages) != 1 {
-		t.Fatalf("remote messages = %+v, %v", messages, err)
-	}
-	if got, want := out.String(), messages[0].Short+"\n"; got != want {
-		t.Errorf("stdout = %q, want %q", got, want)
+// The worker has no live session, so the send also has a note that it is gone.
+func TestDeliveredSendSucceedsWhenStderrCannotBeWritten(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start func(string) error
+	}{
+		{"warning and note", nil},
+		{"note only", testRelayStarter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local, remoteStore := sendWithoutRelay(t)
+			if tc.start != nil {
+				local.startRelay = tc.start
+			}
+			root := newRootCmd(local)
+			var out bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(brokenWriter{syscall.ENOSPC})
+			root.SetArgs([]string{"send", "rpi/worker", "hello"})
+			if err := root.Execute(); err != nil {
+				t.Fatalf("send after delivery: %v", err)
+			}
+			messages, err := remoteStore.Messages("worker")
+			if err != nil || len(messages) != 1 {
+				t.Fatalf("remote messages = %+v, %v", messages, err)
+			}
+			if got, want := out.String(), messages[0].Short+"\n"; got != want {
+				t.Errorf("stdout = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
