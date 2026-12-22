@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,5 +67,157 @@ func TestShimsKeepTextSplitAcrossSocketReadsIntact(t *testing.T) {
 				t.Error("a long non-ASCII message did not arrive identical")
 			}
 		})
+	}
+}
+
+// runShimWithRecado runs a scenario against the real recado binary, on state of
+// its own.
+func runShimWithRecado(t *testing.T, shim shimUnderTest, scenario string) map[string]any {
+	t.Helper()
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	return runShimIn(t, root, shim.file, shim.body, shim.runner, map[string]string{
+		"SCENARIO":        scenario,
+		"XDG_CONFIG_HOME": filepath.Join(root, "config"),
+		"PATH":            bin + ":/usr/bin:/bin",
+	}, 30*time.Second)
+}
+
+// assertDeliveredOnce wants a push recado gave up on to reach the session once,
+// and recado to end with the message handed over.
+func assertDeliveredOnce(t *testing.T, got map[string]any, turns int) {
+	t.Helper()
+	if got["pushed"] != false {
+		t.Fatalf("the first push = %v, want recado to have stopped waiting for it", got["pushed"])
+	}
+	if turns != 1 {
+		t.Errorf("the session received %d turns, want the message once", turns)
+	}
+	if status, _ := got["status"].(string); !strings.HasSuffix(status, " queued") {
+		t.Errorf("recado status = %q, want the message handed over", status)
+	}
+}
+
+func TestOpenCodeDeliversOnceAPushThatTimedOut(t *testing.T) {
+	for name, scenario := range map[string]string{
+		"waiting in the queue":      "lateQueued",
+		"with its prompt under way": "lateSubmitting",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := runShimWithRecado(t, shimsUnderTest()[1], scenario)
+			turns, _ := got["b"].(float64)
+			assertDeliveredOnce(t, got, int(turns))
+		})
+	}
+}
+
+// Pi submits a push as it reads it, so a push can only time out before the
+// shim has read the frame.
+func TestPiDeliversOnceAPushThatTimedOut(t *testing.T) {
+	got := runShimWithRecado(t, shimsUnderTest()[0], "lateStalled")
+	sends, _ := got["sends"].([]any)
+	assertDeliveredOnce(t, got, len(sends))
+}
+
+func TestShimsDeliverOnceARepeatFromThePendingList(t *testing.T) {
+	env := func(scenario, id, hold string) map[string]string {
+		return map[string]string{
+			"SCENARIO":      scenario,
+			"HOLD":          hold,
+			"FAKE_RECADO":   "pending",
+			"PENDING_EVENT": "turn-end",
+			"PENDING":       `{"pushed":[],"pending":[{"id":"` + id + `","text":"the same message"}]}`,
+		}
+	}
+	for _, hold := range []string{"waiting", "submitting"} {
+		t.Run("opencode "+hold, func(t *testing.T) {
+			got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, env("latePending", "ID-B", hold), 30*time.Second)
+			if got["b"] != 1.0 {
+				t.Errorf("the session received %v turns, want the message once", got["b"])
+			}
+		})
+	}
+	t.Run("pi", func(t *testing.T) {
+		got := runShim(t, "recado.ts", Extension(), piRunner, env("latePending", "ID-1", ""), 30*time.Second)
+		if sends, _ := got["sends"].([]any); len(sends) != 1 {
+			t.Errorf("the session received %v, want the message once", sends)
+		}
+	})
+}
+
+func TestShimsDeliverARefusedMessageOnALaterAttempt(t *testing.T) {
+	for _, hold := range []string{"waiting", "submitting"} {
+		t.Run("opencode "+hold, func(t *testing.T) {
+			got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner,
+				map[string]string{"SCENARIO": "refusedRepeat", "HOLD": hold}, 30*time.Second)
+			replies, _ := got["replies"].([]any)
+			for _, reply := range replies {
+				if text, _ := reply.(string); !strings.Contains(text, `"ok":false`) {
+					t.Errorf("the answers to a refused message and its repeat = %v, want two refusals", replies)
+				}
+			}
+			if got["later"] != `{"ok":true}` || got["b"] != 1.0 {
+				t.Errorf("the later attempt = %v after %v turns, want it delivered once", got["later"], got["b"])
+			}
+		})
+	}
+	t.Run("pi", func(t *testing.T) {
+		got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{"SCENARIO": "refusedRetry"}, 30*time.Second)
+		if refused, _ := got["refused"].(string); !strings.Contains(refused, `"ok":false`) {
+			t.Errorf("the answer during compaction = %v, want a refusal", got["refused"])
+		}
+		if sends, _ := got["sends"].([]any); got["later"] != `{"ok":true}` || len(sends) != 1 {
+			t.Errorf("the later attempt = %v with %v, want it delivered once", got["later"], sends)
+		}
+	})
+}
+
+func TestShimsGiveARepeatTheFirstCopysOutcome(t *testing.T) {
+	for _, hold := range []string{"waiting", "submitting"} {
+		t.Run("opencode "+hold, func(t *testing.T) {
+			got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner,
+				map[string]string{"SCENARIO": "repeat", "HOLD": hold}, 30*time.Second)
+			if got["first"] != `{"ok":true}` || got["second"] != `{"ok":true}` || got["b"] != 1.0 {
+				t.Errorf("answers = %v and %v with %v turns, want both accepted and one turn", got["first"], got["second"], got["b"])
+			}
+		})
+	}
+	// What waits in Pi is a message the hook handed over while Pi could not
+	// take it.
+	t.Run("pi waiting", func(t *testing.T) {
+		got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{
+			"SCENARIO":      "repeatWaiting",
+			"FAKE_RECADO":   "pending",
+			"PENDING_EVENT": "session-start",
+			"PENDING":       `{"pushed":[],"pending":[{"id":"ID-1","text":"for Pi"}]}`,
+		}, 30*time.Second)
+		if refused, _ := got["refused"].(string); !strings.Contains(refused, `"ok":false`) {
+			t.Errorf("the answer while Pi could not take it = %v, want a refusal", got["refused"])
+		}
+		if sends, _ := got["sends"].([]any); got["later"] != `{"ok":true}` || len(sends) != 1 {
+			t.Errorf("the later attempt = %v with %v, want the message once", got["later"], sends)
+		}
+	})
+}
+
+func TestOpenCodeDeliversAQueuedMessageWhoseSenderIsGone(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{"SCENARIO": "senderGone"}, 30*time.Second)
+	if got["b"] != 1.0 {
+		t.Errorf("the session received %v turns, want the message once", got["b"])
+	}
+}
+
+// recado counts a message in a pending list as handed over and will not push it
+// again, so a refusal must not drop the queued copy.
+func TestOpenCodeKeepsARefusedMessageThePendingListTookOver(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "refusedHandedOver",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "turn-end",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-B","text":"for B"}]}`,
+	}, 30*time.Second)
+	if got["b"] != 1.0 {
+		t.Errorf("the session received %v turns, want the message once", got["b"])
 	}
 }

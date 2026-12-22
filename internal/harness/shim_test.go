@@ -38,6 +38,7 @@ turnend) if [ "$3" = "turn-end" ]; then printf '{"pushed":[],"pending":[{"text":
 fail) echo "recado: the state directory is not writable" >&2; exit 2 ;;
 empty) ;;
 garbage) printf 'not json\n' ;;
+pending) if [ "$3" = "$PENDING_EVENT" ]; then printf '%s\n' "$PENDING"; else printf '{"pushed":[],"pending":[]}\n'; fi ;;
 hang) exec sleep 60 ;;
 *) printf '{"pushed":[],"pending":[]}\n' ;;
 esac
@@ -119,6 +120,7 @@ func runShimIn(t *testing.T, root, shimName string, shim []byte, runner string, 
 
 const piRunner = dialJS + `
 import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 
@@ -152,6 +154,15 @@ const result = (value) => console.log("RESULT " + JSON.stringify(value));
 
 const sockPath = process.env.RECADO_STATE_DIR + "/run/pi-" + process.pid + ".sock";
 const push = (text) => dial(sockPath, frameLine({ text })).reply;
+
+// recado runs the real CLI as a sender would. It stops this event loop, and
+// so the shim, until the command has ended.
+function recado(...args) {
+	const run = spawnSync("recado", args, { encoding: "utf8", env: { ...process.env, RECADO_ADDR: "sender", RECADO_HARNESS: "pi" } });
+	if (run.status !== 0) throw new Error("recado " + args.join(" ") + ": " + run.stderr);
+	return run.stdout;
+}
+const dialMessage = () => dial(sockPath, frameLine({ id: "ID-1", text: "for Pi" }));
 
 extension(pi);
 const runDir = process.env.RECADO_STATE_DIR + "/run";
@@ -208,6 +219,47 @@ switch (scenario) {
 		await dial(sockPath, ...splitInsideEuro({ text: "split € here" })).reply;
 		await push(longText);
 		result({ split: sends[0]?.text, long: sends[1]?.text === longText });
+		break;
+	}
+	case "lateStalled": {
+		const ctx = ctxFor("a-session");
+		await fire("session_start", ctx);
+		// The shim has not read the frame when recado stops waiting for it.
+		const sent = JSON.parse(recado("send", "a-session", "for Pi", "--json"));
+		await settle();
+		await fire("agent_end", ctx); // recado drains the message again
+		await settle();
+		result({ pushed: sent.pushed, sends, status: recado("status", sent.short).trim() });
+		break;
+	}
+	case "latePending": {
+		const ctx = ctxFor("a-session");
+		await fire("session_start", ctx);
+		const late = dialMessage();
+		await settle();
+		late.hangUp();
+		await fire("agent_end", ctx); // pending lists the same message
+		result({ sends });
+		break;
+	}
+	case "refusedRetry": {
+		const ctx = ctxFor("a-session");
+		await fire("session_start", ctx);
+		compacting = true;
+		const refused = await dialMessage().reply;
+		compacting = false;
+		const later = await dialMessage().reply;
+		result({ refused, later, sends });
+		break;
+	}
+	case "repeatWaiting": {
+		const ctx = ctxFor("a-session");
+		compacting = true;
+		await fire("session_start", ctx); // pending lists the message, which waits
+		const refused = await dialMessage().reply;
+		compacting = false;
+		const later = await dialMessage().reply;
+		result({ refused, later, sends });
 		break;
 	}
 	case "compaction": {
