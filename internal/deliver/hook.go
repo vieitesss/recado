@@ -66,7 +66,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		}
 		drained, err = s.drain(id)
 		if err == nil && plan.KeepStored && len(drained.Stored) > 0 {
-			_ = s.release(id, drained.Stored)
+			_, _ = s.release(id, drained.Stored)
 			drained.Stored = nil
 		}
 	case "turn-start":
@@ -97,7 +97,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		return err
 	}
 	if err := writeHookResponse(plan, out, drained, json, standard); err != nil {
-		_ = s.release(id, drained.Stored)
+		_, _ = s.release(id, drained.Stored)
 		return err
 	}
 	if plan.HoldTurn && len(drained.Stored) > 0 {
@@ -210,6 +210,10 @@ func (s *Service) register(agent store.Agent, goesOn bool) error {
 	return s.Store.Register(agent)
 }
 
+// ensureHookAgent registers the agent a turn hook names when no session start
+// did. Configure is slow (it runs rex), so it runs before the delivery lock is
+// taken; a record made in the meantime is kept, and checked as Hook checked the
+// one it found.
 func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent) error) error {
 	_, err := s.Store.Lookup(agent.ID)
 	if err == nil {
@@ -223,5 +227,17 @@ func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent
 			return err
 		}
 	}
-	return s.Store.Register(agent)
+	release, err := s.Store.LockDelivery(agent.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = s.Store.Lookup(agent.ID)
+	if errors.Is(err, store.ErrUnknownAgent) {
+		return s.Store.Register(agent)
+	}
+	if err != nil {
+		return err
+	}
+	return s.refuseForeignAgent(agent)
 }
