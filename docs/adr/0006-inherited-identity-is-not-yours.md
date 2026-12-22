@@ -19,8 +19,8 @@ Three rules keep an agent's identity with the harness that hosts its session:
    OpenCode run `recado hook` themselves and pass their session's id that way.
    The harnesses installed through their settings file (`claude`, `codex`,
    `agy`) run hooks in the environment they started with, so there the pair is
-   always inherited. Commands inside a session are unaffected, because the
-   session's own pair overrides the parent's.
+   always inherited. Commands inside a session are read as before, by rules 2
+   and 3; `codex` and `agy` export no pair of their own to them.
 2. `recado whoami` asks the harnesses that natively recognise the session
    first, leaving out the harness the environment names. When one of them
    reports the session, its id is the answer; otherwise `RECADO_ADDR` stands.
