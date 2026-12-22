@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/harness"
+	"github.com/vieitesss/recado/internal/store"
 )
 
 func newClaudeApp(t *testing.T) *app {
@@ -378,5 +379,204 @@ func TestClaudeHooksFindTheAgentInTheirOwnInput(t *testing.T) {
 	got := mustExec(t, a, input, "hook", "claude", "turn-end", "--hold")
 	if !strings.Contains(got, "held while busy") {
 		t.Errorf("Stop = %q, want the message waiting for the turn to end", got)
+	}
+}
+
+const claudeSession = `"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee"`
+
+func claudeEntry(t *testing.T, a *app, id string) store.Agent {
+	t.Helper()
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.Lookup(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agent
+}
+
+func sendTo(t *testing.T, a *app, id, body string) string {
+	t.Helper()
+	t.Setenv("RECADO_ADDR", "asker")
+	short := strings.Fields(mustExec(t, a, "", "send", id, body))[0]
+	t.Setenv("RECADO_ADDR", id)
+	return short
+}
+
+func wantStatus(t *testing.T, a *app, short, state string) {
+	t.Helper()
+	if got := strings.TrimSpace(mustExec(t, a, "", "status", short)); got != short+" "+state {
+		t.Errorf("status = %q, want %s", got, state)
+	}
+}
+
+// Claude Code runs SessionStart again after it compacts a session's context, in
+// the middle of a turn or between turns.
+func TestClaudeCompactionChangesNeitherStateNorMailbox(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		busy bool
+		want store.AgentState
+	}{
+		{"mid-turn", true, store.AgentBusy},
+		{"between turns", false, store.AgentIdle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newClaudeApp(t)
+			t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+			t.Setenv("RECADO_ADDR", "worker")
+			mustExec(t, a, "", "hook", "claude", "session-start")
+			if tc.busy {
+				mustExec(t, a, "", "hook", "claude", "turn-start")
+			}
+			// The session has no inbox yet, so this is stored even while idle.
+			short := sendTo(t, a, "worker", "waiting")
+			before := claudeEntry(t, a, "worker")
+
+			envFile := filepath.Join(t.TempDir(), "env")
+			t.Setenv("CLAUDE_ENV_FILE", envFile)
+			t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", listenDrainingInbox(t))
+			compact := `{` + claudeSession + `,"hook_event_name":"SessionStart","source":"compact"}`
+			out := mustExec(t, a, compact, "hook", "claude", "session-start", "--store", "--json")
+			report := decode[struct {
+				Pushed []string  `json:"pushed"`
+				Stored []message `json:"pending"`
+			}](t, out)
+			if len(report.Pushed) != 0 || len(report.Stored) != 0 {
+				t.Errorf("compaction reported %s, want nothing pushed or stored", out)
+			}
+			wantStatus(t, a, short, "stored")
+			after := claudeEntry(t, a, "worker")
+			if after.State != tc.want || after.StateTS != before.StateTS {
+				t.Errorf("state = %s at %s, want %s at %s", after.State, after.StateTS, tc.want, before.StateTS)
+			}
+			want := "export RECADO_ADDR=worker\nexport RECADO_HARNESS=claude\n"
+			if got, err := os.ReadFile(envFile); err != nil || string(got) != want {
+				t.Errorf("session env file = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}
+
+// A compaction is no report that the turn is over, so a session recado first
+// hears of from one must not be pushed to.
+func TestClaudeCompactionOfAnUnknownSessionIsNotIdle(t *testing.T) {
+	a := newClaudeApp(t)
+	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", listenDrainingInbox(t))
+	t.Setenv("RECADO_ADDR", "worker")
+	compact := `{` + claudeSession + `,"hook_event_name":"SessionStart","source":"compact"}`
+	mustExec(t, a, compact, "hook", "claude", "session-start", "--store")
+
+	wantStatus(t, a, sendTo(t, a, "worker", "mid-turn"), "stored")
+}
+
+// Stop does not run for these turns, so their own hooks end them.
+func TestClaudeInterruptedAndFailedTurnsRecordIdle(t *testing.T) {
+	for event, fields := range map[string]string{
+		"StopFailure": `"error":"rate_limit"`,
+		"Interrupt":   `"source":"user","reason":"stop"`,
+	} {
+		t.Run(event, func(t *testing.T) {
+			a := newClaudeApp(t)
+			t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+			t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", listenDrainingInbox(t))
+			t.Setenv("RECADO_ADDR", "worker")
+			mustExec(t, a, "", "hook", "claude", "session-start")
+			mustExec(t, a, "", "hook", "claude", "turn-start")
+			waiting := sendTo(t, a, "worker", "waiting")
+
+			input := `{` + claudeSession + `,"hook_event_name":"` + event + `",` + fields + `}`
+			if out := mustExec(t, a, input, "hook", "claude", "turn-end"); out != "" {
+				t.Errorf("%s hook wrote %q, want nothing: Claude Code ignores it", event, out)
+			}
+			wantStatus(t, a, waiting, "stored")
+			if got := claudeEntry(t, a, "worker").State; got != store.AgentIdle {
+				t.Errorf("state = %s, want idle", got)
+			}
+			wantStatus(t, a, sendTo(t, a, "worker", "after"), "queued")
+		})
+	}
+}
+
+// Compaction can be the first hook recado hears from a new process of a session.
+func TestClaudeCompactionRecordsTheProcessItRunsIn(t *testing.T) {
+	for _, state := range []store.AgentState{store.AgentBusy, store.AgentIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			a := newClaudeApp(t)
+			t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+			t.Setenv("RECADO_ADDR", "worker")
+			mustExec(t, a, "", "hook", "claude", "session-start")
+			want := claudeEntry(t, a, "worker")
+
+			st, err := a.store()
+			if err != nil {
+				t.Fatal(err)
+			}
+			gone := want
+			gone.PID, gone.ProcStart = 1<<30, "gone"
+			gone.Endpoint, gone.Token = "gone.sock", "gone-token"
+			gone.State = state
+			if err := st.Rewrite(gone); err != nil {
+				t.Fatal(err)
+			}
+
+			sock := listenDrainingInbox(t)
+			t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", sock)
+			t.Setenv("CLAUDE_CODE_MESSAGING_TOKEN", "new-token")
+			compact := `{` + claudeSession + `,"hook_event_name":"SessionStart","source":"compact"}`
+			mustExec(t, a, compact, "hook", "claude", "session-start", "--store")
+
+			got := claudeEntry(t, a, "worker")
+			if got.PID != want.PID || got.ProcStart != want.ProcStart || got.Endpoint != sock || got.Token != "new-token" {
+				t.Errorf("entry = pid %d start %q endpoint %q token %q, want pid %d start %q endpoint %q token new-token",
+					got.PID, got.ProcStart, got.Endpoint, got.Token, want.PID, want.ProcStart, sock)
+			}
+			if got.State != state || got.StateTS != gone.StateTS {
+				t.Errorf("state = %s at %s, want %s at %s", got.State, got.StateTS, state, gone.StateTS)
+			}
+		})
+	}
+}
+
+// A source recado cannot read says nothing about how the session began.
+func TestClaudeSessionStartWithASourceThatIsNotAStringRegisters(t *testing.T) {
+	for name, source := range map[string]string{"number": `5`, "object": `{"kind":"startup"}`} {
+		t.Run(name, func(t *testing.T) {
+			a := newClaudeApp(t)
+			t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+			t.Setenv("RECADO_ADDR", "")
+
+			input := `{` + claudeSession + `,"hook_event_name":"SessionStart","source":` + source + `}`
+			mustExec(t, a, input, "hook", "claude", "session-start")
+
+			if got := claudeEntry(t, a, "01a177db").State; got != store.AgentIdle {
+				t.Errorf("state = %s, want the session registered idle", got)
+			}
+		})
+	}
+}
+
+// A subagent's failed turn leaves the session's own turn running.
+func TestClaudeSubagentStopFailureChangesNothing(t *testing.T) {
+	a := newClaudeApp(t)
+	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", listenDrainingInbox(t))
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, a, "", "hook", "claude", "session-start")
+	mustExec(t, a, "", "hook", "claude", "turn-start")
+	waiting := sendTo(t, a, "worker", "waiting")
+	before := claudeEntry(t, a, "worker")
+
+	input := `{` + claudeSession + `,"hook_event_name":"StopFailure","agent_id":"a1b2","error":"rate_limit"}`
+	if out := mustExec(t, a, input, "hook", "claude", "turn-end"); out != "" {
+		t.Errorf("hook wrote %q, want nothing", out)
+	}
+
+	wantStatus(t, a, waiting, "stored")
+	if got := claudeEntry(t, a, "worker"); got.State != before.State || got.StateTS != before.StateTS {
+		t.Errorf("state = %s at %s, want %s at %s", got.State, got.StateTS, before.State, before.StateTS)
 	}
 }

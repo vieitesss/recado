@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/skill"
 	"github.com/vieitesss/recado/internal/store"
@@ -97,6 +98,7 @@ func TestDefaultRegistersClaude(t *testing.T) {
 }
 
 func TestClaudeHookSettings(t *testing.T) {
+	fakeClaude(t, "2.1.335")
 	home := t.TempDir()
 	hooks, err := (&Claude{Home: home}).HookSettings()
 	if err != nil {
@@ -110,13 +112,16 @@ func TestClaudeHookSettings(t *testing.T) {
 		{Event: "SessionStart", Command: "recado hook claude session-start --store"},
 		{Event: "UserPromptSubmit", Command: "recado hook claude turn-start"},
 		{Event: "Stop", Command: "recado hook claude turn-end --hold"},
+		{Event: "StopFailure", Command: "recado hook claude turn-end"},
+		{Event: "Interrupt", Command: "recado hook claude turn-end"},
 	}
-	if len(hooks.Entries) != len(wantEntries) {
-		t.Fatalf("Entries = %+v, want %+v", hooks.Entries, wantEntries)
+	entries := hooks.Wanted()
+	if len(entries) != len(wantEntries) {
+		t.Fatalf("Wanted = %+v, want %+v", entries, wantEntries)
 	}
 	for i, want := range wantEntries {
-		if hooks.Entries[i] != want {
-			t.Errorf("entry %d = %+v, want %+v", i, hooks.Entries[i], want)
+		if entries[i] != want {
+			t.Errorf("entry %d = %+v, want %+v", i, entries[i], want)
 		}
 		if !strings.HasPrefix(want.Command, hooks.Prefix) {
 			t.Errorf("%q does not start with the prefix %q, so remove could not recognise it", want.Command, hooks.Prefix)
@@ -323,5 +328,35 @@ func TestClaudeHookDialect(t *testing.T) {
 				t.Errorf("plan = response %+v hold %v, want response %+v hold %v", plan.Response, plan.HoldTurn, tc.want, tc.wantHold)
 			}
 		})
+	}
+}
+
+func TestClaudeThatDoesNotAnswerIsUnreadable(t *testing.T) {
+	bin := t.TempDir()
+	// sleep is the shell's child and keeps its stdout open after the shell is
+	// killed.
+	script := "#!/bin/sh\necho '2.1.335 (Claude Code)'\n/bin/sleep 30\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	claude := &Claude{Home: t.TempDir()}
+
+	start := time.Now()
+	err := claude.Check()
+	if err == nil || !strings.Contains(err.Error(), "claude --version") {
+		t.Errorf("Check = %v, want the version reported unreadable", err)
+	}
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("Check took %s, want it to give up on claude", took)
+	}
+	hooks, err := claude.HookSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range hooks.Wanted() {
+		if entry.Event == "Interrupt" {
+			t.Error("Interrupt is wanted from a claude whose release could not be read")
+		}
 	}
 }
