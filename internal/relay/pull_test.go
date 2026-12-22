@@ -168,3 +168,86 @@ func TestPullKeepsRecordingAfterAnUndeliverableMessageOverOneMiB(t *testing.T) {
 		}
 	}
 }
+
+// ambiguousReviewers registers two live agents sharing the name "reviewer".
+func ambiguousReviewers(t *testing.T, st *store.Store) {
+	t.Helper()
+	for _, id := range []string{"reviewer-one", "reviewer-two"} {
+		if err := st.Register(store.Agent{ID: id, Name: "reviewer", PID: os.Getpid()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPullMovesPastAnAmbiguousRecipientAfterGrace(t *testing.T) {
+	rig := newPullRig(t)
+	if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	ambiguousReviewers(t, rig.local)
+	stuck := appendStreamMessageTo(t, rig.remote, "host", "reviewer", "stuck")
+	appendStreamMessage(t, rig.remote, "host", "next")
+
+	t0 := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, at := range []time.Time{t0, t0.Add(undeliverableGrace - time.Second)} {
+		if _, err := rig.pull(t, at); !errors.Is(err, store.ErrAmbiguousName) {
+			t.Fatalf("pull within grace = %v, want ambiguous name", err)
+		}
+	}
+	if got := rig.bodies(t, "manager"); got != nil {
+		t.Fatalf("manager got %q within the grace period", got)
+	}
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("pull after grace done=%v err=%v, want caught up", done, err)
+	}
+
+	if got := rig.bodies(t, "manager"); !slices.Equal(got, []string{"next"}) {
+		t.Fatalf("manager got %q, want the next message", got)
+	}
+	records := rig.records(t)
+	if !slices.Equal(recordedIDs(records), []string{stuck.ID}) || !strings.Contains(records[0].Reason, "ambiguous agent name") {
+		t.Fatalf("records = %+v, want %s with the cause", records, stuck.ID)
+	}
+	notices := rig.notices(t)
+	if len(notices) != 1 {
+		t.Fatalf("notices = %+v, want one", notices)
+	}
+	n := notices[0]
+	if n.Kind != envelope.KindUndeliverable || n.To.String() != "recado://local/worker" || !strings.Contains(n.Body, stuck.ID) || !strings.Contains(n.Body, "ambiguous agent name") {
+		t.Fatalf("notice = %+v", n)
+	}
+}
+
+func TestPullDeliversOnceWhenAnAmbiguousNameBecomesUniqueWithinGrace(t *testing.T) {
+	rig := newPullRig(t)
+	ambiguousReviewers(t, rig.local)
+	appendStreamMessageTo(t, rig.remote, "host", "reviewer", "review this")
+
+	t0 := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	if _, err := rig.pull(t, t0); !errors.Is(err, store.ErrAmbiguousName) {
+		t.Fatalf("first pull = %v, want ambiguous name", err)
+	}
+	// The relay logs how long the message has waited.
+	if _, err := rig.pull(t, t0.Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "(age 1m0s)") {
+		t.Fatalf("pull within grace = %v, want the age of the blocked message", err)
+	}
+	if err := rig.local.Register(store.Agent{ID: "reviewer-two", Name: "reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	// The second pull is past the grace period, with nothing left to park.
+	for _, at := range []time.Time{t0.Add(undeliverableGrace - time.Second), t0.Add(time.Hour)} {
+		if done, err := rig.pull(t, at); err != nil || !done {
+			t.Fatalf("pull done=%v err=%v, want caught up", done, err)
+		}
+	}
+
+	if got := rig.bodies(t, "reviewer-one"); !slices.Equal(got, []string{"review this"}) {
+		t.Fatalf("reviewer-one got %q, want the message once", got)
+	}
+	if got := rig.bodies(t, "reviewer-two"); got != nil {
+		t.Fatalf("gone reviewer got %q", got)
+	}
+	if records, notices := rig.records(t), rig.notices(t); records != nil || notices != nil {
+		t.Fatalf("records = %+v, notices = %+v; want none", records, notices)
+	}
+}
