@@ -52,6 +52,11 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 				return err
 			}
 		}
+		if plan.KeepSession {
+			// Configure ran for the environment it exports.
+			err = s.ensureHookAgent(agent, nil)
+			break
+		}
 		if err := s.Store.Register(agent); err != nil {
 			return err
 		}
