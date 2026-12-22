@@ -642,17 +642,27 @@ func TrimTail(f *os.File) error {
 		return err
 	}
 	size := info.Size()
-	if size == 0 {
-		return nil
-	}
-	data := make([]byte, size)
-	if _, err := f.ReadAt(data, 0); err != nil {
+	end, err := lastLineEnd(f, size)
+	if err != nil || end == size {
 		return err
 	}
-	if data[size-1] == '\n' {
-		return nil
+	return f.Truncate(end)
+}
+
+// tailRead is how much of a file lastLineEnd reads at a time.
+const tailRead = 4096
+
+// lastLineEnd is the offset just past the last newline in r's first size bytes,
+// or zero when they hold none.
+func lastLineEnd(r io.ReaderAt, size int64) (int64, error) {
+	if size == 0 {
+		return 0, nil
 	}
-	return f.Truncate(int64(bytes.LastIndexByte(data, '\n') + 1))
+	data := make([]byte, size)
+	if _, err := r.ReadAt(data, 0); err != nil {
+		return 0, err
+	}
+	return int64(bytes.LastIndexByte(data, '\n') + 1), nil
 }
 
 func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
