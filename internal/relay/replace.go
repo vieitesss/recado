@@ -109,7 +109,8 @@ func (r Relay) replace(machine string) (bool, error) {
 }
 
 // Forget ends the running Relay of a removed Machine, if it has one, stopping it
-// as Replace does, and deletes the cursor and outbox id it saved. It starts none.
+// as Replace does, and deletes the cursor and outbox id it saved. It starts a
+// Relay only if the Machine has been added again by then.
 func (r Relay) Forget(machine string) error {
 	base, err := paths(r.Delivery.Store.Root(), machine)
 	if err != nil {
@@ -122,11 +123,40 @@ func (r Relay) Forget(machine string) error {
 		// A Relay that still runs could write them back: leave them.
 		return fmt.Errorf("its relay could not be ended: %w. Stop the process that holds %s (lsof shows it), then delete %s and %s", err, lockPath, cursor, id)
 	}
-	defer store.Unlock(lock)
-	// The cursor goes first: an outbox id without one skips nothing.
+	err = removeSaved(cursor, id)
+	store.Unlock(lock)
+	if err != nil {
+		return fmt.Errorf("its saved cursor could not be deleted: %w. Delete %s and %s", err, cursor, id)
+	}
+	// Adding the Machine while the lock was held started no Relay.
+	if err := r.startIfListed(machine); err != nil {
+		return fmt.Errorf("it was added again meanwhile and its relay did not start: %w. The next send starts one", err)
+	}
+	return nil
+}
+
+// removeSaved deletes what a Relay saved of its place in the outbox. The cursor
+// goes first: an outbox id without one skips nothing.
+func removeSaved(cursor, id string) error {
 	for _, path := range []string{cursor, id} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("its saved cursor could not be deleted: %w. Delete %s and %s", err, cursor, id)
+			return err
+		}
+	}
+	return nil
+}
+
+func (r Relay) startIfListed(machine string) error {
+	if r.Delivery.Machines == nil {
+		return nil
+	}
+	machines, err := r.Delivery.Machines.List()
+	if err != nil {
+		return err
+	}
+	for _, m := range machines {
+		if m.Name == machine {
+			return r.startRelay(machine)
 		}
 	}
 	return nil
