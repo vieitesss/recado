@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -38,7 +39,7 @@ with a warning that says how to stop it.`,
 			Use:   "setup",
 			Short: "Install recado's skill and harness shims; restart running relays",
 			Args:  cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, args []string) error {
+			RunE: run(func(cmd *cobra.Command, args []string) error {
 				err := all(
 					eachTarget(func(cmd *cobra.Command, t skill.Target) error {
 						if err := skill.Install(t); err != nil {
@@ -65,13 +66,13 @@ with a warning that says how to stop it.`,
 				// Even after a failed install, no relay should keep an old binary.
 				a.replaceRelays(cmd)
 				return err
-			},
+			}),
 		},
 		&cobra.Command{
 			Use:   "status",
 			Short: "Report where recado's skill and shims are installed",
 			Args:  cobra.NoArgs,
-			RunE: all(
+			RunE: run(all(
 				eachTarget(func(cmd *cobra.Command, t skill.Target) error {
 					state, err := skill.Inspect(t)
 					if err != nil {
@@ -97,13 +98,13 @@ with a warning that says how to stop it.`,
 					return nil
 				}),
 				a.checkHarnesses,
-			),
+			)),
 		},
 		&cobra.Command{
 			Use:   "remove",
 			Short: "Remove recado's skill and harness shims",
 			Args:  cobra.NoArgs,
-			RunE: all(
+			RunE: run(all(
 				eachTarget(func(cmd *cobra.Command, t skill.Target) error {
 					removed, err := skill.Remove(t)
 					if err != nil {
@@ -134,43 +135,44 @@ with a warning that says how to stop it.`,
 					}
 					return nil
 				}),
-			),
+			)),
 		},
 	)
 	return cmd
 }
 
+// eachTarget, eachShim and eachHooks go on after a failure and return them all:
+// one file the user owns or broke must not keep recado from the others.
 func eachTarget(fn func(*cobra.Command, skill.Target) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return err
 		}
+		var errs []error
 		for _, t := range skill.Targets(home) {
-			if err := fn(cmd, t); err != nil {
-				return err
-			}
+			errs = append(errs, fn(cmd, t))
 		}
-		return nil
+		return errors.Join(errs...)
 	}
 }
 
 func (a *app) eachShim(fn func(cmd *cobra.Command, label string, f skill.File) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
+		var errs []error
 		for _, h := range a.Harnesses {
 			for _, shim := range h.Shims() {
 				f := skill.File{Path: shim.Path, Content: shim.Content, Mode: shim.Mode, Marker: skill.MarkerShim}
-				if err := fn(cmd, harnessLabel(h, "extension"), f); err != nil {
-					return err
-				}
+				errs = append(errs, fn(cmd, harnessLabel(h, "extension"), f))
 			}
 		}
-		return nil
+		return errors.Join(errs...)
 	}
 }
 
 func (a *app) eachHooks(fn func(cmd *cobra.Command, label string, hooks skill.Hooks) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
+		var errs []error
 		for _, h := range a.Harnesses {
 			s, ok := h.(harness.Settings)
 			if !ok {
@@ -178,13 +180,12 @@ func (a *app) eachHooks(fn func(cmd *cobra.Command, label string, hooks skill.Ho
 			}
 			hooks, err := s.HookSettings()
 			if err != nil {
-				return err
+				errs = append(errs, err)
+				continue
 			}
-			if err := fn(cmd, harnessLabel(h, "hooks"), hooks); err != nil {
-				return err
-			}
+			errs = append(errs, fn(cmd, harnessLabel(h, "hooks"), hooks))
 		}
-		return nil
+		return errors.Join(errs...)
 	}
 }
 
@@ -203,11 +204,10 @@ func (a *app) checkHarnesses(cmd *cobra.Command, _ []string) error {
 
 func all(steps ...func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
+		var errs []error
 		for _, step := range steps {
-			if err := step(cmd, args); err != nil {
-				return err
-			}
+			errs = append(errs, step(cmd, args))
 		}
-		return nil
+		return errors.Join(errs...)
 	}
 }

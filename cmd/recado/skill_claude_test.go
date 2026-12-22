@@ -259,6 +259,8 @@ func TestSkillRemoveDoesNotRunClaude(t *testing.T) {
 	writeSettings(t, settings, userEndHooks)
 	mustExec(t, a, "", "skill", "setup")
 	runs := countedClaude(t, "2.1.224")
+	// Setup's harness has the release cached; remove is its own process.
+	a.Harnesses = harness.Set{&harness.Claude{Home: os.Getenv("HOME")}}
 
 	mustExec(t, a, "", "skill", "remove")
 
