@@ -75,9 +75,15 @@ func failure(machineName string, err error, stderr string) error {
 	return fmt.Errorf("machine %q transport failed: %w", machineName, err)
 }
 
+// InvalidResponse reports that what machine answered to operation is unusable
+// because of cause.
+func InvalidResponse(machineName, operation string, cause error) error {
+	return fmt.Errorf("machine %q: invalid %s response: %w", machineName, operation, cause)
+}
+
 func decode(machineName, operation string, data []byte, out any) error {
 	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("machine %q: invalid %s response: %w", machineName, operation, err)
+		return InvalidResponse(machineName, operation, err)
 	}
 	return nil
 }
@@ -183,10 +189,14 @@ func (c Client) OutboxStream(ctx context.Context, machineName, host string, afte
 	return &Stream{Stdout: stdout, cmd: cmd, stop: stop}, nil
 }
 
-// Query runs `recado <operation> --json <flags>` on machine and decodes what it
-// prints into out.
-func (c Client) Query(machineName string, out any, operation string, flags ...string) error {
-	cmd, err := c.command(machineName, append([]string{operation, "--json"}, flags...)...)
+// Agents runs `recado agents --json` on machine, with --all when withGone, and
+// decodes what it prints into out. The caller checks the values out then holds.
+func (c Client) Agents(machineName string, withGone bool, out any) error {
+	args := []string{"agents", "--json"}
+	if withGone {
+		args = append(args, "--all")
+	}
+	cmd, err := c.command(machineName, args...)
 	if err != nil {
 		return err
 	}
@@ -194,5 +204,5 @@ func (c Client) Query(machineName string, out any, operation string, flags ...st
 	if err != nil {
 		return err
 	}
-	return decode(machineName, operation, data, out)
+	return decode(machineName, "agents", data, out)
 }

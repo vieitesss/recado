@@ -103,20 +103,16 @@ func (l Lister) remote(machineName string, withGone bool) ([]Agent, error) {
 			return nil, err
 		}
 	}
-	var flags []string
-	if withGone {
-		flags = append(flags, "--all")
-	}
 	var response struct {
 		Agents []Agent `json:"agents"`
 	}
-	if err := (remote.Client{Machines: registry}).Query(machineName, &response, "agents", flags...); err != nil {
+	if err := (remote.Client{Machines: registry}).Agents(machineName, withGone, &response); err != nil {
 		return nil, err
 	}
 	for i := range response.Agents {
 		id := response.Agents[i].ID
 		if !addr.ValidID(id) {
-			return nil, fmt.Errorf("machine %q: invalid agents response: agent id %q", machineName, id)
+			return nil, remote.InvalidResponse(machineName, "agents", fmt.Errorf("agent id %q", id))
 		}
 		response.Agents[i].Address = addr.Address{Machine: machineName, Agent: id}.String()
 	}
