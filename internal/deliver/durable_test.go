@@ -169,3 +169,20 @@ func TestSendOfAStoredIDSyncsItBeforeSucceeding(t *testing.T) {
 		t.Fatalf("the failed repeat left %q, want %q", got, stored)
 	}
 }
+
+// The directory that holds the state root may not be recado's to open, and that
+// must not stop every first send.
+func TestSendSucceedsWhenTheDirectoryAboveTheStateRootCannotBeOpened(t *testing.T) {
+	f := setup(t, true)
+	f.register(t, "sub-1", deadPID, "")
+	f.watchSyncs(t, func(name string) error {
+		if name == ".." {
+			return os.ErrPermission
+		}
+		return nil
+	})
+
+	if _, err := f.svc.Deliver(f.envTo(t, sends[0].to, "hi")); err != nil {
+		t.Fatal(err)
+	}
+}
