@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
@@ -21,10 +23,15 @@ import (
 
 const claudeTimeout = 2 * time.Second
 
+// claudeVersionTimeout is how long `claude --version` may take before the
+// release counts as unreadable.
+const claudeVersionTimeout = 5 * time.Second
+
 const (
-	minClaudeVersion    = "2.1.224"
-	provenClaudeVersion = "2.1.310"
-	hookCommandPrefix   = "recado hook claude"
+	minClaudeVersion       = "2.1.224"
+	provenClaudeVersion    = "2.1.310"
+	interruptClaudeVersion = "2.1.335" // the first with the Interrupt hook
+	hookCommandPrefix      = "recado hook claude"
 )
 
 // Claude is the Claude Code adapter. Claude Code binds a per-session inbox
@@ -35,6 +42,16 @@ const (
 type Claude struct {
 	// Home is where the user's .claude lives; empty means the real home.
 	Home string
+	// release reads the release of the claude on PATH once: one recado command
+	// asks for it more than once.
+	release func() (string, error)
+}
+
+func (c *Claude) version() (string, error) {
+	if c.release == nil {
+		c.release = sync.OnceValues(claudeVersion)
+	}
+	return c.release()
 }
 
 func (c *Claude) Name() string { return "claude" }
@@ -69,6 +86,9 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 	plan.Configure = func(agent *store.Agent) error { return c.start(agent, req.Env) }
 	var in struct {
 		SessionID string  `json:"session_id"`
+		Event     string  `json:"hook_event_name"`
+		Source    any     `json:"source"`   // how a SessionStart's session began
+		AgentID   any     `json:"agent_id"` // set when a subagent is what the hook is about
 		Prompt    *string `json:"prompt"`
 	}
 	if json.Unmarshal(input, &in) == nil {
@@ -79,11 +99,29 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		if addr.ValidID(id) {
 			plan.AgentID = id
 		}
-		// UserPromptSubmit names the prompt this turn carries. Claude Code
-		// also starts turns from task notifications without that hook, so a
-		// queued push outside this prompt must not be counted read.
-		if req.Event == "turn-start" && in.Prompt != nil {
+		switch {
+		case req.Event == "session-start" && in.Source == "compact":
+			// The session goes on, in a turn or between turns. Nothing says
+			// the turn is over, so one recado first hears of here is busy.
+			plan.KeepSession = true
+			plan.Configure = func(agent *store.Agent) error {
+				err := c.start(agent, req.Env)
+				agent.State = store.AgentBusy
+				return err
+			}
+		case req.Event == "turn-start":
+			// UserPromptSubmit names the prompt this turn carries. Claude Code
+			// also starts turns from task notifications without that hook, so a
+			// queued push outside this prompt must not be counted read.
 			plan.TurnPrompt = in.Prompt
+		case req.Event == "turn-end" && in.Event == "StopFailure" && in.AgentID != nil:
+			// A subagent's turn failed; the session's own goes on.
+			plan.Ignore = true
+		case req.Event == "turn-end" && (in.Event == "StopFailure" || in.Event == "Interrupt"):
+			// Stop does not run for these turns, and Claude Code ignores what
+			// these hooks print. A push would start a turn right after the
+			// user interrupted one, or against a failing API.
+			plan.SkipDrain = true
 		}
 	}
 	return plan, nil
@@ -100,7 +138,7 @@ func (c *Claude) FailOpen() bool { return true }
 func (c *Claude) Shims() []Shim { return nil }
 
 // HookSettings is the hook configuration `recado skill setup` merges into
-// ~/.claude/settings.json.
+// ~/.claude/settings.json for the claude on PATH.
 func (c *Claude) HookSettings() (skill.Hooks, error) {
 	home := c.Home
 	if home == "" {
@@ -116,6 +154,20 @@ func (c *Claude) HookSettings() (skill.Hooks, error) {
 			{Event: "SessionStart", Command: hookCommandPrefix + " session-start --store"},
 			{Event: "UserPromptSubmit", Command: hookCommandPrefix + " turn-start"},
 			{Event: "Stop", Command: hookCommandPrefix + " turn-end --hold"},
+			{Event: "StopFailure", Command: hookCommandPrefix + " turn-end"},
+		},
+		// The version gate is there because an older release does not take a
+		// hook event it does not know well. Claude Code's changelog says that
+		// before 2.1.101 one made the whole settings file be ignored, and its
+		// 2.1.332 entry describes a dialog at start on older releases.
+		Later: func() []skill.HookEntry {
+			// A release that cannot be read gets only the hooks every supported
+			// one has.
+			version, err := c.version()
+			if err != nil || !versionAtLeast(version, interruptClaudeVersion) {
+				return nil
+			}
+			return []skill.HookEntry{{Event: "Interrupt", Command: hookCommandPrefix + " turn-end"}}
 		},
 	}, nil
 }
@@ -124,24 +176,15 @@ func (c *Claude) HookSettings() (skill.Hooks, error) {
 // release carries the inbox socket, and recado's hooks are installed and
 // current.
 func (c *Claude) Check() error {
-	path, err := exec.LookPath("claude")
+	version, err := c.version()
 	if err != nil {
-		return fmt.Errorf("claude is not on PATH: %w", err)
-	}
-	out, err := exec.Command(path, "--version").Output()
-	if err != nil {
-		return fmt.Errorf("claude --version: %w", err)
-	}
-	version := ""
-	if fields := strings.Fields(string(out)); len(fields) > 0 {
-		version = fields[0]
+		return err
 	}
 	if !versionAtLeast(version, minClaudeVersion) {
 		return fmt.Errorf("claude %s is older than %s, which first binds the messaging socket", version, minClaudeVersion)
 	}
-	if !versionAtLeast(provenClaudeVersion, version) {
-		return fmt.Errorf("claude %s is newer than %s, the newest release recado's messaging socket frame is proven on; the socket does not acknowledge admission, so a queued message may have been discarded", version, provenClaudeVersion)
-	}
+	// Hooks come before the proven release: setup fixes them, and every release
+	// with Interrupt is newer than the proven one.
 	hooks, err := c.HookSettings()
 	if err != nil {
 		return err
@@ -153,7 +196,34 @@ func (c *Claude) Check() error {
 	if state != skill.Current {
 		return fmt.Errorf("%s: recado's hooks are %s; run recado skill setup", hooks.Path, state)
 	}
+	if !versionAtLeast(provenClaudeVersion, version) {
+		return fmt.Errorf("claude %s is newer than %s, the newest release recado's messaging socket frame is proven on; the socket does not acknowledge admission, so a queued message may have been discarded", version, provenClaudeVersion)
+	}
 	return nil
+}
+
+// claudeVersion is the release of the claude on PATH.
+func claudeVersion() (string, error) {
+	path, err := exec.LookPath("claude")
+	if err != nil {
+		return "", fmt.Errorf("claude is not on PATH: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), claudeVersionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	// A child of claude can hold the output open after claude is killed.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("claude --version: no answer within %s", claudeVersionTimeout)
+	}
+	if err != nil {
+		return "", fmt.Errorf("claude --version: %w", err)
+	}
+	if fields := strings.Fields(string(out)); len(fields) > 0 {
+		return fields[0], nil
+	}
+	return "", nil
 }
 
 func (c *Claude) start(agent *store.Agent, env []string) error {

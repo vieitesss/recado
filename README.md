@@ -87,7 +87,7 @@ tells each one which `recado` line to report back with.
 
 | Harness | Receives | Sends | Notes |
 | --- | --- | --- | --- |
-| Claude Code ≥ 2.1.224 | yes | yes | woken only while idle; otherwise delivered when its turn ends |
+| Claude Code ≥ 2.1.224 | yes | yes | woken only while idle; otherwise delivered when its turn ends, except an interrupted or failed one; interrupts are seen on ≥ 2.1.335 (rerun `recado skill setup` after upgrading) |
 | Antigravity (`agy`) | yes | yes | woken while idle via `agentapi send-message`; otherwise delivered at `Stop` |
 | Pi ≥ 1.2.0 | yes | yes | queued after the running tool calls |
 | OpenCode ≥ 2.0.0 | yes | yes | queued while busy |
