@@ -76,18 +76,28 @@ func (r *Registry) validate(m Machine) error {
 // List reads the [machines.NAME] tables with their quoted kind and target. It
 // ignores other tables and keys, which a newer recado may have written.
 func (r *Registry) List() ([]Machine, error) {
+	machines, _, err := r.read()
+	return machines, err
+}
+
+// read is List plus the keys set directly under [machines], whose names Add
+// cannot use for a table.
+func (r *Registry) read() ([]Machine, map[string]bool, error) {
 	data, err := os.ReadFile(r.Path)
 	if errors.Is(err, os.ErrNotExist) {
-		return []Machine{}, nil
+		return []Machine{}, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var machines []Machine
 	seen := map[string]bool{}
 	keys := map[string]bool{}
+	settings := map[string]bool{}
 	line := 0
-	fail := func(err error) ([]Machine, error) { return nil, fmt.Errorf("%s:%d: %w", r.Path, line, err) }
+	fail := func(err error) ([]Machine, map[string]bool, error) {
+		return nil, nil, fmt.Errorf("%s:%d: %w", r.Path, line, err)
+	}
 	finish := func() error {
 		if len(machines) == 0 {
 			return nil
@@ -99,7 +109,7 @@ func (r *Registry) List() ([]Machine, error) {
 		line = stmts[len(stmts)-1].line
 		return fail(err)
 	}
-	top, inMachine := true, false
+	top, inMachines, inMachine := true, false, false
 	for _, st := range stmts {
 		line = st.line
 		s := strings.TrimSpace(st.text)
@@ -114,12 +124,14 @@ func (r *Registry) List() ([]Machine, error) {
 			if err != nil {
 				return fail(err)
 			}
-			top, inMachine = false, len(path) == 2 && path[0] == "machines"
+			top = false
+			inMachines = len(path) == 1 && path[0] == "machines"
+			inMachine = len(path) == 2 && path[0] == "machines"
+			if array && (inMachines || inMachine) {
+				return fail(fmt.Errorf("invalid table %q", s))
+			}
 			if !inMachine {
 				continue
-			}
-			if array {
-				return fail(fmt.Errorf("invalid table %q", s))
 			}
 			name := path[1]
 			if seen[name] {
@@ -135,9 +147,16 @@ func (r *Registry) List() ([]Machine, error) {
 			return fail(fmt.Errorf("invalid line %q", s))
 		}
 		key := path[0]
-		// machines written as a top-level key would be lost if ignored.
-		if top && key == "machines" {
+		// A machine written as a key would be lost if ignored: machines at the
+		// top level, or under [machines] an inline table or a dotted kind or target.
+		last := path[len(path)-1]
+		definesMachine := inMachines && (strings.HasPrefix(strings.TrimSpace(value[1:]), "{") ||
+			len(path) > 1 && (last == "kind" || last == "target"))
+		if top && key == "machines" || definesMachine {
 			return fail(fmt.Errorf("invalid key %q: write a [machines.NAME] table", key))
+		}
+		if inMachines {
+			settings[key] = true
 		}
 		if !inMachine || (key != "kind" && key != "target") {
 			continue
@@ -164,7 +183,7 @@ func (r *Registry) List() ([]Machine, error) {
 	if machines == nil {
 		machines = []Machine{}
 	}
-	return machines, nil
+	return machines, settings, nil
 }
 
 func (r *Registry) Lookup(name string) (Machine, error) {
@@ -196,9 +215,12 @@ func (r *Registry) Add(name, kind, target string) error {
 	if err := r.validate(m); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidMachine, err)
 	}
-	machines, err := r.List()
+	machines, settings, err := r.read()
 	if err != nil {
 		return err
+	}
+	if settings[name] {
+		return fmt.Errorf("%w: %q is already a key under [machines]", ErrInvalidMachine, name)
 	}
 	for _, existing := range machines {
 		if existing.Name == name {
