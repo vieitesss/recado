@@ -27,7 +27,15 @@ type sent = remote.Delivered
 func TestMain(m *testing.M) {
 	os.Unsetenv("REX_SESSION")
 	os.Unsetenv("REX_BLOCK")
-	os.Exit(m.Run())
+	if os.Getenv(actAsRelayEnv) != "" {
+		actAsRelay()
+		return
+	}
+	code := m.Run()
+	if build.dir != "" {
+		_ = os.RemoveAll(build.dir)
+	}
+	os.Exit(code)
 }
 
 // hermeticEnv returns the process environment without harness session

@@ -7,10 +7,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// processStartID identifies the start of process pid for as long as it runs, or
+// ProcessStartID identifies the start of process pid for as long as it runs, or
 // is empty if the OS will not say. The kernel records the start time once, when
 // it creates the process.
-func processStartID(pid int) string {
+func ProcessStartID(pid int) string {
 	started, ok := processStartTime(pid)
 	if !ok {
 		return ""

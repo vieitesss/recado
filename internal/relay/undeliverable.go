@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -33,32 +34,47 @@ type failureStore struct {
 	first map[string]time.Time
 }
 
+// openFailureStore resets a state file that does not parse, so only the Relay
+// that owns it may call it.
 func openFailureStore(path string, log io.Writer, now time.Time) (*failureStore, error) {
-	s := &failureStore{path: path, first: map[string]time.Time{}}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
+	first, corrupt, err := readFailures(path)
 	if err != nil {
 		return nil, err
 	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return s, nil
-	}
-	if err := json.Unmarshal(data, &s.first); err != nil {
+	s := &failureStore{path: path, first: first}
+	if corrupt != nil {
 		if log != nil {
-			fmt.Fprintf(log, "%s: relay first-failure state %s: %v; treating as empty\n", now.UTC().Format(time.RFC3339), path, err)
+			fmt.Fprintf(log, "%s: relay first-failure state %s: %v; treating as empty\n", now.UTC().Format(time.RFC3339), path, corrupt)
 		}
-		s.first = map[string]time.Time{}
 		if err := s.save(); err != nil {
 			return nil, fmt.Errorf("reset relay first-failure state: %w", err)
 		}
-		return s, nil
-	}
-	if s.first == nil {
-		s.first = map[string]time.Time{}
 	}
 	return s, nil
+}
+
+// readFailures returns the first failure times in path, changing nothing. They
+// are none if the file is missing or empty, and if it does not parse, which
+// corrupt then says.
+func readFailures(path string) (first map[string]time.Time, corrupt, err error) {
+	none := map[string]time.Time{}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return none, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return none, nil, nil
+	}
+	if err := json.Unmarshal(data, &first); err != nil {
+		return none, err, nil
+	}
+	if first == nil {
+		first = none
+	}
+	return first, nil, nil
 }
 
 func (s *failureStore) since(id string, now time.Time) (time.Time, error) {
@@ -169,22 +185,9 @@ func appendUndeliverable(path string, rec undeliverableRecord) (bool, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return false, err
 	}
-	// A record holds a whole envelope, so its line has no size limit.
-	r := bufio.NewReader(f)
-	for {
-		stored, err := r.ReadBytes('\n')
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	for existing, err := range undeliverableRecords(f) {
 		if err != nil {
 			return false, err
-		}
-		if len(bytes.TrimSpace(stored)) == 0 {
-			continue
-		}
-		var existing undeliverableRecord
-		if err := json.Unmarshal(stored, &existing); err != nil {
-			return false, fmt.Errorf("undeliverable record: %w", err)
 		}
 		if existing.Envelope.ID == rec.Envelope.ID {
 			return false, nil
@@ -198,4 +201,64 @@ func appendUndeliverable(path string, rec undeliverableRecord) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// undeliverableRecords yields each whole line of r as a record, or as the error
+// that reading or parsing it came to.
+func undeliverableRecords(r io.Reader) iter.Seq2[undeliverableRecord, error] {
+	return func(yield func(undeliverableRecord, error) bool) {
+		// A record holds a whole envelope, so its line has no size limit.
+		lines := bufio.NewReader(r)
+		for {
+			line, err := lines.ReadBytes('\n')
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			if err != nil {
+				yield(undeliverableRecord{}, err)
+				return
+			}
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			var rec undeliverableRecord
+			if err := json.Unmarshal(line, &rec); err != nil {
+				err = fmt.Errorf("undeliverable record: %w", err)
+				if !yield(undeliverableRecord{}, err) {
+					return
+				}
+				continue
+			}
+			if !yield(rec, nil) {
+				return
+			}
+		}
+	}
+}
+
+// noticeInFlight reports whether the Relay is sending an undeliverable notice:
+// the one delivery that is made to another machine, so under no delivery lock,
+// and not made again if cut short. Its message is past the grace period and
+// already recorded undeliverable, but still listed as failing.
+func (r Relay) noticeInFlight(base string) (bool, error) {
+	failing, _, err := readFailures(base + ".undeliverable-state")
+	if len(failing) == 0 || err != nil {
+		return false, err
+	}
+	data, err := os.ReadFile(base + ".undeliverable")
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for rec, err := range undeliverableRecords(bytes.NewReader(data)) {
+		if err != nil {
+			continue
+		}
+		if first, ok := failing[rec.Envelope.ID]; ok && r.now().Sub(first) >= undeliverableGrace {
+			return true, nil
+		}
+	}
+	return false, nil
 }
