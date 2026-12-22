@@ -637,3 +637,48 @@ func TestHookCompactionKeepsAStateChangedAtTheSameMoment(t *testing.T) {
 		t.Errorf("state = %s, want the idle recorded while the compaction waited", got.State)
 	}
 }
+
+// A turn hook looks the agent's session up in Configure, which takes a while: a
+// record made in the meantime is newer than what that hook knows.
+func TestHookTurnKeepsARecordMadeWhileItRegisters(t *testing.T) {
+	turnStart := func(f *fixture, meanwhile func() error) error {
+		plan := harness.HookPlan{Event: "turn-start", Configure: func(*store.Agent) error { return meanwhile() }}
+		return f.svc.Hook(store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}, plan, io.Discard, false, writeStored)
+	}
+
+	t.Run("by its session start", func(t *testing.T) {
+		f := setup(t, false)
+		err := turnStart(f, func() error {
+			agent := store.Agent{ID: "worker", Harness: "fake", Endpoint: "/tmp/worker.sock", PID: os.Getpid()}
+			return f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writeStored)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.st.Lookup("worker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Endpoint != "/tmp/worker.sock" || got.State != store.AgentBusy {
+			t.Errorf("entry = %+v, want the session start's endpoint, and busy", got)
+		}
+	})
+
+	t.Run("by another harness", func(t *testing.T) {
+		f := setup(t, false)
+		err := turnStart(f, func() error {
+			return f.st.Register(store.Agent{ID: "worker", Harness: "other", PID: os.Getpid()})
+		})
+		var foreign ForeignAgent
+		if !errors.As(err, &foreign) {
+			t.Errorf("Hook = %v, want ForeignAgent", err)
+		}
+		got, err := f.st.Lookup("worker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Harness != "other" || got.State != "" {
+			t.Errorf("entry = %+v, want the other harness's, untouched", got)
+		}
+	})
+}
