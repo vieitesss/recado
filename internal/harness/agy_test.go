@@ -114,6 +114,17 @@ func TestAgySessionEndpoint(t *testing.T) {
 			wantOK:  true,
 		},
 		{
+			name: "only the head of the conversation id is an agent id",
+			env: []string{
+				"ANTIGRAVITY_LS_ADDRESS=localhost:64177",
+				"ANTIGRAVITY_CSRF_TOKEN=tok-123",
+				"ANTIGRAVITY_CONVERSATION_ID=abcdefgh-IJKLMNOP",
+			},
+			wantEnd: "localhost:64177/abcdefgh-IJKLMNOP",
+			wantTok: "tok-123",
+			wantOK:  true,
+		},
+		{
 			name: "missing ls address",
 			env: []string{
 				"ANTIGRAVITY_CSRF_TOKEN=tok-123",
