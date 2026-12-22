@@ -60,9 +60,11 @@ recado agents --state idle          # only live agents that are idle (or busy)
 
 `recado agents` also shows each agent's name: the repository or directory its
 session started in. You can send to a name instead of an id when it names one
-live agent, or to the first or last 4 or more characters of an id; if several
-agents match, recado lists them and exits 2. If one agent's registry file cannot
-be read, `recado agents` warns about it and the other agents keep working.
+live agent, or to the first or last 4 or more characters of an id. One live
+match wins over any number of gone ones; if several live agents match, or
+several gone ones and no live one, recado lists them and exits 2. If one agent's
+registry file cannot be read, `recado agents` warns about it and the other
+agents keep working.
 
 Agents use three commands:
 
