@@ -6,7 +6,6 @@ import (
 	"os"
 	osExec "os/exec"
 	"os/signal"
-	"slices"
 	"strconv"
 	"syscall"
 	"testing"
@@ -89,7 +88,7 @@ func TestSetupInterruptedLeavesNoRelayStopped(t *testing.T) {
 				t.Error("the relay was left stopped")
 			}
 			close(pi.release)
-			b.waitFor("the relay to finish its push", func() bool { return slices.Contains(b.bodies("manager"), "pushing") })
+			b.waitFor("the relay to finish its push", func() bool { return pi.pushes("pushing") == 1 })
 		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -157,8 +158,7 @@ func (r Relay) stop(machine, base string, pid int) error {
 	return err
 }
 
-// killIfIdle freezes the Relay, so that what it is seen doing is what it dies
-// doing, and kills it unless that would lose a message.
+// killIfIdle kills the Relay unless that would lose a message.
 func (r Relay) killIfIdle(machine, base string, pid int) (bool, error) {
 	lockPath := base + ".lock"
 	if !isRelay(pid, machine, lockPath) {
@@ -168,6 +168,20 @@ func (r Relay) killIfIdle(machine, base string, pid int) (bool, error) {
 		}
 		return err == nil, err
 	}
+	// A notice takes as long as the other machine does: do not freeze for it.
+	if sending, err := r.noticeInFlight(base); sending || err != nil {
+		return false, err
+	}
+	return r.freezeAndKill(machine, base, pid)
+}
+
+// freezeAndKill freezes the Relay, so that what it is seen doing is what it dies
+// doing, and kills it unless it is busy.
+func (r Relay) freezeAndKill(machine, base string, pid int) (bool, error) {
+	lockPath := base + ".lock"
+	// Ending while the Relay is frozen would leave it so.
+	release := deferInterrupts()
+	defer release()
 	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
 		return false, fmt.Errorf("stop process %d: %w", pid, err)
 	}
@@ -185,6 +199,7 @@ func (r Relay) killIfIdle(machine, base string, pid int) (bool, error) {
 	if busy || err != nil {
 		return false, err
 	}
+	// The Relay may have started a notice before it froze.
 	sending, err := r.noticeInFlight(base)
 	if sending || err != nil {
 		return false, err
@@ -200,6 +215,32 @@ func (r Relay) killIfIdle(machine, base string, pid int) (bool, error) {
 	}
 	killed = true
 	return true, nil
+}
+
+// deferInterrupts holds back SIGINT, SIGTERM and SIGHUP until the returned
+// function is called, which then raises one that arrived meanwhile.
+func deferInterrupts() (release func()) {
+	var deferred []os.Signal
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(sig) {
+			deferred = append(deferred, sig)
+		}
+	}
+	// Notify with no signals would take every one.
+	if len(deferred) == 0 {
+		return func() {}
+	}
+	arrived := make(chan os.Signal, 1)
+	signal.Notify(arrived, deferred...)
+	return func() {
+		signal.Stop(arrived)
+		select {
+		case sig := <-arrived:
+			_ = syscall.Kill(os.Getpid(), sig.(syscall.Signal))
+			time.Sleep(time.Second) // it ends this process first
+		default:
+		}
+	}
 }
 
 // delivering reports whether process pid holds a delivery lock: it is then in
