@@ -7,7 +7,9 @@ import (
 	osExec "os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -65,6 +67,55 @@ func (b *switchbed) deliveryLock(agent string) *os.File {
 		b.t.Fatal(err)
 	}
 	return lock
+}
+
+// hasOpen reports whether process pid has the file at path open.
+func hasOpen(pid int, path string) bool {
+	want, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	fds, err := filepath.Glob("/proc/" + strconv.Itoa(pid) + "/fd/*")
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(fds, func(fd string) bool {
+		got, err := os.Stat(fd)
+		return err == nil && os.SameFile(got, want)
+	})
+}
+
+// A Relay killed while it only waits for a delivery lock someone else holds has
+// claimed nothing: the next one pushes the reply, once.
+func TestSetupKillsRelayWaitingToDeliver(t *testing.T) {
+	b := newSwitchbed(t)
+	pi := newSlowPi(t)
+	b.enroll(store.Agent{ID: "manager", Harness: "pi", Endpoint: pi.socket})
+	old := b.startRelay(b.oldBin)
+	b.stopSetupRelays()
+	held := b.deliveryLock("manager")
+	defer held.Close()
+	b.reply("manager", "held up")
+	b.waitFor("the relay to wait for the delivery lock", func() bool {
+		return hasOpen(old.Process.Pid, held.Name())
+	})
+
+	out := b.run(b.newBin, "skill", "setup")
+
+	if strings.Contains(out, "warning") {
+		t.Errorf("setup output:\n%s", out)
+	}
+	b.replacedRelay(old.Process.Pid)
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b.waitFor("the new relay to push", func() bool { return pi.pushes("held up") > 0 })
+	// The Relay takes replies in order, so a second push would come before this.
+	b.reply("manager", "next")
+	b.waitFor("the following reply", func() bool { return pi.pushes("next") > 0 })
+	if n := pi.pushes("held up"); n != 1 {
+		t.Errorf("pushed %d times, want once", n)
+	}
 }
 
 // An interrupt that arrives while setup has a Relay frozen must not leave it so.
