@@ -129,6 +129,43 @@ func TestMachineRmEndsTheRelayOnlyAfterItsDelivery(t *testing.T) {
 	}
 }
 
+func TestMachineAddedAgainWhileRmWaitsKeepsARelay(t *testing.T) {
+	b := newSwitchbed(t)
+	old, pi := b.relayMidPush()
+	rm := b.command(b.newBin, "machine", "rm", "rpi")
+	var out bytes.Buffer
+	rm.Stdout, rm.Stderr = &out, &out
+	if err := rm.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- rm.Wait() }()
+	t.Cleanup(func() { _ = rm.Process.Kill() })
+	// Whatever rm starts is this test's to end.
+	b.stopSetupRelays()
+
+	b.waitFor("rm to look at the relay", func() bool { return wasFrozen(old.Process.Pid) })
+	// The old relay holds the instance lock, so add starts none.
+	b.run(b.newBin, "machine", "add", "rpi", "ssh", "rpi")
+	close(pi.release)
+	select {
+	case err := <-done:
+		if err != nil || out.Len() != 0 {
+			t.Fatalf("rm: %v: %q", err, &out)
+		}
+	case <-time.After(2 * replaceWait):
+		t.Fatal("rm did not end")
+	}
+
+	// Nothing is sent and no session starts: only a relay rm left behind can
+	// deliver this.
+	b.reply("manager", "later")
+	b.waitFor("the reply", func() bool { return slices.Contains(b.bodies("manager"), "later") })
+	if n := pi.pushes("pushing"); n != 1 {
+		t.Errorf("pushed the earlier message %d times, want once", n)
+	}
+}
+
 func TestMachineRmWarnsWhenTheRelayCannotBeEnded(t *testing.T) {
 	// remove runs `machine rm rpi` in process, to set a short limit.
 	remove := func(t *testing.T, b *switchbed) {
