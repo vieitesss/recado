@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/store"
 )
 
 func (a *app) newOutboxCmd() *cobra.Command {
@@ -23,6 +25,10 @@ func (a *app) newOutboxCmd() *cobra.Command {
 			}
 			for {
 				end, err := st.WriteOutboxBatch(cmd.OutOrStdout(), after, host, jsonFlag(cmd), follow)
+				// The reader has been told to start over: there is nothing to follow.
+				if errors.Is(err, store.ErrOutboxCursorRefused) {
+					return nil
+				}
 				if err != nil {
 					return err
 				}

@@ -66,6 +66,122 @@ func TestOutboxInvalidOffsetsAndIOFailures(t *testing.T) {
 	}
 }
 
+// followFrames runs outbox --follow --json until it has written count lines.
+func followFrames(t *testing.T, a *app, after int64, count int) []string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	r, w := io.Pipe()
+	cmd := newRootCmd(a)
+	cmd.SetArgs([]string{"outbox", "--follow", "--host", "host", "--json", "--after", strconv.FormatInt(after, 10)})
+	cmd.SetOut(w)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.CloseWithError(cmd.ExecuteContext(ctx))
+	}()
+	defer func() {
+		cancel()
+		r.Close()
+		<-done
+	}()
+	s := bufio.NewScanner(r)
+	var lines []string
+	for len(lines) < count && s.Scan() {
+		lines = append(lines, s.Text())
+	}
+	if len(lines) != count {
+		t.Fatalf("follow wrote %d lines %q, want %d (err %v)", len(lines), lines, count, s.Err())
+	}
+	return lines
+}
+
+func firstOutboxID(t *testing.T, a *app) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(a.Root, "outbox.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(string(data), "\n")
+	env, err := envelope.Decode([]byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env.ID
+}
+
+func TestOutboxFollowPutsTheOutboxIDOnEveryFrame(t *testing.T) {
+	t.Setenv("RECADO_ADDR", "worker")
+	a, _ := newTestApp(t, false)
+	// The first record is for another host: it still names the outbox.
+	mustExec(t, a, "", "send", "recado+upstream://other/two", "other")
+	mustExec(t, a, "", "send", "recado+upstream://host/one", "wanted")
+	id := firstOutboxID(t, a)
+	for _, line := range followFrames(t, a, 0, 2) {
+		if !strings.Contains(line, `"outbox_id":"`+id+`"`) {
+			t.Errorf("frame without outbox id %s: %s", id, line)
+		}
+	}
+	// Without --follow the frames are as they were.
+	if out := mustExec(t, a, "", "outbox", "--host", "host", "--json"); strings.Contains(out, "outbox_id") {
+		t.Errorf("one-shot output = %s", out)
+	}
+}
+
+func TestOutboxFollowAnswersAnInvalidCursorWithAFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, a *app)
+		after   string
+		id      bool
+	}{
+		{"missing outbox", func(*testing.T, *app) {}, "5", false},
+		{"empty outbox", func(t *testing.T, a *app) {
+			if err := os.MkdirAll(a.Root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(a.Root, "outbox.jsonl"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}, "5", false},
+		{"past the end", func(t *testing.T, a *app) {
+			mustExec(t, a, "", "send", "recado+upstream://host/one", "first")
+		}, "999999", true},
+		{"off a line boundary", func(t *testing.T, a *app) {
+			mustExec(t, a, "", "send", "recado+upstream://host/one", "first")
+		}, "1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RECADO_ADDR", "worker")
+			a, _ := newTestApp(t, false)
+			tc.arrange(t, a)
+			want := `{"offset":0,"invalid_cursor":true}` + "\n"
+			if tc.id {
+				want = `{"offset":0,"outbox_id":"` + firstOutboxID(t, a) + `","invalid_cursor":true}` + "\n"
+			}
+			out, err := exec(t, a, "", "outbox", "--follow", "--host", "host", "--json", "--after", tc.after)
+			if err != nil || out != want {
+				t.Fatalf("out = %q, want %q (err %v)", out, want, err)
+			}
+		})
+	}
+}
+
+func TestOutboxKeepsRefusingInvalidOffsets(t *testing.T) {
+	t.Setenv("RECADO_ADDR", "worker")
+	a, _ := newTestApp(t, false)
+	mustExec(t, a, "", "send", "recado+upstream://host/one", "first")
+	for _, args := range [][]string{
+		{"--after", "999999", "--json"},
+		{"--after", "1", "--follow"},
+		{"--after", "-1", "--follow", "--json"},
+	} {
+		out, err := exec(t, a, "", append([]string{"outbox", "--host", "host"}, args...)...)
+		if exitCode(err) != 2 || out != "" {
+			t.Errorf("%v: out %q, exit %d, want none and 2 (err %v)", args, out, exitCode(err), err)
+		}
+	}
+}
+
 func TestOutboxFollowStreamsNewLines(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "worker")
 	a, _ := newTestApp(t, false)

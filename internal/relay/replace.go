@@ -90,6 +90,9 @@ func (r Relay) replace(machine string) (bool, error) {
 		return false, stillOld(fmt.Errorf("a new one could not start: %w", err))
 	}
 	end, err := r.stop(machine, base, pid)
+	if errors.Is(err, errDelivering) {
+		err = fmt.Errorf("%w; rerun recado skill setup once it ends", err)
+	}
 	if err != nil {
 		return false, stillStartable(err)
 	}
@@ -103,6 +106,88 @@ func (r Relay) replace(machine string) (bool, error) {
 		return false, fmt.Errorf("the %s relay was stopped but a new one did not start: %w. The next send starts one; see %s.log", machine, err, base)
 	}
 	return true, nil
+}
+
+// Forget ends the running Relay of a removed Machine, if it has one, stopping it
+// as Replace does, and deletes the cursor and outbox id it saved. It starts a
+// Relay only if the Machine has been added again by then.
+func (r Relay) Forget(machine string) error {
+	base, err := paths(r.Delivery.Store.Root(), machine)
+	if err != nil {
+		return Unreachable(machine, err)
+	}
+	lockPath := base + ".lock"
+	cursor, id := base+".cursor", base+".outbox-id"
+	lock, err := r.endRelay(machine, base)
+	if err != nil {
+		// A Relay that still runs could write them back: leave them.
+		return fmt.Errorf("its relay could not be ended: %w. Stop the process that holds %s (lsof shows it), then delete %s and %s", err, lockPath, cursor, id)
+	}
+	err = removeSaved(cursor, id)
+	store.Unlock(lock)
+	if err != nil {
+		return fmt.Errorf("its saved cursor could not be deleted: %w. Delete %s and %s", err, cursor, id)
+	}
+	// Adding the Machine while the lock was held started no Relay.
+	if err := r.startIfListed(machine); err != nil {
+		return fmt.Errorf("it was added again meanwhile and its relay did not start: %w. The next send starts one", err)
+	}
+	return nil
+}
+
+// Unreachable is what Forget returns, and what its caller reports without a
+// Relay to ask, when what a removed Machine's Relay saved cannot be looked at.
+func Unreachable(machine string, err error) error {
+	file := "relay/" + machine
+	return fmt.Errorf("its relay state could not be reached: %w. Make the state directory usable, then stop the process that holds %s.lock in it, if any (lsof shows it), and delete %s.cursor and %s.outbox-id there", err, file, file, file)
+}
+
+// removeFile is replaced by a test that looks at the lock during a removal.
+var removeFile = os.Remove
+
+// removeSaved deletes what a Relay saved of its place in the outbox. The cursor
+// goes first: an outbox id without one skips nothing.
+func removeSaved(cursor, id string) error {
+	for _, path := range []string{cursor, id} {
+		if err := removeFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r Relay) startIfListed(machine string) error {
+	if r.Delivery.Machines == nil {
+		return nil
+	}
+	machines, err := r.Delivery.Machines.List()
+	if err != nil {
+		return err
+	}
+	for _, m := range machines {
+		if m.Name == machine {
+			return r.startRelay(machine)
+		}
+	}
+	return nil
+}
+
+// endRelay stops every Relay that takes machine's instance lock, and returns
+// that lock held, so that none runs until it is let go.
+func (r Relay) endRelay(machine, base string) (lock *os.File, err error) {
+	lockPath := base + ".lock"
+	err = waitFor(r.stopWait(), func() (bool, error) {
+		if lock, err = tryInstanceLock(lockPath); lock != nil || err != nil {
+			return true, err
+		}
+		pid, err := identify(machine, lockPath)
+		if pid == 0 || err != nil {
+			return false, err
+		}
+		_, err = r.stop(machine, base, pid)
+		return false, err
+	})
+	return lock, err
 }
 
 // startAfter starts a Relay once the stopped one, pid, has let go of the
@@ -146,7 +231,10 @@ func (r Relay) stopWait() time.Duration {
 	return defaultStopWait
 }
 
-var errTimeout = errors.New("timed out")
+var (
+	errTimeout    = errors.New("timed out")
+	errDelivering = errors.New("a delivery stayed in progress")
+)
 
 func waitFor(limit time.Duration, done func() (bool, error)) error {
 	deadline := time.Now().Add(limit)
@@ -180,7 +268,7 @@ func (r Relay) stop(machine, base string, pid int) (end ending, err error) {
 		return end != running, err
 	})
 	if errors.Is(err, errTimeout) {
-		err = errors.New("a delivery stayed in progress; rerun recado skill setup once it ends")
+		err = errDelivering
 		if !isRelay(pid, machine, base+".lock") {
 			err = errUnidentified
 		}

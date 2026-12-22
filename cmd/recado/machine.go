@@ -1,8 +1,11 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/relay"
 )
 
 func (a *app) machineRegistry() (*machine.Registry, error) {
@@ -39,6 +42,16 @@ func (a *app) newMachineCmd() *cobra.Command {
 			}
 			if err := r.Remove(args[0]); err != nil {
 				return err
+			}
+			// The machine is removed whatever becomes of its relay state.
+			rl, err := a.relay()
+			if err != nil {
+				err = relay.Unreachable(args[0], err)
+			} else {
+				err = rl.Forget(args[0])
+			}
+			if err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s machine was removed, but %v\n", args[0], err)
 			}
 			if jsonFlag(cmd) {
 				return printJSON(cmd.OutOrStdout(), struct {

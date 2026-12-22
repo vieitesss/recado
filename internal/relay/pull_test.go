@@ -28,6 +28,7 @@ type pullRig struct {
 	dir, base       string
 	log             *os.File
 	cursor          int64
+	dealt           dealtWith // one Relay process's, until newRelay
 	wire, delivered string
 }
 
@@ -68,14 +69,21 @@ func newPullRig(t *testing.T) *pullRig {
 func (rig *pullRig) pull(t *testing.T, at time.Time) (bool, error) {
 	t.Helper()
 	var wire bytes.Buffer
-	if _, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, "host", true, true); err != nil {
+	_, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, "host", true, true)
+	if err != nil && !errors.Is(err, store.ErrOutboxCursorRefused) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(rig.wire, wire.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return rig.run(t, at)
+}
+
+// run pulls whatever the transport now holds.
+func (rig *pullRig) run(t *testing.T, at time.Time) (bool, error) {
+	t.Helper()
 	caughtUp := func() (bool, error) { return true, nil }
-	done, _, err := pull(context.Background(), rig.svc, "rpi", "host", rig.base, &rig.cursor, rig.log, caughtUp, func() time.Time { return at })
+	done, _, err := pull(context.Background(), rig.svc, "rpi", "host", rig.base, &rig.cursor, &rig.dealt, rig.log, caughtUp, func() time.Time { return at })
 	return done, err
 }
 
@@ -144,18 +152,16 @@ func TestPullKeepsRecordingAfterAnUndeliverableMessageOverOneMiB(t *testing.T) {
 	want := []string{big.ID, second.ID}
 
 	// Each undeliverable message waits out its own grace period, then the
-	// outbox drains. A replay from the start must record neither again.
-	start := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	for _, replay := range []time.Duration{0, time.Hour} {
-		rig.cursor = 0
-		t0 := start.Add(replay)
-		for _, at := range []time.Time{t0, t0.Add(undeliverableGrace)} {
-			if _, err := rig.pull(t, at); !errors.Is(err, store.ErrUnknownAgent) {
-				t.Fatalf("pull at %v = %v, want a grace period error", at.Sub(start), err)
-			}
+	// outbox drains. A new Relay replaying from the start waits for none.
+	t0 := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, at := range []time.Time{t0, t0.Add(undeliverableGrace)} {
+		if _, err := rig.pull(t, at); !errors.Is(err, store.ErrUnknownAgent) {
+			t.Fatalf("pull at %v = %v, want a grace period error", at.Sub(t0), err)
 		}
-		if done, err := rig.pull(t, t0.Add(2*undeliverableGrace)); err != nil || !done {
-			t.Fatalf("last pull done=%v err=%v, want caught up", done, err)
+	}
+	for _, at := range []time.Time{t0.Add(2 * undeliverableGrace), t0.Add(time.Hour)} {
+		if done, err := rig.pull(t, at); err != nil || !done {
+			t.Fatalf("pull at %v done=%v err=%v, want caught up", at.Sub(t0), done, err)
 		}
 		if got := rig.bodies(t, "manager"); !slices.Equal(got, []string{"after"}) {
 			t.Fatalf("manager got %q, want the message behind the undeliverable ones", got)
@@ -166,6 +172,8 @@ func TestPullKeepsRecordingAfterAnUndeliverableMessageOverOneMiB(t *testing.T) {
 		if got := len(rig.notices(t)); got != 2 {
 			t.Fatalf("%d notices, want one per undeliverable message", got)
 		}
+		rig.cursor = 0
+		rig.newRelay()
 	}
 }
 

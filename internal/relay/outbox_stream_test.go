@@ -57,7 +57,7 @@ func TestOutboxStreamWireFormat(t *testing.T) {
 		json, watermark bool
 		want            string
 	}{
-		{"follow", true, true, `{"offset":207,"envelope":` + encoded + "}\n" + `{"offset":207,"caught_up":true}` + "\n"},
+		{"follow", true, true, `{"offset":207,"envelope":` + encoded + `,"outbox_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}` + "\n" + `{"offset":207,"caught_up":true,"outbox_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}` + "\n"},
 		{"one-shot", true, false, `{"offset":207,"envelope":` + encoded + "}\n"},
 		{"plain", false, true, encoded + "\n"},
 	} {
@@ -95,7 +95,7 @@ func TestOutboxStreamSkipsOtherHostsAndAdvancesWatermark(t *testing.T) {
 	var cursor, saved int64
 	consumer := store.OutboxConsumer{
 		Cursor:     &cursor,
-		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(n int64) error { saved = n; return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
 	}
@@ -124,7 +124,7 @@ func TestOutboxStreamReplaysAfterSavedCursor(t *testing.T) {
 	var cursor, saved int64
 	consumer := store.OutboxConsumer{
 		Cursor:     &cursor,
-		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(n int64) error { saved = n; return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
 	}
@@ -139,7 +139,7 @@ func TestOutboxStreamReplaysAfterSavedCursor(t *testing.T) {
 	second := appendStreamMessage(t, remote, "host", "second")
 	cursor = saved // Restart from the persisted cursor.
 	end, err := remote.WriteOutboxBatch(&wire, cursor, "host", true, true)
-	if err != nil || strings.Contains(wire.String(), first.ID) || !strings.Contains(wire.String(), second.ID) {
+	if err != nil || strings.Contains(wire.String(), `"id":"`+first.ID+`"`) || !strings.Contains(wire.String(), `"id":"`+second.ID+`"`) {
 		t.Fatalf("replay wire=%s err=%v", wire.String(), err)
 	}
 	idle, progressed, err := consumer.Consume(&wire)
@@ -181,7 +181,7 @@ func TestOutboxStreamDoesNotAdvancePastFailedDelivery(t *testing.T) {
 	var cursor, saved int64
 	consumer := store.OutboxConsumer{
 		Cursor:     &cursor,
-		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(n int64) error { saved = n; return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
 	}
@@ -220,7 +220,7 @@ func TestOutboxStreamRetriesAfterCursorSaveFailure(t *testing.T) {
 	failSave := true
 	consumer := store.OutboxConsumer{
 		Cursor:  &cursor,
-		Deliver: func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver: func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(n int64) error {
 			if failSave {
 				return saveErr
@@ -284,7 +284,7 @@ func TestOutboxStreamRejectsInvalidReturnRoutesWithoutAdvancing(t *testing.T) {
 			saved := false
 			consumer := store.OutboxConsumer{
 				Cursor:     &cursor,
-				Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+				Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 				SaveCursor: func(int64) error { saved = true; return nil },
 				CaughtUp:   func() (bool, error) { t.Error("unexpected watermark"); return true, nil },
 			}
@@ -331,7 +331,7 @@ func TestOutboxStreamIgnoresPartialTrailingLine(t *testing.T) {
 	var cursor int64
 	consumer := store.OutboxConsumer{
 		Cursor:     &cursor,
-		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(int64) error { return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
 	}

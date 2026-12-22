@@ -153,12 +153,38 @@ func readCursor(base string) (int64, error) {
 	return n, nil
 }
 func writeCursor(base string, n int64) error {
-	f, err := os.CreateTemp(filepath.Dir(base), ".cursor-*")
+	return replaceFile(base+".cursor", strconv.FormatInt(n, 10))
+}
+
+// The outbox id has a file of its own, so that the cursor file stays one
+// integer an older recado can read.
+func readOutboxID(base string) (string, error) {
+	b, err := os.ReadFile(base + ".outbox-id")
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return strings.TrimSpace(string(b)), err
+}
+
+// writeOutboxID saves id, or removes the saved one when id is empty.
+func writeOutboxID(base, id string) error {
+	if id != "" {
+		return replaceFile(base+".outbox-id", id)
+	}
+	if err := os.Remove(base + ".outbox-id"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// replaceFile atomically replaces the file at path with one line.
+func replaceFile(path, line string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".cursor-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = fmt.Fprintf(f, "%d\n", n); err == nil {
+	if _, err = fmt.Fprintln(f, line); err == nil {
 		err = f.Sync()
 	}
 	if e := f.Close(); err == nil {
@@ -167,7 +193,7 @@ func writeCursor(base string, n int64) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), base+".cursor")
+	return os.Rename(f.Name(), path)
 }
 
 // Run holds the instance lock and reconnects until the outbox is caught up and
@@ -219,6 +245,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		return err
 	}
 	delay := 200 * time.Millisecond
+	dealt := &dealtWith{}
 	for {
 		exit, err := instance.mayExitBeforePull()
 		if err != nil {
@@ -227,7 +254,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		if exit {
 			return nil
 		}
-		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, log, instance.mayExitAtWatermark, now)
+		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, dealt, log, instance.mayExitAtWatermark, now)
 		if done || ctx.Err() != nil {
 			return nil
 		}
@@ -332,7 +359,7 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	}
 }
 
-func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, log *os.File, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
+func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, dealt *dealtWith, log *os.File, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
 	if now == nil {
 		now = time.Now
 	}
@@ -345,10 +372,23 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 	if err != nil {
 		return false, false, err
 	}
+	outboxID, err := readOutboxID(base)
+	if err != nil {
+		return false, false, err
+	}
 	consumer := store.OutboxConsumer{
-		Cursor: cursor,
+		Cursor:       cursor,
+		OutboxID:     outboxID,
+		SaveOutboxID: func(id string) error { return writeOutboxID(base, id) },
 		Deliver: func(env envelope.Envelope) error {
-			err := deliverOutbox(svc, machine, host, env)
+			seen, err := dealt.has(svc.Store, base+".undeliverable", env.ID, log, now())
+			if err != nil {
+				return err
+			}
+			if seen {
+				return failures.clear(env.ID)
+			}
+			err = deliverOutbox(svc, machine, host, env, dealt)
 			if err == nil {
 				if err := failures.clear(env.ID); err != nil {
 					return err
@@ -358,7 +398,7 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 			if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 				return err
 			}
-			return handleUnresolved(svc, failures, machine, host, base, env, err, now())
+			return handleUnresolved(svc, failures, machine, host, base, env, err, now(), dealt)
 		},
 		SaveCursor: func(n int64) error { return writeCursor(base, n) },
 		CaughtUp:   mayExit,
@@ -366,7 +406,9 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 	return consumer.Consume(stream.Stdout)
 }
 
-func deliverOutbox(svc *deliver.Service, machine, host string, env envelope.Envelope) error {
+// deliverOutbox delivers a pulled envelope to its local recipient and adds it to
+// dealt once that mailbox has it, even if the delivery then failed.
+func deliverOutbox(svc *deliver.Service, machine, host string, env envelope.Envelope, dealt *dealtWith) error {
 	if !env.From.IsLocal() {
 		return fmt.Errorf("invalid remote sender %q", env.From)
 	}
@@ -374,7 +416,15 @@ func deliverOutbox(svc *deliver.Service, machine, host string, env envelope.Enve
 		return fmt.Errorf("invalid upstream recipient %q", env.To)
 	}
 	env.From = addr.Address{Machine: machine, Agent: env.From.Agent}
-	env.To = addr.Local(env.To.Agent)
-	_, err := svc.Deliver(env)
+	// Resolved here, to know whose mailbox to look in when the delivery fails.
+	agent, err := svc.Store.ResolveRecipient(env.To.Agent)
+	if err != nil {
+		return err
+	}
+	env.To = addr.Local(agent.ID)
+	_, err = svc.Deliver(env)
+	if err == nil || svc.Store.MailboxHolds(agent.ID, env.ID) {
+		dealt.add(env.ID)
+	}
 	return err
 }

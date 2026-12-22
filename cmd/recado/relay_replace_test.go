@@ -89,7 +89,8 @@ func newSwitchbed(t *testing.T) *switchbed {
 			t.Fatal(err)
 		}
 	}
-	// The "remote" recado is this build, run against its own state.
+	// The "remote" recado is this build, run against a state of its own for each
+	// target.
 	script := fmt.Sprintf(`#!/bin/sh
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -97,9 +98,9 @@ while [ "$#" -gt 0 ]; do
     *) break ;;
   esac
 done
+export XDG_STATE_HOME=%q-"$1"
 shift 2
 unset RECADO_STATE_DIR
-export XDG_STATE_HOME=%q
 exec %q "$@"
 `, filepath.Join(dir, "remote"), built)
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o700); err != nil {
@@ -122,12 +123,17 @@ exec %q "$@"
 	return b
 }
 
-func (b *switchbed) run(bin string, args ...string) string {
-	b.t.Helper()
+// command is recado bin with args in this switchbed, not yet started.
+func (b *switchbed) command(bin string, args ...string) *osExec.Cmd {
 	cmd := osExec.Command(bin, args...)
 	cmd.Env = b.env
 	cmd.WaitDelay = replaceWait
-	out, err := cmd.CombinedOutput()
+	return cmd
+}
+
+func (b *switchbed) run(bin string, args ...string) string {
+	b.t.Helper()
+	out, err := b.command(bin, args...).CombinedOutput()
 	if err != nil {
 		b.t.Fatalf("recado %v: %v: %s", args, err, out)
 	}
@@ -137,9 +143,15 @@ func (b *switchbed) run(bin string, args ...string) string {
 // reply has the remote agent "worker" answer the local agent to.
 func (b *switchbed) reply(to, body string) {
 	b.t.Helper()
+	b.replyFrom("rpi", to, body)
+}
+
+// replyFrom is reply from the "worker" of the ssh target.
+func (b *switchbed) replyFrom(target, to, body string) {
+	b.t.Helper()
 	host := hostname(b.t)
 	ssh := filepath.Join(filepath.Dir(b.state), "ssh")
-	cmd := osExec.Command(ssh, "rpi", "recado", "send", "recado+upstream://"+host+"/"+to, body)
+	cmd := osExec.Command(ssh, target, "recado", "send", "recado+upstream://"+host+"/"+to, body)
 	cmd.Env = append(slices.Clone(b.env), "RECADO_ADDR=worker")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		b.t.Fatalf("remote reply %q: %v: %s", body, err, out)
@@ -661,12 +673,17 @@ func TestSetupDoesNotWaitForAnotherDelivery(t *testing.T) {
 }
 
 // A Relay whose Machine is gone from machines.toml could not be started again.
+// `machine rm` ends it, so one is left when it could not, or when the file was
+// edited by hand.
 func TestSetupKeepsRelayOfRemovedMachine(t *testing.T) {
 	b := newSwitchbed(t)
 	b.enroll(store.Agent{ID: "manager"})
 	old := b.startRelay(b.oldBin)
 	b.stopSetupRelays()
-	b.run(b.newBin, "machine", "rm", "rpi")
+	machines := machine.Registry{Path: filepath.Join(filepath.Dir(b.state), "config", "recado", "machines.toml"), Kinds: machine.DefaultKinds()}
+	if err := machines.Remove("rpi"); err != nil {
+		t.Fatal(err)
+	}
 
 	out := b.run(b.newBin, "skill", "setup")
 
@@ -870,7 +887,7 @@ func TestSetupLeavesRelayThatWillNotStop(t *testing.T) {
 			if took := time.Since(start); took > replaceWait {
 				t.Errorf("setup took %s", took)
 			}
-			for _, want := range []string{"warning: the rpi relay still runs the old binary", "kill the process that holds " + b.lockPath()} {
+			for _, want := range []string{"warning: the rpi relay still runs the old binary", "rerun recado skill setup once it ends", "kill the process that holds " + b.lockPath()} {
 				if !strings.Contains(out, want) {
 					t.Errorf("setup output lacks %q:\n%s", want, out)
 				}
