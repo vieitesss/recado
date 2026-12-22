@@ -154,7 +154,8 @@ func (h Hooks) hooksOf(root object) (object, error) {
 }
 
 func (h Hooks) write(root object) error {
-	if root.len() == 0 {
+	// A symlink is the user's, so it stays, and the file behind it is emptied.
+	if root.len() == 0 && !isSymlink(h.Path) {
 		if err := os.Remove(h.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -446,15 +447,42 @@ func decodeObject(data []byte) (object, error) {
 	return out, nil
 }
 
+func isSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+// linkTarget follows path's symlinks to the file they finally name, which need
+// not exist. No path here is cleaned: the kernel has to resolve a ".." that
+// follows a linked directory.
+func linkTarget(path string) string {
+	for range 40 { // the kernel's own limit on a chain
+		target, err := os.Readlink(path)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(target) {
+			dir, _ := filepath.Split(path)
+			target = dir + target
+		}
+		path = target
+	}
+	return path
+}
+
 func writeFile(path string, data []byte) error {
+	path = linkTarget(path)
+	dir, base := filepath.Split(path)
+	// A bare name is in the working directory; CreateTemp takes "" for /tmp.
+	dir = cmp.Or(dir, "."+string(filepath.Separator))
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	tmp, err := os.CreateTemp(dir, "."+base+".*")
 	if err != nil {
 		return err
 	}

@@ -122,3 +122,14 @@ func TestFlatHooksRemoveEmptiesALinkedFile(t *testing.T) {
 		t.Errorf("the linked file after remove = %q, want an empty object", got)
 	}
 }
+
+// CODEX_HOME=. gives a settings path with no directory in it.
+func TestHooksWriteABareFileName(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := claudeSettings("settings.json").Install(); err != nil {
+		t.Fatal(err)
+	}
+	if got := commands(t, readSettings(t, "settings.json"))["Stop"]; !contains(got, "recado hook claude turn-end --hold") {
+		t.Errorf("Stop hooks = %v, want recado's", got)
+	}
+}
