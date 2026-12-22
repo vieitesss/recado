@@ -45,7 +45,7 @@ type Registry struct {
 	Kinds map[string]Kind
 }
 
-func DefaultPath() (string, error) {
+func defaultPath() (string, error) {
 	base := os.Getenv("XDG_CONFIG_HOME")
 	if base == "" {
 		home, err := os.UserHomeDir()
@@ -55,6 +55,16 @@ func DefaultPath() (string, error) {
 		base = filepath.Join(home, ".config")
 	}
 	return filepath.Join(base, "recado", "machines.toml"), nil
+}
+
+// Default is the registry of the machines this user configured, in
+// recado/machines.toml under XDG_CONFIG_HOME or ~/.config.
+func Default() (*Registry, error) {
+	path, err := defaultPath()
+	if err != nil {
+		return nil, err
+	}
+	return &Registry{Path: path, Kinds: DefaultKinds()}, nil
 }
 
 func (r *Registry) validate(m Machine) error {
