@@ -72,11 +72,15 @@ func (r Relay) replace(machine string) (bool, error) {
 	}
 	lockPath := base + ".lock"
 	stillOld := func(cause error) error {
-		return fmt.Errorf("the %s relay still runs the old binary: %w. To stop it, kill the process that holds %s (lsof shows it); the next send then starts a new one", machine, cause, lockPath)
+		return fmt.Errorf("the %s relay still runs the old binary: %w. To stop it, kill the process that holds %s (lsof shows it)", machine, cause, lockPath)
+	}
+	// stillStartable is stillOld for a Machine that a send can still start a Relay of.
+	stillStartable := func(cause error) error {
+		return fmt.Errorf("%w; the next send then starts a new one", stillOld(cause))
 	}
 	pid, err := identify(machine, lockPath)
 	if err != nil {
-		return false, stillOld(err)
+		return false, stillStartable(err)
 	}
 	if pid == 0 {
 		return false, nil
@@ -87,7 +91,7 @@ func (r Relay) replace(machine string) (bool, error) {
 	}
 	end, err := r.stop(machine, base, pid)
 	if err != nil {
-		return false, stillOld(err)
+		return false, stillStartable(err)
 	}
 	switch end {
 	case exited:
