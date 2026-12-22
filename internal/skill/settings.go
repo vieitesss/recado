@@ -22,8 +22,11 @@ type Hooks struct {
 	Path    string      // the harness's settings file
 	Prefix  string      // every command recado owns starts with it
 	Entries []HookEntry // what recado installs, in order
-	Section string      // top-level object holding the events; defaults to "hooks"
-	Flat    bool        // events hold flat handler lists instead of matcher/hooks groups
+	// Later, if set, returns what recado installs after Entries and is costly
+	// to decide. Remove goes by Prefix and never calls it.
+	Later   func() []HookEntry
+	Section string // top-level object holding the events; defaults to "hooks"
+	Flat    bool   // events hold flat handler lists instead of matcher/hooks groups
 }
 
 // HookEntry is one hook recado installs: the event it fires on and its command.
@@ -37,6 +40,14 @@ func (h Hooks) section() string {
 		return h.Section
 	}
 	return "hooks"
+}
+
+// Wanted is every entry recado installs, in order.
+func (h Hooks) Wanted() []HookEntry {
+	if h.Later == nil {
+		return h.Entries
+	}
+	return slices.Concat(h.Entries, h.Later())
 }
 
 // Inspect reports whether Path holds recado's hook entries, and whether they
@@ -59,7 +70,7 @@ func (h Hooks) Inspect() (State, error) {
 		return Missing, nil
 	}
 	slices.SortFunc(ours, compareEntries)
-	want := slices.Clone(h.Entries)
+	want := slices.Clone(h.Wanted())
 	slices.SortFunc(want, compareEntries)
 	if slices.Equal(ours, want) {
 		return Current, nil
@@ -77,7 +88,7 @@ func (h Hooks) Install() error {
 	if events, _, err = h.stripOurs(events); err != nil {
 		return err
 	}
-	for _, entry := range h.Entries {
+	for _, entry := range h.Wanted() {
 		if events, err = h.addEntry(events, entry); err != nil {
 			return err
 		}

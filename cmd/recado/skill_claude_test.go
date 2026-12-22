@@ -226,6 +226,8 @@ func TestSkillStatusReportsOutdatedClaudeHooks(t *testing.T) {
 		claudeOnPath(t, "2.1.224")
 		mustExec(t, a, "", "skill", "setup")
 		claudeOnPath(t, "2.1.335")
+		// The later command is its own process, with its own harnesses.
+		a.Harnesses = harness.Set{&harness.Claude{Home: os.Getenv("HOME")}}
 		wantOutdatedClaudeHooks(t, a, settings)
 	})
 }

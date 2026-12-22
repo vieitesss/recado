@@ -115,12 +115,13 @@ func TestClaudeHookSettings(t *testing.T) {
 		{Event: "StopFailure", Command: "recado hook claude turn-end"},
 		{Event: "Interrupt", Command: "recado hook claude turn-end"},
 	}
-	if len(hooks.Entries) != len(wantEntries) {
-		t.Fatalf("Entries = %+v, want %+v", hooks.Entries, wantEntries)
+	entries := hooks.Wanted()
+	if len(entries) != len(wantEntries) {
+		t.Fatalf("Wanted = %+v, want %+v", entries, wantEntries)
 	}
 	for i, want := range wantEntries {
-		if hooks.Entries[i] != want {
-			t.Errorf("entry %d = %+v, want %+v", i, hooks.Entries[i], want)
+		if entries[i] != want {
+			t.Errorf("entry %d = %+v, want %+v", i, entries[i], want)
 		}
 		if !strings.HasPrefix(want.Command, hooks.Prefix) {
 			t.Errorf("%q does not start with the prefix %q, so remove could not recognise it", want.Command, hooks.Prefix)

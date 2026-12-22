@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
@@ -20,6 +22,10 @@ import (
 )
 
 const claudeTimeout = 2 * time.Second
+
+// claudeVersionTimeout is how long `claude --version` may take before the
+// release counts as unreadable.
+const claudeVersionTimeout = 5 * time.Second
 
 const (
 	minClaudeVersion       = "2.1.224"
@@ -36,6 +42,16 @@ const (
 type Claude struct {
 	// Home is where the user's .claude lives; empty means the real home.
 	Home string
+	// release reads the release of the claude on PATH once: one recado command
+	// asks for it more than once.
+	release func() (string, error)
+}
+
+func (c *Claude) version() (string, error) {
+	if c.release == nil {
+		c.release = sync.OnceValues(claudeVersion)
+	}
+	return c.release()
 }
 
 func (c *Claude) Name() string { return "claude" }
@@ -120,12 +136,6 @@ func (c *Claude) Shims() []Shim { return nil }
 // HookSettings is the hook configuration `recado skill setup` merges into
 // ~/.claude/settings.json for the claude on PATH.
 func (c *Claude) HookSettings() (skill.Hooks, error) {
-	// A release that cannot be read gets only the hooks every supported one has.
-	version, _ := claudeVersion()
-	return c.hookSettings(version)
-}
-
-func (c *Claude) hookSettings(version string) (skill.Hooks, error) {
 	home := c.Home
 	if home == "" {
 		var err error
@@ -133,21 +143,28 @@ func (c *Claude) hookSettings(version string) (skill.Hooks, error) {
 			return skill.Hooks{}, err
 		}
 	}
-	entries := []skill.HookEntry{
-		{Event: "SessionStart", Command: hookCommandPrefix + " session-start --store"},
-		{Event: "UserPromptSubmit", Command: hookCommandPrefix + " turn-start"},
-		{Event: "Stop", Command: hookCommandPrefix + " turn-end --hold"},
-		{Event: "StopFailure", Command: hookCommandPrefix + " turn-end"},
-	}
-	// What an older release does with a hook event it does not know is not
-	// established.
-	if versionAtLeast(version, interruptClaudeVersion) {
-		entries = append(entries, skill.HookEntry{Event: "Interrupt", Command: hookCommandPrefix + " turn-end"})
-	}
 	return skill.Hooks{
-		Path:    filepath.Join(home, ".claude", "settings.json"),
-		Prefix:  hookCommandPrefix,
-		Entries: entries,
+		Path:   filepath.Join(home, ".claude", "settings.json"),
+		Prefix: hookCommandPrefix,
+		Entries: []skill.HookEntry{
+			{Event: "SessionStart", Command: hookCommandPrefix + " session-start --store"},
+			{Event: "UserPromptSubmit", Command: hookCommandPrefix + " turn-start"},
+			{Event: "Stop", Command: hookCommandPrefix + " turn-end --hold"},
+			{Event: "StopFailure", Command: hookCommandPrefix + " turn-end"},
+		},
+		// The version gate is there because an older release does not take a
+		// hook event it does not know well. Claude Code's changelog says that
+		// before 2.1.101 one made the whole settings file be ignored, and its
+		// 2.1.332 entry describes a dialog at start on older releases.
+		Later: func() []skill.HookEntry {
+			// A release that cannot be read gets only the hooks every supported
+			// one has.
+			version, err := c.version()
+			if err != nil || !versionAtLeast(version, interruptClaudeVersion) {
+				return nil
+			}
+			return []skill.HookEntry{{Event: "Interrupt", Command: hookCommandPrefix + " turn-end"}}
+		},
 	}, nil
 }
 
@@ -155,7 +172,7 @@ func (c *Claude) hookSettings(version string) (skill.Hooks, error) {
 // release carries the inbox socket, and recado's hooks are installed and
 // current.
 func (c *Claude) Check() error {
-	version, err := claudeVersion()
+	version, err := c.version()
 	if err != nil {
 		return err
 	}
@@ -164,7 +181,7 @@ func (c *Claude) Check() error {
 	}
 	// Hooks come before the proven release: setup fixes them, and every release
 	// with Interrupt is newer than the proven one.
-	hooks, err := c.hookSettings(version)
+	hooks, err := c.HookSettings()
 	if err != nil {
 		return err
 	}
@@ -187,7 +204,15 @@ func claudeVersion() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("claude is not on PATH: %w", err)
 	}
-	out, err := exec.Command(path, "--version").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), claudeVersionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	// A child of claude can hold the output open after claude is killed.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("claude --version: no answer within %s", claudeVersionTimeout)
+	}
 	if err != nil {
 		return "", fmt.Errorf("claude --version: %w", err)
 	}
