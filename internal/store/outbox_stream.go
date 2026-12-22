@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -13,17 +14,39 @@ type outboxFrame struct {
 	Offset   int64           `json:"offset"`
 	Envelope json.RawMessage `json:"envelope,omitempty"`
 	CaughtUp bool            `json:"caught_up,omitempty"`
+	OutboxID string          `json:"outbox_id,omitempty"`
+	// InvalidCursor refuses the reader's cursor. Such a frame stays at offset 0
+	// with no envelope and no watermark, which a reader that does not know the
+	// field rejects.
+	InvalidCursor bool `json:"invalid_cursor,omitempty"`
 }
+
+// ErrOutboxCursorRefused reports that the frames written refuse the cursor.
+var ErrOutboxCursorRefused = errors.New("outbox cursor refused")
 
 // WriteOutboxBatch emits the complete records for host after the given offset.
 // A watermark, when requested, covers all complete lines, including other hosts.
 // Non-JSON output contains envelopes only, without watermarks.
+//
+// JSON output with watermarks is what a relay follows: each frame names the
+// outbox, and a cursor past the end or off a line boundary is answered with a
+// frame and ErrOutboxCursorRefused.
 func (s *Store) WriteOutboxBatch(w io.Writer, after int64, host string, jsonOutput, watermark bool) (int64, error) {
-	records, end, err := s.ReadOutbox(after, host)
+	follow := jsonOutput && watermark
+	records, end, id, err := s.ReadOutbox(after, host)
+	enc := json.NewEncoder(w)
+	if follow && after >= 0 && errors.Is(err, ErrInvalidOutboxOffset) {
+		if err := enc.Encode(outboxFrame{OutboxID: id, InvalidCursor: true}); err != nil {
+			return after, err
+		}
+		return after, ErrOutboxCursorRefused
+	}
 	if err != nil {
 		return after, err
 	}
-	enc := json.NewEncoder(w)
+	if !follow {
+		id = ""
+	}
 	for _, record := range records {
 		if !jsonOutput {
 			err = enc.Encode(record.Envelope)
@@ -31,15 +54,15 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, host string, jsonOutp
 			var raw []byte
 			raw, err = json.Marshal(record.Envelope)
 			if err == nil {
-				err = enc.Encode(outboxFrame{Offset: record.Offset, Envelope: raw})
+				err = enc.Encode(outboxFrame{Offset: record.Offset, Envelope: raw, OutboxID: id})
 			}
 		}
 		if err != nil {
 			return after, err
 		}
 	}
-	if jsonOutput && watermark {
-		if err := enc.Encode(outboxFrame{Offset: end, CaughtUp: true}); err != nil {
+	if follow {
+		if err := enc.Encode(outboxFrame{Offset: end, CaughtUp: true, OutboxID: id}); err != nil {
 			return after, err
 		}
 	}

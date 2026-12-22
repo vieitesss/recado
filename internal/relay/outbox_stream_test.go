@@ -57,7 +57,7 @@ func TestOutboxStreamWireFormat(t *testing.T) {
 		json, watermark bool
 		want            string
 	}{
-		{"follow", true, true, `{"offset":207,"envelope":` + encoded + "}\n" + `{"offset":207,"caught_up":true}` + "\n"},
+		{"follow", true, true, `{"offset":207,"envelope":` + encoded + `,"outbox_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}` + "\n" + `{"offset":207,"caught_up":true,"outbox_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}` + "\n"},
 		{"one-shot", true, false, `{"offset":207,"envelope":` + encoded + "}\n"},
 		{"plain", false, true, encoded + "\n"},
 	} {
@@ -139,7 +139,7 @@ func TestOutboxStreamReplaysAfterSavedCursor(t *testing.T) {
 	second := appendStreamMessage(t, remote, "host", "second")
 	cursor = saved // Restart from the persisted cursor.
 	end, err := remote.WriteOutboxBatch(&wire, cursor, "host", true, true)
-	if err != nil || strings.Contains(wire.String(), first.ID) || !strings.Contains(wire.String(), second.ID) {
+	if err != nil || strings.Contains(wire.String(), `"id":"`+first.ID+`"`) || !strings.Contains(wire.String(), `"id":"`+second.ID+`"`) {
 		t.Fatalf("replay wire=%s err=%v", wire.String(), err)
 	}
 	idle, progressed, err := consumer.Consume(&wire)
