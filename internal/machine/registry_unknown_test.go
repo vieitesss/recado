@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -72,6 +73,12 @@ target = "two"
 
 [ 'quoted ] table' . "[machines.ghost]" ]
 kind = 1
+
+[machines] # settings, not machines
+default = "pi"
+retry.count = 3
+kind = "not dotted, so not a machine's"
+order = [{ kind = "ssh" }]
 
 `
 	newerWeb = `[ machines . web ] # spaced header
@@ -174,6 +181,44 @@ func TestSelfTableAnywhereAmongMachines(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMachinesDefinedUnderTheMachinesTableAreRefused(t *testing.T) {
+	cases := map[string]struct {
+		file string
+		line int
+	}{
+		"inline table":  {"[machines]\npi = { kind = \"ssh\", target = \"h\" }\n", 2},
+		"dotted kind":   {"[machines]\npi.kind = \"ssh\"\n", 2},
+		"dotted target": {"[machines] # mine\n\n\"pi\" . \"target\" = \"h\"\n", 3},
+		"array table":   {"[[machines]]\n", 1},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRegistry(t)
+			writeFile(t, r, c.file)
+			want := fmt.Sprintf("%s:%d: ", r.Path, c.line)
+			if got, err := r.List(); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("List() = %+v, %v; want error prefix %q", got, err, want)
+			}
+			if err := r.Add("pi", "ssh", "h2"); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("Add() error = %v, want prefix %q", err, want)
+			}
+			assertFile(t, r, c.file)
+		})
+	}
+}
+
+func TestAddRefusesAKeyUnderTheMachinesTable(t *testing.T) {
+	const file = "[machines]\ndefault = \"pi\"\nretry.count = 3\n\"old.lan\" = 1\n"
+	r := newRegistry(t)
+	writeFile(t, r, file)
+	for _, name := range []string{"default", "retry", "old.lan"} {
+		if err := r.Add(name, "ssh", "x"); !errors.Is(err, ErrInvalidMachine) {
+			t.Errorf("Add(%q) error = %v, want ErrInvalidMachine", name, err)
+		}
+	}
+	assertFile(t, r, file)
 }
 
 func TestListStaysStrictAfterUnknownContent(t *testing.T) {
