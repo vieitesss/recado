@@ -97,6 +97,7 @@ func TestDefaultRegistersClaude(t *testing.T) {
 }
 
 func TestClaudeHookSettings(t *testing.T) {
+	fakeClaude(t, "2.1.335")
 	home := t.TempDir()
 	hooks, err := (&Claude{Home: home}).HookSettings()
 	if err != nil {
@@ -110,6 +111,8 @@ func TestClaudeHookSettings(t *testing.T) {
 		{Event: "SessionStart", Command: "recado hook claude session-start --store"},
 		{Event: "UserPromptSubmit", Command: "recado hook claude turn-start"},
 		{Event: "Stop", Command: "recado hook claude turn-end --hold"},
+		{Event: "StopFailure", Command: "recado hook claude turn-end"},
+		{Event: "Interrupt", Command: "recado hook claude turn-end"},
 	}
 	if len(hooks.Entries) != len(wantEntries) {
 		t.Fatalf("Entries = %+v, want %+v", hooks.Entries, wantEntries)
