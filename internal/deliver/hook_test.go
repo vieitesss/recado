@@ -600,3 +600,40 @@ func TestHookRefuseForeignAgent(t *testing.T) {
 		}
 	})
 }
+
+// A hook or send that changes the state holds the delivery lock, so a
+// compaction that rewrites the entry has to read the state under it.
+func TestHookCompactionKeepsAStateChangedAtTheSameMoment(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentBusy)
+	release, err := f.st.LockDelivery("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid(), State: store.AgentBusy}
+	plan := harness.HookPlan{Event: "session-start", KeepSession: true}
+	compacted := make(chan error, 1)
+	go func() { compacted <- f.svc.Hook(agent, plan, io.Discard, false, writeStored) }()
+	select {
+	case err := <-compacted:
+		release()
+		t.Fatalf("compaction did not wait for the delivery lock (err %v)", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	err = f.st.SetState("worker", store.AgentIdle)
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-compacted; err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != store.AgentIdle {
+		t.Errorf("state = %s, want the idle recorded while the compaction waited", got.State)
+	}
+}

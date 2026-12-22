@@ -500,3 +500,43 @@ func TestClaudeInterruptedAndFailedTurnsRecordIdle(t *testing.T) {
 		})
 	}
 }
+
+// Compaction can be the first hook recado hears from a new process of a session.
+func TestClaudeCompactionRecordsTheProcessItRunsIn(t *testing.T) {
+	for _, state := range []store.AgentState{store.AgentBusy, store.AgentIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			a := newClaudeApp(t)
+			t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+			t.Setenv("RECADO_ADDR", "worker")
+			mustExec(t, a, "", "hook", "claude", "session-start")
+			want := claudeEntry(t, a, "worker")
+
+			st, err := a.store()
+			if err != nil {
+				t.Fatal(err)
+			}
+			gone := want
+			gone.PID, gone.ProcStart = 1<<30, "gone"
+			gone.Endpoint, gone.Token = "gone.sock", "gone-token"
+			gone.State = state
+			if err := st.Rewrite(gone); err != nil {
+				t.Fatal(err)
+			}
+
+			sock := listenDrainingInbox(t)
+			t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", sock)
+			t.Setenv("CLAUDE_CODE_MESSAGING_TOKEN", "new-token")
+			compact := `{` + claudeSession + `,"hook_event_name":"SessionStart","source":"compact"}`
+			mustExec(t, a, compact, "hook", "claude", "session-start", "--store")
+
+			got := claudeEntry(t, a, "worker")
+			if got.PID != want.PID || got.ProcStart != want.ProcStart || got.Endpoint != sock || got.Token != "new-token" {
+				t.Errorf("entry = pid %d start %q endpoint %q token %q, want pid %d start %q endpoint %q token new-token",
+					got.PID, got.ProcStart, got.Endpoint, got.Token, want.PID, want.ProcStart, sock)
+			}
+			if got.State != state || got.StateTS != gone.StateTS {
+				t.Errorf("state = %s at %s, want %s at %s", got.State, got.StateTS, state, gone.StateTS)
+			}
+		})
+	}
+}
