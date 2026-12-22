@@ -350,4 +350,13 @@ func TestClaudeThatDoesNotAnswerIsUnreadable(t *testing.T) {
 	if took := time.Since(start); took > 15*time.Second {
 		t.Errorf("Check took %s, want it to give up on claude", took)
 	}
+	hooks, err := claude.HookSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range hooks.Wanted() {
+		if entry.Event == "Interrupt" {
+			t.Error("Interrupt is wanted from a claude whose release could not be read")
+		}
+	}
 }
