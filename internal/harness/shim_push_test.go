@@ -2,6 +2,7 @@ package harness
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +145,38 @@ func TestShimsDeliverOnceARepeatFromThePendingList(t *testing.T) {
 			t.Errorf("the session received %v, want the message once", sends)
 		}
 	})
+}
+
+// A recado older than the shim lists messages without an id, so nothing says
+// two of them are the same one.
+func TestShimsNeverMergeMessagesWithoutAnID(t *testing.T) {
+	// Each runner's scenario that only starts a session, and where it reports
+	// the turns.
+	scenarios := map[string]struct{ name, turns string }{
+		"pi":       {name: "stored", turns: "sends"},
+		"opencode": {name: "backlog", turns: "prompts"},
+	}
+	for _, shim := range shimsUnderTest() {
+		t.Run(shim.name, func(t *testing.T) {
+			c := scenarios[shim.name]
+			got := runShim(t, shim.file, shim.body, shim.runner, map[string]string{
+				"SCENARIO":      c.name,
+				"FAKE_RECADO":   "pending",
+				"PENDING_EVENT": "session-start",
+				"PENDING":       `{"pushed":[],"pending":[{"text":"first"},{"text":"second"}]}`,
+			}, 30*time.Second)
+			var texts []string
+			turns, _ := got[c.turns].([]any)
+			for _, turn := range turns {
+				fields, _ := turn.(map[string]any)
+				text, _ := fields["text"].(string)
+				texts = append(texts, text)
+			}
+			if want := []string{"first", "second"}; !slices.Equal(texts, want) {
+				t.Errorf("the session received %q, want %q", texts, want)
+			}
+		})
+	}
 }
 
 func TestShimsDeliverARefusedMessageOnALaterAttempt(t *testing.T) {
