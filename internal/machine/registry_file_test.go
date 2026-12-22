@@ -1,0 +1,115 @@
+package machine
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"syscall"
+	"testing"
+)
+
+// noUmask lets a test see exactly the modes that are asked for.
+func noUmask(t *testing.T) {
+	t.Helper()
+	old := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(old) })
+}
+
+func wantMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("%s has mode %v, want %v", path, got, want)
+	}
+}
+
+func TestRegistryFileAndDirectoryArePrivate(t *testing.T) {
+	noUmask(t)
+	r := newRegistry(t)
+	if err := r.Add("rpi", "ssh", "pi@rpi.lan"); err != nil {
+		t.Fatal(err)
+	}
+	wantMode(t, filepath.Dir(r.Path), 0o700)
+	wantMode(t, r.Path, 0o600)
+
+	if err := os.Chmod(r.Path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Remove("rpi"); err != nil {
+		t.Fatal(err)
+	}
+	wantMode(t, r.Path, 0o600)
+}
+
+// A dotfile manager keeps machines.toml elsewhere and links to it.
+func TestChangesWriteThroughASymlink(t *testing.T) {
+	for name, tc := range map[string]struct {
+		relative, dangling, noDirectory bool
+	}{
+		"absolute link":                     {},
+		"relative link":                     {relative: true},
+		"dangling absolute link":            {dangling: true},
+		"dangling relative link":            {relative: true, dangling: true},
+		"dangling link to no directory yet": {relative: true, dangling: true, noDirectory: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			noUmask(t)
+			r := newRegistry(t)
+			dir := filepath.Dir(filepath.Dir(r.Path))
+			final := filepath.Join(dir, "dotfiles", "machines.toml")
+			target := final
+			if tc.relative {
+				target = filepath.Join("..", "dotfiles", "machines.toml")
+			}
+			if err := os.MkdirAll(filepath.Dir(r.Path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, r.Path); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.noDirectory {
+				if err := os.Mkdir(filepath.Dir(final), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.dangling {
+				if err := os.WriteFile(final, []byte("# mine\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			linked := func(want ...Machine) {
+				t.Helper()
+				if got, err := os.Readlink(r.Path); err != nil || got != target {
+					t.Errorf("machines.toml links to %q, %v; want it left linking to %q", got, err, target)
+				}
+				got, err := (&Registry{Path: final, Kinds: r.Kinds}).List()
+				if err != nil || !slices.Equal(got, want) {
+					t.Errorf("the linked file lists %v, %v; want %v", got, err, want)
+				}
+			}
+
+			if err := r.Add("rpi", "ssh", "pi@rpi.lan"); err != nil {
+				t.Fatal(err)
+			}
+			linked(Machine{"rpi", "ssh", "pi@rpi.lan"})
+			wantMode(t, final, 0o600)
+			wantMode(t, filepath.Dir(final), 0o700)
+
+			if err := r.Remove("rpi"); err != nil {
+				t.Fatal(err)
+			}
+			linked()
+
+			// The lock stays beside the link.
+			if _, err := os.Stat(r.Path + ".lock"); err != nil {
+				t.Errorf("no lock file beside the link: %v", err)
+			}
+			if _, err := os.Stat(final + ".lock"); !os.IsNotExist(err) {
+				t.Errorf("a lock file beside the linked file: %v", err)
+			}
+		})
+	}
+}
