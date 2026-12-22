@@ -248,18 +248,6 @@ func (a *app) whoami() (addr.Address, error) {
 	return self, nil
 }
 
-func envAddr() (addr.Address, bool, error) {
-	v := os.Getenv("RECADO_ADDR")
-	if v == "" {
-		return addr.Address{}, false, nil
-	}
-	self, err := addr.Parse(v)
-	if err != nil {
-		return addr.Address{}, false, usagef("RECADO_ADDR: %v", err)
-	}
-	return self, true, nil
-}
-
 func (a *app) target(as string) (addr.Address, error) {
 	if as == "" {
 		return a.whoami()
