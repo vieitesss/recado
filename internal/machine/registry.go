@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -296,22 +297,11 @@ func (r *Registry) lock() (*os.File, error) {
 	return store.LockFile(r.Path+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
 }
 
+// write replaces the file the path finally names, so that a link to it stays.
 func (r *Registry) write(data []byte) error {
-	dir := filepath.Dir(r.Path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	path := atomicfile.Target(r.Path)
+	if err := os.MkdirAll(atomicfile.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".machines.*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), r.Path)
+	return atomicfile.Write(path, data, store.FileMode)
 }
