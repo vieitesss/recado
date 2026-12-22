@@ -223,6 +223,11 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 	// Ending while the Relay is frozen would leave it so.
 	release := deferInterrupts()
 	defer release()
+	unlock, err := lockFreeze(filepath.Dir(base))
+	if unlock == nil {
+		return running, err
+	}
+	defer unlock()
 	thaw, err := freeze(pid)
 	dead := false
 	defer func() {
@@ -235,7 +240,8 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 	} else if err != nil {
 		return running, fmt.Errorf("stop process %d: %w", pid, err)
 	}
-	// Frozen, it can no longer change: what it is now is what the kill reaches.
+	// Every thread has stopped, and no other setup can thaw it, so it can no
+	// longer change: what it is now is what the kill reaches.
 	if !isRelay(pid, machine, lockPath) {
 		return running, nil
 	}
@@ -259,6 +265,25 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 	}
 	dead = true
 	return killed, nil
+}
+
+// lockFreeze keeps other setups from freezing a Relay recorded in dir until
+// unlock: the SIGCONT of one could thaw it between another's check and kill. It
+// does not wait: a nil unlock and a nil error mean another setup has hold. The
+// kernel lets go should this process die.
+func lockFreeze(dir string) (unlock func(), err error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("lock %s: %w", dir, err)
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 // freeze stops process pid and returns once none of it can run: kill returns
