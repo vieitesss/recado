@@ -657,6 +657,11 @@ func TestSetupLeavesRelayThatWillNotStop(t *testing.T) {
 					t.Errorf("setup output lacks %q:\n%s", want, out)
 				}
 			}
+			// A push shows only in a frozen Relay; a notice in its files, so it
+			// is left alone for however long the other machine takes.
+			if frozen := wasFrozen(old.Process.Pid); frozen != (name == "a push that does not end") {
+				t.Errorf("relay frozen = %v", frozen)
+			}
 			if got := commandLine(old.Process.Pid); got != b.oldBin+" relay rpi" {
 				t.Fatalf("the relay runs %q", got)
 			}
