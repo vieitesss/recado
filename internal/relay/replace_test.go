@@ -39,7 +39,7 @@ func TestNoticeInFlight(t *testing.T) {
 		if err := os.WriteFile(base+".undeliverable-state", state, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := appendUndeliverable(base+".undeliverable", undeliverableRecord{Envelope: env}); err != nil {
+		if _, err := appendUndeliverable(streamStore(t), base+".undeliverable", undeliverableRecord{Envelope: env}); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := r.noticeInFlight(base); err != nil || got != tc.want {
