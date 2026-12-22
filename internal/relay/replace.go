@@ -85,29 +85,40 @@ func (r Relay) replace(machine string) (bool, error) {
 	if err := (remote.Client{Machines: r.Delivery.Machines}).Validate(machine); err != nil {
 		return false, stillOld(fmt.Errorf("a new one could not start: %w", err))
 	}
-	if err := r.stop(machine, base, pid); err != nil {
+	end, err := r.stop(machine, base, pid)
+	if err != nil {
 		return false, stillOld(err)
 	}
-	if err := r.startAfter(machine, lockPath); err != nil {
+	switch end {
+	case exited:
+		return false, nil
+	case superseded:
+		return true, nil
+	}
+	if err := r.startAfter(machine, lockPath, pid); err != nil {
 		return false, fmt.Errorf("the %s relay was stopped but a new one did not start: %w. The next send starts one; see %s.log", machine, err, base)
 	}
 	return true, nil
 }
 
-// startAfter starts a Relay once the stopped one has let go of the instance
-// lock, and waits for the new one to record itself.
-func (r Relay) startAfter(machine, lockPath string) error {
+// startAfter starts a Relay once the stopped one, pid, has let go of the
+// instance lock, and waits for the new one to record itself. It starts none if
+// another Relay takes over first.
+func (r Relay) startAfter(machine, lockPath string, pid int) error {
 	var lock *os.File
 	err := waitFor(r.stopWait(), func() (bool, error) {
 		f, err := store.LockFile(lockPath, os.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return false, nil
+			return successor(machine, lockPath, pid), nil
 		}
 		lock = f
 		return err == nil, err
 	})
 	if err != nil {
 		return fmt.Errorf("instance lock: %w", err)
+	}
+	if lock == nil {
+		return nil
 	}
 	// Drop the old record, so that the next one is the new Relay's.
 	err = lock.Truncate(0)
@@ -147,62 +158,90 @@ func waitFor(limit time.Duration, done func() (bool, error)) error {
 	}
 }
 
-// stop kills the Relay process pid while it is not in the middle of a delivery.
-func (r Relay) stop(machine, base string, pid int) error {
-	err := waitFor(r.stopWait(), func() (bool, error) {
-		return r.killIfIdle(machine, base, pid)
+// ending is what became of a Relay process that was to be stopped.
+type ending int
+
+const (
+	running    ending = iota // not ended yet: look again
+	killed                   // stop killed it
+	exited                   // it ended by itself
+	superseded               // another Relay has taken its place
+)
+
+// stop kills the Relay process pid while it is not in the middle of a delivery,
+// unless it ends without that.
+func (r Relay) stop(machine, base string, pid int) (end ending, err error) {
+	err = waitFor(r.stopWait(), func() (bool, error) {
+		end, err = r.killIfIdle(machine, base, pid)
+		return end != running, err
 	})
 	if errors.Is(err, errTimeout) {
-		return errors.New("a delivery stayed in progress; rerun recado skill setup once it ends")
+		err = errors.New("a delivery stayed in progress; rerun recado skill setup once it ends")
+		if !isRelay(pid, machine, base+".lock") {
+			err = errUnidentified
+		}
 	}
-	return err
+	return end, err
 }
 
 // killIfIdle kills the Relay unless that would lose a message.
-func (r Relay) killIfIdle(machine, base string, pid int) (bool, error) {
+func (r Relay) killIfIdle(machine, base string, pid int) (ending, error) {
 	lockPath := base + ".lock"
 	if !isRelay(pid, machine, lockPath) {
 		held, err := lockHeld(lockPath)
-		if err == nil && held {
-			err = errors.New("its process changed while being stopped")
+		switch {
+		case err != nil:
+			return running, err
+		case !held:
+			return exited, nil
+		case successor(machine, lockPath, pid):
+			return superseded, nil
 		}
-		return err == nil, err
+		return running, nil
 	}
 	// A notice takes as long as the other machine does: do not freeze for it.
 	if sending, err := r.noticeInFlight(base); sending || err != nil {
-		return false, err
+		return running, err
 	}
 	return r.freezeAndKill(machine, base, pid)
 }
 
+// successor reports whether a Relay other than process pid holds lockPath.
+func successor(machine, lockPath string, pid int) bool {
+	other, err := findRelay(machine, lockPath)
+	return err == nil && other != pid
+}
+
 // freezeAndKill freezes the Relay, so that what it is seen doing is what it dies
 // doing, and kills it unless it is busy.
-func (r Relay) freezeAndKill(machine, base string, pid int) (bool, error) {
+func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 	lockPath := base + ".lock"
 	// Ending while the Relay is frozen would leave it so.
 	release := deferInterrupts()
 	defer release()
-	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-		return false, fmt.Errorf("stop process %d: %w", pid, err)
+	if err := syscall.Kill(pid, syscall.SIGSTOP); errors.Is(err, syscall.ESRCH) {
+		return running, nil
+	} else if err != nil {
+		return running, fmt.Errorf("stop process %d: %w", pid, err)
 	}
-	killed := false
+	dead := false
 	defer func() {
-		if !killed {
+		if !dead {
 			_ = syscall.Kill(pid, syscall.SIGCONT)
 		}
 	}()
 	// Frozen, it can no longer change: what it is now is what the kill reaches.
 	if !isRelay(pid, machine, lockPath) {
-		return false, errors.New("its process changed while being stopped")
+		return running, nil
 	}
 	busy, err := r.delivering(pid)
 	if busy || err != nil {
-		return false, err
+		return running, err
 	}
 	// The Relay may have started a notice before it froze.
 	sending, err := r.noticeInFlight(base)
 	if sending || err != nil {
-		return false, err
+		return running, err
 	}
 	// A detached Relay leads its own session: kill the whole group, so that the
 	// transport reading the outbox goes with it.
@@ -211,10 +250,10 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (bool, error) {
 		target = -pid
 	}
 	if err := syscall.Kill(target, syscall.SIGKILL); err != nil {
-		return false, fmt.Errorf("kill process %d: %w", pid, err)
+		return running, fmt.Errorf("kill process %d: %w", pid, err)
 	}
-	killed = true
-	return true, nil
+	dead = true
+	return killed, nil
 }
 
 // deferInterrupts holds back SIGINT, SIGTERM and SIGHUP until the returned
