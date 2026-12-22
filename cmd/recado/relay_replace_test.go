@@ -572,13 +572,17 @@ func TestSetupDoesNotWaitForAnotherDelivery(t *testing.T) {
 	b.enroll(store.Agent{ID: "manager"})
 	old := b.startRelay(b.oldBin)
 	b.stopSetupRelays()
+	var releases []func()
 	for _, agent := range []string{"manager", "bystander"} {
 		release, err := b.local.LockDelivery(agent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer release()
+		releases = append(releases, release)
 	}
+	// The Relay waits for one of them: it has not delivered anything yet.
+	b.reply("manager", "held up")
+	time.Sleep(300 * time.Millisecond)
 
 	out := b.run(b.newBin, "skill", "setup")
 
@@ -586,6 +590,10 @@ func TestSetupDoesNotWaitForAnotherDelivery(t *testing.T) {
 		t.Errorf("setup output:\n%s", out)
 	}
 	b.replacedRelay(old.Process.Pid)
+	for _, release := range releases {
+		release()
+	}
+	b.waitFor("the new relay to deliver", func() bool { return len(b.bodies("manager")) == 1 })
 }
 
 // busy keeps the running Relay from being stopped, and returns how to let it go.

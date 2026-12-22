@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	// defaultStopWait is how long Replace waits to find a Relay between two
-	// deliveries, and then for its instance lock.
+	// defaultStopWait is how long Replace waits to find a Relay outside a
+	// delivery, and then for its instance lock.
 	defaultStopWait = 30 * time.Second
 	startWait       = 10 * time.Second
 	identifyWait    = time.Second
@@ -39,8 +39,9 @@ type Replacement struct {
 // this binary in its place. A Machine with no running Relay gets none.
 //
 // A Relay is stopped only when its process is identified for certain, and only
-// between two deliveries: a push cut short is not repeated when the next Relay
-// reads the message again.
+// while it is not in the middle of a delivery: a push cut short is not repeated
+// when the next Relay reads the message again. Deliveries by other processes do
+// not delay it.
 func (r Relay) Replace() ([]Replacement, error) {
 	entries, err := os.ReadDir(filepath.Join(r.Delivery.Store.Root(), "relay"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -145,21 +146,10 @@ func waitFor(limit time.Duration, done func() (bool, error)) error {
 	}
 }
 
-// stop kills the Relay process pid while no delivery is in progress, holding
-// every delivery lock so that none starts.
+// stop kills the Relay process pid while it is not in the middle of a delivery.
 func (r Relay) stop(machine, base string, pid int) error {
-	hold := r.Delivery.Store.HoldDeliveries()
-	defer hold.Release()
 	err := waitFor(r.stopWait(), func() (bool, error) {
-		idle, err := hold.TryAll()
-		stopped := false
-		if idle && err == nil {
-			stopped, err = r.killIfIdle(hold, machine, base, pid)
-		}
-		if !stopped {
-			hold.Release()
-		}
-		return stopped, err
+		return r.killIfIdle(machine, base, pid)
 	})
 	if errors.Is(err, errTimeout) {
 		return errors.New("a delivery stayed in progress; rerun recado skill setup once it ends")
@@ -169,7 +159,7 @@ func (r Relay) stop(machine, base string, pid int) error {
 
 // killIfIdle freezes the Relay, so that what it is seen doing is what it dies
 // doing, and kills it unless that would lose a message.
-func (r Relay) killIfIdle(hold *store.DeliveryHold, machine, base string, pid int) (bool, error) {
+func (r Relay) killIfIdle(machine, base string, pid int) (bool, error) {
 	lockPath := base + ".lock"
 	if !isRelay(pid, machine, lockPath) {
 		held, err := lockHeld(lockPath)
@@ -191,8 +181,8 @@ func (r Relay) killIfIdle(hold *store.DeliveryHold, machine, base string, pid in
 	if !isRelay(pid, machine, lockPath) {
 		return false, errors.New("its process changed while being stopped")
 	}
-	// A mailbox may have appeared before the Relay froze.
-	if idle, err := hold.TryAll(); !idle || err != nil {
+	busy, err := r.delivering(pid)
+	if busy || err != nil {
 		return false, err
 	}
 	sending, err := r.noticeInFlight(base)
@@ -210,6 +200,27 @@ func (r Relay) killIfIdle(hold *store.DeliveryHold, machine, base string, pid in
 	}
 	killed = true
 	return true, nil
+}
+
+// delivering reports whether process pid holds a delivery lock: it is then in
+// the middle of a delivery. A Relay only waiting for one has changed nothing
+// that reading the message again would not repair.
+func (r Relay) delivering(pid int) (bool, error) {
+	mail := filepath.Join(r.Delivery.Store.Root(), "mail")
+	entries, err := os.ReadDir(mail)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var locks []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			locks = append(locks, filepath.Join(mail, entry.Name(), "delivery.lock"))
+		}
+	}
+	return holdsAnyLock(pid, locks)
 }
 
 // noticeInFlight reports whether the Relay is sending an undeliverable notice:

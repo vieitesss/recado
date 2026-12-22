@@ -12,6 +12,8 @@ func processArgs(int) ([]string, bool) { return nil, false }
 
 func holdsLock(int, string) bool { return false }
 
+func holdsAnyLock(int, []string) (bool, error) { return false, nil }
+
 func lockOpeners(string) ([]int, error) {
 	return nil, errors.New("not supported on this system")
 }

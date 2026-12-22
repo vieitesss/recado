@@ -3,6 +3,9 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -40,11 +43,50 @@ func holdsLock(pid int, lockPath string) bool {
 	return err == nil && slices.Contains(pids, pid)
 }
 
-// lockOpeners returns the processes that have lockPath open.
-func lockOpeners(lockPath string) ([]int, error) {
+// holdsAnyLock reports whether process pid holds the flock on any of paths.
+// Here having one open counts as holding it, which errs towards waiting.
+func holdsAnyLock(pid int, paths []string) (bool, error) {
+	out, err := runLsof("-n", "-P", "-p", strconv.Itoa(pid), "-Fn")
+	if err != nil {
+		return false, fmt.Errorf("list the files of process %d: %w", pid, err)
+	}
+	var wanted []os.FileInfo
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		wanted = append(wanted, info)
+	}
+	// Each name is on its own line, after an n.
+	for line := range strings.Lines(string(out)) {
+		name, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "n")
+		if !ok {
+			continue
+		}
+		info, err := os.Stat(name)
+		if err != nil {
+			continue // not a file, so not one of paths
+		}
+		if slices.ContainsFunc(wanted, func(want os.FileInfo) bool { return os.SameFile(info, want) }) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func runLsof(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, lsof, "-t", "--", lockPath).Output()
+	return exec.CommandContext(ctx, lsof, args...).Output()
+}
+
+// lockOpeners returns the processes that have lockPath open.
+func lockOpeners(lockPath string) ([]int, error) {
+	out, err := runLsof("-t", "--", lockPath)
 	// lsof exits 1 when no process has the file open.
 	var exit *exec.ExitError
 	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {

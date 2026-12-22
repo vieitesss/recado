@@ -1,7 +1,10 @@
 package relay
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,31 +33,54 @@ func processArgs(pid int) ([]string, bool) {
 // holdsLock reports whether process pid holds the exclusive flock on lockPath,
 // not merely has the file open.
 func holdsLock(pid int, lockPath string) bool {
-	want, err := os.Stat(lockPath)
-	if err != nil {
-		return false
+	held, err := holdsAnyLock(pid, []string{lockPath})
+	return held && err == nil
+}
+
+// holdsAnyLock reports whether process pid holds the exclusive flock on any of
+// paths. A path that does not exist is not held.
+func holdsAnyLock(pid int, paths []string) (bool, error) {
+	var wanted []fs.FileInfo
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		wanted = append(wanted, info)
 	}
 	proc := "/proc/" + strconv.Itoa(pid)
 	fds, err := os.ReadDir(proc + "/fd")
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, fd := range fds {
 		info, err := os.Stat(proc + "/fd/" + fd.Name())
-		if err != nil || !os.SameFile(info, want) {
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // closed since it was listed
+		}
+		if err != nil {
+			return false, err
+		}
+		if !slices.ContainsFunc(wanted, func(want fs.FileInfo) bool { return os.SameFile(info, want) }) {
 			continue
 		}
 		data, err := os.ReadFile(proc + "/fdinfo/" + fd.Name())
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return false, err
 		}
 		for line := range strings.Lines(string(data)) {
 			if strings.HasPrefix(line, "lock:") && strings.Contains(line, " FLOCK ") && strings.Contains(line, " WRITE ") {
-				return true
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 // lockOpeners returns the processes that may have lockPath open: here all of
