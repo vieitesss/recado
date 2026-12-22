@@ -287,3 +287,24 @@ func TestSkillStatusReadsTheClaudeVersionOnce(t *testing.T) {
 		t.Errorf("claude ran %d times, want once", n)
 	}
 }
+
+func TestSkillDoesNotTrustAClaudeThatFails(t *testing.T) {
+	a, settings := claudeApp(t)
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho '2.1.355 (Claude Code)'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	writeSettings(t, settings, userEndHooks)
+
+	mustExec(t, a, "", "skill", "setup")
+	out := mustExec(t, a, "", "skill", "status")
+
+	if got := installedCommands(t, settings)["Interrupt"]; !reflect.DeepEqual(got, []string{"~/.claude/hooks/log"}) {
+		t.Errorf("Interrupt commands = %v, want only the user's", got)
+	}
+	if !strings.Contains(out, "claude --version: exit status 1") {
+		t.Errorf("status = %q, want the failing claude reported", out)
+	}
+}

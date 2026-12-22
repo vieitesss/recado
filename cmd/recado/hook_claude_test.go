@@ -540,3 +540,43 @@ func TestClaudeCompactionRecordsTheProcessItRunsIn(t *testing.T) {
 		})
 	}
 }
+
+// A source recado cannot read says nothing about how the session began.
+func TestClaudeSessionStartWithASourceThatIsNotAStringRegisters(t *testing.T) {
+	for name, source := range map[string]string{"number": `5`, "object": `{"kind":"startup"}`} {
+		t.Run(name, func(t *testing.T) {
+			a := newClaudeApp(t)
+			t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+			t.Setenv("RECADO_ADDR", "")
+
+			input := `{` + claudeSession + `,"hook_event_name":"SessionStart","source":` + source + `}`
+			mustExec(t, a, input, "hook", "claude", "session-start")
+
+			if got := claudeEntry(t, a, "01a177db").State; got != store.AgentIdle {
+				t.Errorf("state = %s, want the session registered idle", got)
+			}
+		})
+	}
+}
+
+// A subagent's failed turn leaves the session's own turn running.
+func TestClaudeSubagentStopFailureChangesNothing(t *testing.T) {
+	a := newClaudeApp(t)
+	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", listenDrainingInbox(t))
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, a, "", "hook", "claude", "session-start")
+	mustExec(t, a, "", "hook", "claude", "turn-start")
+	waiting := sendTo(t, a, "worker", "waiting")
+	before := claudeEntry(t, a, "worker")
+
+	input := `{` + claudeSession + `,"hook_event_name":"StopFailure","agent_id":"a1b2","error":"rate_limit"}`
+	if out := mustExec(t, a, input, "hook", "claude", "turn-end"); out != "" {
+		t.Errorf("hook wrote %q, want nothing", out)
+	}
+
+	wantStatus(t, a, waiting, "stored")
+	if got := claudeEntry(t, a, "worker"); got.State != before.State || got.StateTS != before.StateTS {
+		t.Errorf("state = %s at %s, want %s at %s", got.State, got.StateTS, before.State, before.StateTS)
+	}
+}
