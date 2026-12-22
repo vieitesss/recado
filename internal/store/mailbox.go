@@ -58,6 +58,8 @@ var (
 type Store struct {
 	root  string
 	write func(f *os.File, data []byte) (int, error)
+	// parsed, when set, is told each mailbox file as it is read and parsed.
+	parsed func(path string)
 }
 
 // DefaultRoot is ${RECADO_STATE_DIR}, else
@@ -123,7 +125,7 @@ func (s *Store) Append(id string, env envelope.Envelope) error {
 		return err
 	}
 	defer Unlock(f)
-	envs, err := readInbox(f)
+	envs, err := s.readInbox(f)
 	if err != nil {
 		return err
 	}
@@ -470,7 +472,10 @@ func Unlock(f *os.File) {
 	_ = f.Close()
 }
 
-func readInbox(f *os.File) ([]envelope.Envelope, error) {
+func (s *Store) readInbox(f *os.File) ([]envelope.Envelope, error) {
+	if s.parsed != nil {
+		s.parsed(f.Name())
+	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
@@ -498,6 +503,9 @@ func readInbox(f *os.File) ([]envelope.Envelope, error) {
 }
 
 func (s *Store) states(id string) (map[string]MessageState, error) {
+	if s.parsed != nil {
+		s.parsed(s.receiptsPath(id))
+	}
 	data, err := os.ReadFile(s.receiptsPath(id))
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]MessageState{}, nil
@@ -602,7 +610,7 @@ func TrimTail(f *os.File) error {
 }
 
 func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
-	envs, err := readInbox(f)
+	envs, err := s.readInbox(f)
 	if err != nil {
 		return nil, err
 	}
