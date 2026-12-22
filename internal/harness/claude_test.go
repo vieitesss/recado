@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,27 @@ func TestClaudeHookDialect(t *testing.T) {
 				t.Errorf("plan = response %+v hold %v, want response %+v hold %v", plan.Response, plan.HoldTurn, tc.want, tc.wantHold)
 			}
 		})
+	}
+}
+
+func TestClaudeWhoseChildKeepsTheOutputOpenIsRead(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho '2.1.335 (Claude Code)'\n/bin/sleep 3 &\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	claude := &Claude{Home: t.TempDir()}
+
+	if err := claude.Check(); err != nil && strings.Contains(err.Error(), "claude --version") {
+		t.Errorf("Check = %v, want the release it printed to be read", err)
+	}
+	hooks, err := claude.HookSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(hooks.Wanted(), func(e skill.HookEntry) bool { return e.Event == "Interrupt" }) {
+		t.Error("Interrupt is not wanted from a claude whose release has it")
 	}
 }
 
