@@ -112,7 +112,7 @@ func (s *Store) ResolveRecipient(query string) (Agent, error) {
 	if !errors.Is(err, ErrUnknownAgent) {
 		return Agent{}, err
 	}
-	agents, err := s.List()
+	agents, _, err := s.List()
 	if err != nil {
 		return Agent{}, err
 	}

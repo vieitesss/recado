@@ -139,7 +139,7 @@ func (s *Store) RetireOthers(pid int, harnessName, keepID string) error {
 	if pid <= 0 {
 		return nil
 	}
-	agents, err := s.List()
+	agents, _, err := s.List()
 	if err != nil {
 		return err
 	}
@@ -155,50 +155,71 @@ func (s *Store) RetireOthers(pid int, harnessName, keepID string) error {
 	return nil
 }
 
+// DamagedError reports a registry file that is there but cannot be read or
+// parsed. It concerns that one agent only.
+type DamagedError struct{ Err error }
+
+func (e *DamagedError) Error() string { return e.Err.Error() }
+
+func (e *DamagedError) Unwrap() error { return e.Err }
+
 // Lookup returns the registry entry for id.
 func (s *Store) Lookup(id string) (Agent, error) {
 	if !addr.ValidID(id) {
 		return Agent{}, fmt.Errorf("%w: %q", ErrUnknownAgent, id)
 	}
-	data, err := os.ReadFile(filepath.Join(s.root, "agents", id+".json"))
+	path := filepath.Join(s.root, "agents", id+".json")
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Agent{}, fmt.Errorf("%w: %s", ErrUnknownAgent, id)
 	}
 	if err != nil {
+		// A file that can be seen but not opened is damaged; a directory that
+		// cannot be searched is not.
+		if _, serr := os.Stat(path); serr == nil && errors.Is(err, os.ErrPermission) {
+			return Agent{}, &DamagedError{err}
+		}
 		return Agent{}, err
 	}
 	var a Agent
 	if err := json.Unmarshal(data, &a); err != nil {
-		return Agent{}, fmt.Errorf("agents/%s.json: %w", id, err)
+		return Agent{}, &DamagedError{fmt.Errorf("agents/%s.json: %w", id, err)}
 	}
 	a.ID = id
 	return a, nil
 }
 
-// List returns every registered agent, sorted by id, live or gone.
-func (s *Store) List() ([]Agent, error) {
+// List returns every registered agent, sorted by id, live or gone. An agent
+// whose file is damaged is left out and its *DamagedError is in damaged.
+func (s *Store) List() (agents []Agent, damaged []error, err error) {
 	entries, err := os.ReadDir(filepath.Join(s.root, "agents"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	agents := make([]Agent, 0, len(entries))
+	agents = make([]Agent, 0, len(entries))
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), ".json")
 		if e.IsDir() || !ok || !addr.ValidID(name) {
 			continue
 		}
 		a, err := s.Lookup(name)
-		if err != nil {
-			return nil, err
+		var bad *DamagedError
+		switch {
+		case errors.As(err, &bad):
+			damaged = append(damaged, bad)
+		case errors.Is(err, ErrUnknownAgent): // removed since the directory was read
+		case err != nil:
+			return nil, nil, err
+		default:
+			agents = append(agents, a)
 		}
-		agents = append(agents, a)
 	}
 	sort.Slice(agents, func(i, j int) bool { return agents[i].ID < agents[j].ID })
 	nameAgents(agents)
-	return agents, nil
+	return agents, damaged, nil
 }
 
 // SetState records whether the agent's harness is busy or idle, atomically.

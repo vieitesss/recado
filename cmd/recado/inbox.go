@@ -139,7 +139,7 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 			if state != "" && !store.AgentState(state).Valid() {
 				return usagef("unknown --state %q: want busy or idle", state)
 			}
-			list, err := a.listAgents(machine, all)
+			list, err := a.listAgents(cmd.ErrOrStderr(), machine, all)
 			if err != nil {
 				return err
 			}
@@ -171,13 +171,13 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 	return cmd
 }
 
-func (a *app) listAgents(machine string, withGone bool) ([]agent, error) {
+func (a *app) listAgents(warnings io.Writer, machine string, withGone bool) ([]agent, error) {
 	var (
 		list []agent
 		err  error
 	)
 	if machine == "" || machine == addr.LocalMachine {
-		list, err = a.localAgents()
+		list, err = a.localAgents(warnings)
 	} else {
 		list, err = a.remoteAgents(machine, withGone)
 	}
@@ -189,14 +189,21 @@ func (a *app) listAgents(machine string, withGone bool) ([]agent, error) {
 	return list, err
 }
 
-func (a *app) localAgents() ([]agent, error) {
+// localAgents lists this machine's agents and warns about each one left out
+// because its registry file is damaged.
+func (a *app) localAgents(warnings io.Writer) ([]agent, error) {
 	st, err := a.store()
 	if err != nil {
 		return nil, err
 	}
-	list, err := st.List()
+	list, damaged, err := st.List()
 	if err != nil {
 		return nil, err
+	}
+	for _, reason := range damaged {
+		if _, err := fmt.Fprintf(warnings, "warning: agent not listed: %v\n", reason); err != nil {
+			return nil, err
+		}
 	}
 	rex := a.rexSessions(list)
 	agents := make([]agent, 0, len(list))
