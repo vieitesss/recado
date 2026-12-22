@@ -61,6 +61,8 @@ type Store struct {
 	write func(f *os.File, data []byte) (int, error)
 	// parsed, when set, is told each mailbox file as it is read and parsed.
 	parsed func(path string)
+	// entryRead, when set, is told each registry entry file as it is read.
+	entryRead func(path string)
 }
 
 // DefaultRoot is ${RECADO_STATE_DIR}, else

@@ -180,6 +180,9 @@ func (s *Store) Lookup(id string) (Agent, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return Agent{}, fmt.Errorf("%w: %s", ErrUnknownAgent, id)
 	}
+	if s.entryRead != nil {
+		s.entryRead(path)
+	}
 	if err != nil {
 		if damagedEntry(path, err) {
 			return Agent{}, &DamagedError{err}
