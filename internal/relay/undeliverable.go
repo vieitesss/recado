@@ -108,7 +108,7 @@ func (s *failureStore) save() error {
 	return os.Rename(name, s.path)
 }
 
-func handleUnknown(svc *deliver.Service, failures *failureStore, machine, host, base string, env envelope.Envelope, cause error, now time.Time) error {
+func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, host, base string, env envelope.Envelope, cause error, now time.Time) error {
 	first, err := failures.since(env.ID, now)
 	if err != nil {
 		return fmt.Errorf("%w: save first failure: %v", cause, err)
