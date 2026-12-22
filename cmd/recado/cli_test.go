@@ -1056,7 +1056,7 @@ func TestInboxAsUnregisteredIDReadsItsMailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Append("sub-9", env); err != nil {
+	if _, err := st.Append("sub-9", env, false); err != nil {
 		t.Fatal(err)
 	}
 

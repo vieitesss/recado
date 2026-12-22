@@ -66,7 +66,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		}
 		drained, err = s.drain(id)
 		if err == nil && plan.KeepStored && len(drained.Stored) > 0 {
-			_ = s.release(id, drained.Stored)
+			_, _ = s.release(id, drained.Stored)
 			drained.Stored = nil
 		}
 	case "turn-start":
@@ -97,7 +97,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		return err
 	}
 	if err := writeHookResponse(plan, out, drained, json, standard); err != nil {
-		_ = s.release(id, drained.Stored)
+		_, _ = s.release(id, drained.Stored)
 		return err
 	}
 	if plan.HoldTurn && len(drained.Stored) > 0 {

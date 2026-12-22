@@ -274,7 +274,7 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
 	waiting := f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)
-	if err := f.st.Append("worker", waiting); err != nil {
+	if _, err := f.st.Append("worker", waiting, false); err != nil {
 		t.Fatal(err)
 	}
 

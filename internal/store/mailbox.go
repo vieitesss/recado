@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -112,35 +113,65 @@ type Message struct {
 	Short    string // the shortest suffix that names it in this mailbox
 }
 
+// Appended is what Append found in the mailbox it stored into.
+type Appended struct {
+	Message       Message   // the message under the envelope's id
+	Claimed       []Message // the messages the claim marked queued, in append order
+	ClaimRecorded bool      // a claim was asked for and written
+}
+
 // Append stores env in agent id's mailbox, under the mailbox lock. Storing an
 // envelope whose id is already in the mailbox changes nothing, so a retried
 // deliver from the relay cannot deliver the same message twice.
-func (s *Store) Append(id string, env envelope.Envelope) error {
+//
+// With claim, every stored message is also marked queued under that lock. A
+// claim that cannot be written marks none and is not an error: env is stored.
+func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, error) {
 	line, err := env.Line()
 	if err != nil {
-		return err
+		return Appended{}, err
 	}
 	f, err := s.lockMailbox(id, syscall.LOCK_EX)
 	if err != nil {
-		return err
+		return Appended{}, err
 	}
 	defer Unlock(f)
 	envs, err := s.readInbox(f)
 	if err != nil {
-		return err
+		return Appended{}, err
 	}
-	for _, existing := range envs {
-		if existing.ID == env.ID {
-			return nil
+	at := slices.IndexFunc(envs, func(e envelope.Envelope) bool { return e.ID == env.ID })
+	if at < 0 {
+		if err := TrimTail(f); err != nil {
+			return Appended{}, err
 		}
+		if _, err := f.Write(line); err != nil {
+			return Appended{}, err
+		}
+		// What a later read of this line returns.
+		written, err := envelope.Decode(line)
+		if err != nil {
+			return Appended{}, err
+		}
+		at, envs = len(envs), append(envs, written)
 	}
-	if err := TrimTail(f); err != nil {
-		return err
+	msgs, err := s.withStates(id, envs)
+	if err != nil {
+		return Appended{}, err
 	}
-	if _, err := f.Write(line); err != nil {
-		return err
+	got := Appended{Message: msgs[at]}
+	if !claim {
+		return got, nil
 	}
-	return nil
+	stored := slices.DeleteFunc(slices.Clone(msgs), func(m Message) bool { return m.State != StateStored })
+	if s.claim(id, stored) != nil {
+		return got, nil
+	}
+	if got.Message.State == StateStored {
+		got.Message.State = StateQueued
+	}
+	got.Claimed, got.ClaimRecorded = stored, true
+	return got, nil
 }
 
 // Messages returns agent id's mailbox in append order, with each message's
@@ -183,8 +214,6 @@ func (s *Store) Mailbox(id string, opts MailboxOptions) ([]Message, error) {
 		return nil, err
 	}
 	var selected []Message
-	var receipts []receipt
-	ts := envelope.FormatTime(time.Now())
 	for _, msg := range msgs {
 		if (opts.ExcludeRead && msg.State == StateRead) || (opts.StoredOnly && msg.State != StateStored) {
 			continue
@@ -196,35 +225,37 @@ func (s *Store) Mailbox(id string, opts MailboxOptions) ([]Message, error) {
 				break
 			}
 		}
-		if !match {
-			continue
+		if match {
+			selected = append(selected, msg)
 		}
-		if opts.Claim && msg.State == StateStored {
-			receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: StateQueued, TS: ts})
-			msg.State = StateQueued
-		}
-		selected = append(selected, msg)
 	}
-	if err := s.appendReceipts(id, receipts); err != nil {
-		return nil, err
+	if opts.Claim {
+		if err := s.claim(id, selected); err != nil {
+			return nil, err
+		}
 	}
 	return selected, nil
 }
 
-// ShortID is the shortest suffix of msgID, at least four characters, that
-// names exactly one message in agent id's mailbox. It returns ErrUnknownID
-// when the message is absent.
-func (s *Store) ShortID(id, msgID string) (string, error) {
-	msgs, err := s.Messages(id)
-	if err != nil {
-		return "", err
-	}
+// claim writes a queued receipt for every stored message of msgs, in one batch,
+// and only then marks them queued. The caller holds the mailbox lock.
+func (s *Store) claim(id string, msgs []Message) error {
+	ts := envelope.FormatTime(time.Now())
+	var receipts []receipt
 	for _, msg := range msgs {
-		if strings.EqualFold(msg.Envelope.ID, msgID) {
-			return msg.Short, nil
+		if msg.State == StateStored {
+			receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: StateQueued, TS: ts})
 		}
 	}
-	return "", fmt.Errorf("%w: %s", ErrUnknownID, msgID)
+	if err := s.appendReceipts(id, receipts); err != nil {
+		return err
+	}
+	for i := range msgs {
+		if msgs[i].State == StateStored {
+			msgs[i].State = StateQueued
+		}
+	}
+	return nil
 }
 
 // Resolve finds the one message in agent id's mailbox whose id ends with
@@ -276,26 +307,45 @@ func (s *Store) ResolveAny(query string) (Message, string, error) {
 	}
 }
 
-// Release returns a claimed message to stored, for example after a rejected
-// push, so a later drain retries it.
-func (s *Store) Release(id, msgID string) error {
+// Release returns claimed messages to stored, for example after a rejected
+// push, so a later drain retries them. Only a queued message moves: one marked
+// read since the claim stays read. It reports the state each named message now
+// has, and moves none when one of them is not in the mailbox.
+func (s *Store) Release(id string, msgIDs ...string) (map[string]MessageState, error) {
+	if len(msgIDs) == 0 {
+		return nil, nil
+	}
 	f, err := s.lockMailbox(id, syscall.LOCK_EX)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer Unlock(f)
 	msgs, err := s.messagesLocked(f, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	msg, err := find(msgs, msgID)
-	if err != nil {
-		return err
+	states := make(map[string]MessageState, len(msgs))
+	for _, msg := range msgs {
+		states[msg.Envelope.ID] = msg.State
 	}
-	if msg.State == StateStored {
-		return nil
+	ts := envelope.FormatTime(time.Now())
+	now := make(map[string]MessageState, len(msgIDs))
+	var receipts []receipt
+	for _, msgID := range msgIDs {
+		state, ok := states[msgID]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownID, msgID)
+		}
+		if state == StateQueued {
+			state = StateStored
+			receipts = append(receipts, receipt{ID: msgID, State: state, TS: ts})
+		}
+		now[msgID] = state
 	}
-	return s.appendReceipt(id, msgID, StateStored)
+	if err := s.appendReceipts(id, receipts); err != nil {
+		return nil, err
+	}
+	return now, nil
 }
 
 // MarkQueuedRead records read for every queued message: the harness reported
@@ -536,10 +586,6 @@ type receipt struct {
 	TS    string       `json:"ts"`
 }
 
-func (s *Store) appendReceipt(id, msgID string, state MessageState) error {
-	return s.appendReceipts(id, []receipt{{ID: msgID, State: state, TS: envelope.FormatTime(time.Now())}})
-}
-
 func (s *Store) appendReceipts(id string, receipts []receipt) error {
 	if len(receipts) == 0 {
 		return nil
@@ -614,6 +660,11 @@ func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.withStates(id, envs)
+}
+
+// withStates gives each envelope of id's mailbox its current state and short id.
+func (s *Store) withStates(id string, envs []envelope.Envelope) ([]Message, error) {
 	states, err := s.states(id)
 	if err != nil {
 		return nil, err
@@ -645,15 +696,6 @@ func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
 		}
 	}
 	return msgs, nil
-}
-
-func find(msgs []Message, msgID string) (Message, error) {
-	for _, m := range msgs {
-		if m.Envelope.ID == msgID {
-			return m, nil
-		}
-	}
-	return Message{}, fmt.Errorf("%w: %s", ErrUnknownID, msgID)
 }
 
 func (s *Store) receiptsPath(id string) string {

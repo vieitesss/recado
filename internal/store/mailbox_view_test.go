@@ -24,7 +24,7 @@ func TestMailboxClaimsMatchingMetadata(t *testing.T) {
 	} {
 		env := message(tc.id, tc.id)
 		env.Meta = tc.meta
-		if err := s.Append("sub-1", env); err != nil {
+		if err := appendTo(s, "sub-1", env); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -52,7 +52,7 @@ func TestMailboxClaimsMatchingMetadata(t *testing.T) {
 func TestMailboxEmptyMetadataFilterMatchesMissingKey(t *testing.T) {
 	s, _ := open(t)
 	env := message(ulidA, "missing key")
-	if err := s.Append("sub-1", env); err != nil {
+	if err := appendTo(s, "sub-1", env); err != nil {
 		t.Fatal(err)
 	}
 	msgs, err := s.Mailbox("sub-1", MailboxOptions{Meta: map[string]string{"missing": ""}, Claim: true})
@@ -76,7 +76,7 @@ func TestMailboxShortIDsIncludeUnselectedMessages(t *testing.T) {
 	} {
 		env := message(tc.id, tc.id)
 		env.Meta = map[string]string{"item": tc.item}
-		if err := s.Append("sub-1", env); err != nil {
+		if err := appendTo(s, "sub-1", env); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -94,7 +94,7 @@ func TestMailboxConcurrentClaimsDoNotOverlap(t *testing.T) {
 	for _, id := range []string{ulidA, ulidB, ulidC} {
 		env := message(id, id)
 		env.Meta = map[string]string{"item": "login"}
-		if err := s.Append("sub-1", env); err != nil {
+		if err := appendTo(s, "sub-1", env); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -150,7 +150,7 @@ func TestMailboxFilteredClaimRollsBackPartialReceiptWrite(t *testing.T) {
 	} {
 		env := message(tc.id, tc.id)
 		env.Meta = map[string]string{"item": tc.item}
-		if err := s.Append("sub-1", env); err != nil {
+		if err := appendTo(s, "sub-1", env); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -197,7 +197,7 @@ func TestMailboxFilteredClaimRollsBackPartialReceiptWrite(t *testing.T) {
 
 func TestMailboxFiltersStatesAndPeeks(t *testing.T) {
 	s, _ := open(t)
-	if err := s.Append("sub-1", message(ulidA, "read")); err != nil {
+	if err := appendTo(s, "sub-1", message(ulidA, "read")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Mailbox("sub-1", MailboxOptions{Claim: true}); err != nil {
@@ -206,13 +206,13 @@ func TestMailboxFiltersStatesAndPeeks(t *testing.T) {
 	if err := s.MarkQueuedRead("sub-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Append("sub-1", message(ulidB, "queued")); err != nil {
+	if err := appendTo(s, "sub-1", message(ulidB, "queued")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Mailbox("sub-1", MailboxOptions{Claim: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Append("sub-1", message(ulidC, "stored")); err != nil {
+	if err := appendTo(s, "sub-1", message(ulidC, "stored")); err != nil {
 		t.Fatal(err)
 	}
 

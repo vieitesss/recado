@@ -56,7 +56,7 @@ func adapterStopOutput(t *testing.T, h harness.Harness, req harness.HookRequest,
 		t.Fatal(err)
 	}
 	if stored {
-		if err := st.Append(agentID, goldenStopEnvelope(t, agentID)); err != nil {
+		if _, err := st.Append(agentID, goldenStopEnvelope(t, agentID), false); err != nil {
 			t.Fatal(err)
 		}
 	}
