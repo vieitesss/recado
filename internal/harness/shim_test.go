@@ -117,7 +117,7 @@ func runShimIn(t *testing.T, root, shimName string, shim []byte, runner string, 
 	return nil
 }
 
-const piRunner = `
+const piRunner = dialJS + `
 import { pathToFileURL } from "node:url";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -150,16 +150,8 @@ const ctxFor = (session) => ({
 const fire = async (event, ctx) => { await handlers[event]({}, ctx); };
 const result = (value) => console.log("RESULT " + JSON.stringify(value));
 
-function push(text) {
-	return new Promise((resolve) => {
-		const sock = net.createConnection(process.env.RECADO_STATE_DIR + "/run/pi-" + process.pid + ".sock", () =>
-			sock.write(JSON.stringify({ text }) + "\n"));
-		let buf = "";
-		sock.setTimeout(4000, () => sock.destroy());
-		sock.on("data", (chunk) => { buf += chunk.toString("utf8"); });
-		sock.on("close", () => resolve(buf.trim()));
-	});
-}
+const sockPath = process.env.RECADO_STATE_DIR + "/run/pi-" + process.pid + ".sock";
+const push = (text) => dial(sockPath, frameLine({ text })).reply;
 
 extension(pi);
 const runDir = process.env.RECADO_STATE_DIR + "/run";
@@ -209,6 +201,13 @@ switch (scenario) {
 		const reply = await push("hello from recado");
 		await fire("session_shutdown", ctxFor("a-session"));
 		result({ reply, sends });
+		break;
+	}
+	case "unicode": {
+		await fire("session_start", ctxFor("a-session"));
+		await dial(sockPath, ...splitInsideEuro({ text: "split € here" })).reply;
+		await push(longText);
+		result({ split: sends[0]?.text, long: sends[1]?.text === longText });
 		break;
 	}
 	case "compaction": {

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const openCodeRunner = `
+const openCodeRunner = dialJS + `
 import { pathToFileURL } from "node:url";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -52,16 +52,8 @@ const stop = await plugin.setup(ctx);
 const emit = (type, sessionID) => new Promise((done) =>
 	events.push({ value: { type, data: { sessionID } }, done }));
 
-function push(frame) {
-	return new Promise((resolve) => {
-		const sock = net.createConnection(process.env.RECADO_STATE_DIR + "/run/opencode-" + process.pid + "-1.sock", () =>
-			sock.write(JSON.stringify(frame) + "\n"));
-		let buf = "";
-		sock.setTimeout(4000, () => sock.destroy());
-		sock.on("data", (chunk) => { buf += chunk.toString("utf8"); });
-		sock.on("close", () => resolve(buf.trim()));
-	});
-}
+const sockPath = process.env.RECADO_STATE_DIR + "/run/opencode-" + process.pid + "-1.sock";
+const push = (frame) => dial(sockPath, frameLine(frame)).reply;
 
 const cases = {
 	async backlog() {
@@ -70,6 +62,13 @@ const cases = {
 		while (prompts.length === 0 && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		result({ prompts });
+	},
+
+	async unicode() {
+		await emit("session.created", "ses_a");
+		await dial(sockPath, ...splitInsideEuro({ agent: "ses_a", text: "split € here" })).reply;
+		await push({ agent: "ses_a", text: longText });
+		result({ split: prompts[0]?.text, long: prompts[1]?.text === longText });
 	},
 
 	async refusedBacklog() {
