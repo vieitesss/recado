@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/machine"
@@ -361,6 +363,26 @@ func (p *slowPi) take(conn net.Conn) {
 	_, _ = io.WriteString(conn, `{"ok":true}`+"\n")
 }
 
+// hold sends body to agent and returns once its push is waiting.
+func (p *slowPi) hold(b *switchbed, agent, body string) {
+	b.t.Helper()
+	p.held.Store(true)
+	b.reply(agent, body)
+	select {
+	case <-p.arrived:
+	case <-time.After(replaceWait):
+		b.t.Fatal("the relay did not push")
+	}
+}
+
+// wasFrozen reports whether pid, a child of this test, has been stopped and
+// continued since the last call.
+func wasFrozen(pid int) bool {
+	var status unix.WaitStatus
+	got, err := unix.Wait4(pid, &status, unix.WCONTINUED|unix.WNOHANG, nil)
+	return err == nil && got == pid && status.Continued()
+}
+
 // pushes counts the messages with body that were pushed.
 func (p *slowPi) pushes(body string) int {
 	p.mu.Lock()
@@ -384,14 +406,9 @@ func TestSetupSwitchLosesNoReply(t *testing.T) {
 	b.reply("manager", "reply-before")
 	b.waitFor("the reply before the switch", func() bool { return pi.pushes("reply-before") == 1 })
 
-	pi.held.Store(true)
-	b.reply("manager", "reply-pushing")
-	select {
-	case <-pi.arrived:
-	case <-time.After(replaceWait):
-		t.Fatal("the relay did not push")
-	}
-	// The relay is now inside a push: the switch has to wait for it.
+	pi.hold(b, "manager", "reply-pushing")
+	// Sent now, the relay reads it only after the push it is inside.
+	b.reply("manager", "reply-during")
 	setup := osExec.Command(b.newBin, "skill", "setup")
 	setup.Env = b.env
 	var out bytes.Buffer
@@ -402,14 +419,9 @@ func TestSetupSwitchLosesNoReply(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- setup.Wait() }()
 	t.Cleanup(func() { _ = setup.Process.Kill() })
-	b.reply("manager", "reply-during")
-	// Long enough for setup to get to the relay, well within the push's limit.
-	select {
-	case err := <-done:
-		t.Errorf("setup ended while a push was in progress: %v: %s", err, &out)
-		done <- err
-	case <-time.After(700 * time.Millisecond):
-	}
+	// Setup has to get to the relay and leave it, well within the push's limit.
+	b.waitFor("setup to look at the relay", func() bool { return wasFrozen(old.Process.Pid) })
+	time.Sleep(100 * time.Millisecond)
 	if commandLine(old.Process.Pid) != b.oldBin+" relay rpi" {
 		t.Error("the old relay was stopped in the middle of a push")
 	}
@@ -554,15 +566,36 @@ func TestSetupWarnsOfRelayItCannotIdentify(t *testing.T) {
 	b.replacedRelay(old.Process.Pid)
 }
 
+// Another process's delivery, to whatever agent, is not the relay's to finish.
+func TestSetupDoesNotWaitForAnotherDelivery(t *testing.T) {
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	old := b.startRelay(b.oldBin)
+	b.stopSetupRelays()
+	for _, agent := range []string{"manager", "bystander"} {
+		release, err := b.local.LockDelivery(agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
+
+	out := b.run(b.newBin, "skill", "setup")
+
+	if strings.Contains(out, "warning") {
+		t.Errorf("setup output:\n%s", out)
+	}
+	b.replacedRelay(old.Process.Pid)
+}
+
 // busy keeps the running Relay from being stopped, and returns how to let it go.
 var busy = map[string]func(b *switchbed) (release func()){
-	// A push that does not end: its delivery lock stays held.
+	// The Relay's own push: it holds that delivery lock.
 	"a push that does not end": func(b *switchbed) func() {
-		release, err := b.local.LockDelivery("manager")
-		if err != nil {
-			b.t.Fatal(err)
-		}
-		return release
+		pi := newSlowPi(b.t)
+		b.enroll(store.Agent{ID: "manager", Harness: "pi", Endpoint: pi.socket})
+		pi.hold(b, "manager", "pushing")
+		return func() { close(pi.release) }
 	},
 	// The Relay has to be frozen to see this one, and then let go again.
 	"an undeliverable notice being sent": func(b *switchbed) func() {
@@ -622,7 +655,7 @@ func TestSetupLeavesRelayThatWillNotStop(t *testing.T) {
 			release()
 			// Left frozen, it would deliver nothing.
 			b.reply("manager", "later")
-			b.waitFor("the old relay to deliver", func() bool { return len(b.bodies("manager")) == 1 })
+			b.waitFor("the old relay to deliver", func() bool { return slices.Contains(b.bodies("manager"), "later") })
 		})
 	}
 }
