@@ -154,7 +154,8 @@ func (h Hooks) hooksOf(root object) (object, error) {
 }
 
 func (h Hooks) write(root object) error {
-	if root.len() == 0 {
+	// A symlink is the user's, so it stays, and the file behind it is emptied.
+	if root.len() == 0 && !isSymlink(h.Path) {
 		if err := os.Remove(h.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -169,25 +170,39 @@ func (h Hooks) write(root object) error {
 		return err
 	}
 	out.WriteByte('\n')
-	return writeFile(h.Path, out.Bytes())
+	// The error would otherwise name only the temporary file.
+	if err := writeFile(h.Path, out.Bytes()); err != nil {
+		return fmt.Errorf("%s: %w", h.Path, err)
+	}
+	return nil
 }
 
 func (h Hooks) stripOurs(events object) (object, []HookEntry, error) {
+	strip := stripOurs
 	if h.Flat {
-		return stripOursFlat(events, h.Prefix)
+		strip = stripOursFlat
 	}
-	return stripOurs(events, h.Prefix)
+	kept, removed, err := strip(events, h.Prefix)
+	if err != nil {
+		return object{}, nil, fmt.Errorf("%s: %w", h.Path, err)
+	}
+	return kept, removed, nil
 }
 
 func (h Hooks) addEntry(events object, entry HookEntry) (object, error) {
+	add := addEntry
 	if h.Flat {
-		return addEntryFlat(events, entry)
+		add = addEntryFlat
 	}
-	return addEntry(events, entry)
+	events, err := add(events, entry)
+	if err != nil {
+		return object{}, fmt.Errorf("%s: %w", h.Path, err)
+	}
+	return events, nil
 }
 
 func stripOursFlat(events object, prefix string) (object, []HookEntry, error) {
-	kept := newObject()
+	kept := events.emptied()
 	var removed []HookEntry
 	for _, event := range events.keys {
 		raw := bytes.TrimSpace(events.raw[event])
@@ -229,7 +244,7 @@ func addEntryFlat(events object, entry HookEntry) (object, error) {
 }
 
 func stripOurs(events object, prefix string) (object, []HookEntry, error) {
-	kept := newObject()
+	kept := events.emptied()
 	var removed []HookEntry
 	for _, event := range events.keys {
 		list, err := hookList(events.raw[event])
@@ -340,20 +355,34 @@ func compareEntries(a, b HookEntry) int {
 	return cmp.Compare(a.Command, b.Command)
 }
 
+// marshal is json.Marshal without the escaping of &, < and >, which would
+// rewrite the user's text.
 func marshal(v any) json.RawMessage {
-	data, err := json.Marshal(v)
-	if err != nil {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		panic(err)
 	}
-	return data
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
 type object struct {
 	keys []string
 	raw  map[string]json.RawMessage
+	// names holds each decoded key as the file spells it, quotes and escapes
+	// included.
+	names map[string]json.RawMessage
 }
 
-func newObject() object { return object{raw: map[string]json.RawMessage{}} }
+func newObject() object {
+	return object{raw: map[string]json.RawMessage{}, names: map[string]json.RawMessage{}}
+}
+
+// emptied is o with no members, still spelling keys as o does.
+func (o object) emptied() object {
+	return object{raw: map[string]json.RawMessage{}, names: o.names}
+}
 
 func (o object) get(key string) (json.RawMessage, bool) {
 	v, ok := o.raw[key]
@@ -400,11 +429,11 @@ func (o object) MarshalJSON() ([]byte, error) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		encoded, err := json.Marshal(key)
-		if err != nil {
-			return nil, err
+		name, ok := o.names[key]
+		if !ok {
+			name = marshal(key)
 		}
-		b.Write(encoded)
+		b.Write(name)
 		b.WriteByte(':')
 		b.Write(o.raw[key])
 	}
@@ -423,6 +452,7 @@ func decodeObject(data []byte) (object, error) {
 	}
 	out := newObject()
 	for dec.More() {
+		start := dec.InputOffset()
 		tok, err := dec.Token()
 		if err != nil {
 			return object{}, err
@@ -431,11 +461,15 @@ func decodeObject(data []byte) (object, error) {
 		if !ok {
 			return object{}, errors.New("want a key")
 		}
+		// Before the key's quote there is only space and the last comma.
+		name := data[start:dec.InputOffset()]
+		name = name[bytes.IndexByte(name, '"'):]
 		var value json.RawMessage
 		if err := dec.Decode(&value); err != nil {
 			return object{}, err
 		}
 		out = out.set(key, value)
+		out.names[key] = name
 	}
 	if _, err := dec.Token(); err != nil {
 		return object{}, err
@@ -446,15 +480,42 @@ func decodeObject(data []byte) (object, error) {
 	return out, nil
 }
 
+func isSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+// linkTarget follows path's symlinks to the file they finally name, which need
+// not exist. No path here is cleaned: the kernel has to resolve a ".." that
+// follows a linked directory.
+func linkTarget(path string) string {
+	for range 40 { // the kernel's own limit on a chain
+		target, err := os.Readlink(path)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(target) {
+			dir, _ := filepath.Split(path)
+			target = dir + target
+		}
+		path = target
+	}
+	return path
+}
+
 func writeFile(path string, data []byte) error {
+	path = linkTarget(path)
+	dir, base := filepath.Split(path)
+	// A bare name is in the working directory; CreateTemp takes "" for /tmp.
+	dir = cmp.Or(dir, "."+string(filepath.Separator))
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	tmp, err := os.CreateTemp(dir, "."+base+".*")
 	if err != nil {
 		return err
 	}
