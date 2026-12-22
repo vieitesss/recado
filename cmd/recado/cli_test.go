@@ -17,8 +17,12 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
+
+// sent is what send, ask, reply and deliver report about one message.
+type sent = remote.Delivered
 
 func TestMain(m *testing.M) {
 	os.Unsetenv("REX_SESSION")
@@ -1093,7 +1097,7 @@ func TestInboxAsUnregisteredIDReadsItsMailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Append("sub-9", env); err != nil {
+	if _, err := st.Append("sub-9", env, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1186,7 +1190,7 @@ func TestInboxAsAmbiguousNameFails(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := st.Append(tc.query, env); err != nil {
+			if _, err := st.Append(tc.query, env, false); err != nil {
 				t.Fatal(err)
 			}
 			t.Run("with a mailbox of that name", fails)

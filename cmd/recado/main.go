@@ -292,7 +292,7 @@ func (a *app) target(as string) (addr.Address, error) {
 
 func (a *app) registry(h harness.Harness, id string) store.Agent {
 	cwd, _ := os.Getwd()
-	ag := store.Agent{
+	return store.Agent{
 		ID:         id,
 		Harness:    h.Name(),
 		PID:        agentPID(),
@@ -303,12 +303,6 @@ func (a *app) registry(h harness.Harness, id string) store.Agent {
 		Name:       store.DeriveName(cwd),
 		Started:    time.Now().UTC(),
 	}
-	if ag.RexSession == "" && ag.RexBlock != "" {
-		if s, ok := a.rexBlockSession(ag.RexBlock); ok {
-			ag.RexSession = s.ID
-		}
-	}
-	return ag
 }
 
 func agentPID() int {
@@ -374,19 +368,11 @@ func printJSON(w io.Writer, v any) error {
 	return err
 }
 
-type sent struct {
-	ID     string `json:"id"`
-	Short  string `json:"short"`
-	To     string `json:"to"`
-	Pushed bool   `json:"pushed"`
-	Gone   bool   `json:"gone,omitempty"`
+func view(res deliver.Result) remote.Delivered {
+	return remote.Delivered{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), Pushed: res.Pushed, Gone: res.Gone}
 }
 
-func view(res deliver.Result) sent {
-	return sent{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), Pushed: res.Pushed, Gone: res.Gone}
-}
-
-func printSent(cmd *cobra.Command, r sent) error {
+func printSent(cmd *cobra.Command, r remote.Delivered) error {
 	if jsonFlag(cmd) {
 		return printJSON(cmd.OutOrStdout(), r)
 	}
