@@ -39,7 +39,8 @@ func (o *OpenCode) SingleSession() bool { return false }
 // knows; the text is rendered by the delivery layer. The push waits for the
 // plugin's acknowledgement, which it writes only after the session admitted the
 // queued prompt, so a frame for a session the plugin cannot reach comes back as
-// an error and the message stays stored for a later drain.
+// an error and the message stays stored for a later drain. The frame carries the
+// message id, by which the plugin knows a repeat.
 func (o *OpenCode) Push(agent store.Agent, msg Outgoing) error {
 	if agent.Endpoint == "" {
 		return fmt.Errorf("opencode: the registry entry has no socket endpoint")
@@ -52,7 +53,7 @@ func (o *OpenCode) Push(agent store.Agent, msg Outgoing) error {
 	if err := conn.SetWriteDeadline(time.Now().Add(opencodeTimeout)); err != nil {
 		return err
 	}
-	line, err := json.Marshal(prompt{Agent: agent.ID, Text: msg.Text})
+	line, err := json.Marshal(prompt{ID: msg.Envelope.ID, Agent: agent.ID, Text: msg.Text})
 	if err != nil {
 		return err
 	}
@@ -103,7 +104,7 @@ func (o *OpenCode) configDir() (string, error) {
 //go:embed opencode-plugin.js
 var opencodePlugin string
 
-const openCodeShimVersion = "3"
+const openCodeShimVersion = "4"
 
 // Plugin is the file `recado skill setup` installs into OpenCode, version-stamped
 // on its first line.
@@ -149,6 +150,7 @@ func (o *OpenCode) Check() error {
 }
 
 type prompt struct {
+	ID    string `json:"id,omitempty"`
 	Agent string `json:"agent"`
 	Text  string `json:"text"`
 }
