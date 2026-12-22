@@ -1001,3 +1001,29 @@ func hostname(t *testing.T) string {
 	}
 	return s
 }
+
+func TestRelayCountsASenderWhoseEntryIsNotAFileAsNotLive(t *testing.T) {
+	for _, tc := range notAFile {
+		t.Run(tc.name, func(t *testing.T) {
+			remote, _ := newTestApp(t, false)
+			local, _ := newTestApp(t, false)
+			t.Setenv("RECADO_TEST_REMOTE", "1")
+			t.Setenv("RECADO_STATE_DIR", remote.Root)
+			local.Machines = remoteTestRegistry(t)
+			st, err := local.store()
+			if err != nil {
+				t.Fatal(err)
+			}
+			enrollRelay(t, st, "rpi", "broken-77")
+			agents := filepath.Join(local.Root, "agents")
+			if err := os.MkdirAll(agents, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.create(filepath.Join(agents, "broken-77.json")); err != nil {
+				t.Fatal(err)
+			}
+			// Its only Sender is not live, so the Relay has nothing to do and exits.
+			mustExec(t, local, "", "relay", "rpi")
+		})
+	}
+}

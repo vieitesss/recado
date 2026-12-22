@@ -1384,3 +1384,49 @@ func TestUnreadableAgentDirectoryStaysAnError(t *testing.T) {
 		}
 	}
 }
+
+// notAFile holds the ways a registry entry can be there and yet not be a file.
+var notAFile = []struct {
+	name, reason string
+	create       func(path string) error
+}{
+	{"directory", "is a directory", func(path string) error { return os.Mkdir(path, 0o700) }},
+	{"looping symlink", "too many levels of symbolic links", func(path string) error { return os.Symlink(path, path) }},
+}
+
+func TestAgentEntryThatIsNotAFileAffectsOnlyThatAgent(t *testing.T) {
+	for _, tc := range notAFile {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+			if err := tc.create(filepath.Join(a.Root, "agents", "broken-77.json")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("RECADO_ADDR", "asker")
+
+			out, warning, err := execStreams(t, a, "", "agents", "--json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if list := listAgents(t, out).Agents; len(list) != 1 || list[0].ID != "sub-4123" {
+				t.Errorf("agents = %+v, want sub-4123 only", list)
+			}
+			for _, want := range []string{"warning:", "broken-77.json", tc.reason} {
+				if !strings.Contains(warning, want) {
+					t.Errorf("stderr = %q, want %q", warning, want)
+				}
+			}
+
+			out = mustExec(t, a, "", "send", "sb", "hello", "--json")
+			if got := decode[sent](t, out).To; got != "recado://local/sub-4123" {
+				t.Errorf("sent to %s", got)
+			}
+
+			_, err = exec(t, a, "", "send", "broken-77", "hello")
+			if err == nil || errors.Is(err, store.ErrUnknownAgent) || exitCode(err) != 1 ||
+				!strings.Contains(err.Error(), "broken-77.json") || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("send error = %v, exit = %d", err, exitCode(err))
+			}
+		})
+	}
+}
