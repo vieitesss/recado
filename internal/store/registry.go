@@ -35,6 +35,7 @@ type Agent struct {
 	Endpoint   string     `json:"endpoint"`
 	Token      string     `json:"token,omitempty"` // a session credential, never printed
 	PID        int        `json:"pid"`
+	ProcStart  string     `json:"proc_start,omitempty"` // the OS's identifier of that process's start
 	Pane       string     `json:"pane,omitempty"`
 	RexSession string     `json:"rex_session,omitempty"` // Rex session id, resolved to a label when listed
 	RexBlock   string     `json:"rex_block,omitempty"`
@@ -54,12 +55,45 @@ func (a Agent) Live() bool {
 	if a.Retired || a.PID <= 0 {
 		return false
 	}
-	err := syscall.Kill(a.PID, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	if err := syscall.Kill(a.PID, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	return !a.pidReused()
 }
 
-// Register writes a's registry entry, creating or replacing it atomically.
+// startTolerance is how far apart two wall-clock readings of the same moment
+// may be.
+const startTolerance = 5 * time.Second
+
+// pidReused reports whether the process now holding a.PID is not the one the
+// entry was registered for. It says no whenever the OS will not tell when that
+// process started.
+func (a Agent) pidReused() bool {
+	if a.ProcStart != "" {
+		current := processStartID(a.PID)
+		return current != "" && current != a.ProcStart
+	}
+	// An entry without the identifier: the process it was registered for had
+	// started by then.
+	if a.Started.IsZero() {
+		return false
+	}
+	started, ok := processStartTime(a.PID)
+	return ok && started.After(a.Started.Add(startTolerance))
+}
+
+// Register writes the entry of a session that runs in process a.PID now,
+// creating or replacing it atomically. It records that process's start, so
+// changing an entry read from the registry goes through Rewrite instead.
 func (s *Store) Register(a Agent) error {
+	a.ProcStart = processStartID(a.PID)
+	return s.Rewrite(a)
+}
+
+// Rewrite replaces an entry with a changed copy of what was read from it,
+// atomically. The process is not looked at again: the pid may be another's by
+// now, and the entry would adopt it.
+func (s *Store) Rewrite(a Agent) error {
 	if !addr.ValidID(a.ID) {
 		return fmt.Errorf("bad agent id %q", a.ID)
 	}
@@ -96,7 +130,7 @@ func (s *Store) Register(a Agent) error {
 }
 
 // RetireOthers marks every entry of pid and harnessName other than keepID
-// retired, with the same atomic rewrite Register uses. It is for a harness that
+// retired, rewriting each atomically. It is for a harness that
 // runs one session per process: a session start with a new id supersedes the
 // ids that process registered before, so no idle push or relay sender reaches
 // the old ones. Entries of another pid or harness are untouched, and an entry
@@ -114,7 +148,7 @@ func (s *Store) RetireOthers(pid int, harnessName, keepID string) error {
 			continue
 		}
 		a.Retired = true
-		if err := s.Register(a); err != nil {
+		if err := s.Rewrite(a); err != nil {
 			return err
 		}
 	}
@@ -178,5 +212,5 @@ func (s *Store) SetState(id string, state AgentState) error {
 	}
 	a.State = state
 	a.StateTS = envelope.FormatTime(time.Now())
-	return s.Register(a)
+	return s.Rewrite(a)
 }
