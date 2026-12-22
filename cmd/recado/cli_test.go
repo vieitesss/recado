@@ -1033,6 +1033,33 @@ func TestSendToAmbiguousNameListsMatches(t *testing.T) {
 	}
 }
 
+func TestSendToAPrefixOfSeveralGoneAgentsListsMatches(t *testing.T) {
+	for _, by := range []struct{ name, query, one, two string }{
+		{"prefix", "sub-4", "sub-4123", "sub-4188"},
+		{"suffix", "4123", "sub-4123", "old-4123"},
+	} {
+		t.Run(by.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			namedAgent(t, a, by.one, "", "/work/one", deadPID)
+			namedAgent(t, a, by.two, "", "/work/two", deadPID)
+			t.Setenv("RECADO_ADDR", "manager")
+
+			_, err := exec(t, a, "", "send", by.query, "hi")
+			if exitCode(err) != 2 {
+				t.Fatalf("send %s: exit %d, want 2 (%v)", by.query, exitCode(err), err)
+			}
+			for _, want := range []string{"ambiguous", "2 gone agents match", by.one, "/work/one", by.two, "/work/two"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("ambiguity error %q does not mention %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "live") {
+				t.Errorf("ambiguity error %q calls gone agents live", err)
+			}
+		})
+	}
+}
+
 func TestInboxAsAgentNameReadsItsMailbox(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	namedAgent(t, a, "sub-4123", "sb", "/work/recado", os.Getpid())
