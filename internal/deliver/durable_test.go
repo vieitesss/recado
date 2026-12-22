@@ -138,6 +138,32 @@ func TestSendWithAFailingSyncStoresNothing(t *testing.T) {
 	}
 }
 
+// Only above the state root may a directory go without its sync.
+func TestSendFailsWhenADirectoryInTheStateRootCannotBeSynced(t *testing.T) {
+	send := sends[0]
+	for _, dir := range send.dirs[:len(send.dirs)-1] {
+		for _, refusal := range []error{os.ErrPermission, syscall.EINVAL} {
+			t.Run(dir+" "+refusal.Error(), func(t *testing.T) {
+				f := setup(t, true)
+				f.register(t, "sub-1", deadPID, "")
+				f.watchSyncs(t, func(name string) error {
+					if name == dir {
+						return &os.PathError{Op: "sync", Path: name, Err: refusal}
+					}
+					return nil
+				})
+
+				if _, err := f.svc.Deliver(f.envTo(t, send.to, "lost")); !errors.Is(err, refusal) {
+					t.Fatalf("Deliver = %v, want %v", err, refusal)
+				}
+				if got := f.read(t, send.file); len(got) != 0 {
+					t.Fatalf("%s holds %q after the failed send, want nothing", send.file, got)
+				}
+			})
+		}
+	}
+}
+
 // The earlier writer of a stored id may have died between its write and its
 // sync.
 func TestSendOfAStoredIDSyncsItBeforeSucceeding(t *testing.T) {
