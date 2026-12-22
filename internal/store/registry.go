@@ -141,7 +141,7 @@ func (s *Store) Rewrite(a Agent) error {
 	}
 	tmp = nil
 	// The active copy wins, so stopping here leaves only a stale file behind.
-	if err := os.Remove(s.entryPath(archiveDir, a.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(s.entryPath(archiveDir, a.ID)); err != nil && !errors.Is(err, os.ErrNotExist) && !s.noArchive(err) {
 		return err
 	}
 	return nil
@@ -220,6 +220,9 @@ func (s *Store) readEntry(dir, id string) (Agent, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return Agent{}, err
 	}
+	if dir == archiveDir && s.noArchive(err) {
+		return Agent{}, os.ErrNotExist
+	}
 	if s.entryRead != nil {
 		s.entryRead(path)
 	}
@@ -235,6 +238,16 @@ func (s *Store) readEntry(dir, id string) (Agent, error) {
 	}
 	a.ID = id
 	return a, nil
+}
+
+// noArchive reports whether err, from reaching into the archive, comes from
+// what sits at its path not being a directory. That holds no entries.
+func (s *Store) noArchive(err error) bool {
+	if !errors.Is(err, syscall.ENOTDIR) {
+		return false
+	}
+	info, serr := os.Stat(filepath.Join(s.root, filepath.FromSlash(archiveDir)))
+	return serr != nil || !info.IsDir()
 }
 
 // damagedEntry reports whether err, from reading the registry entry at path,
@@ -294,7 +307,7 @@ func (s *Store) entryIDs(archived func(id string) bool) ([]string, error) {
 	var files []string
 	collect := func(dir string, accept func(string) bool) error {
 		entries, err := os.ReadDir(filepath.Join(s.root, filepath.FromSlash(dir)))
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || dir == archiveDir && s.noArchive(err) {
 			return nil
 		}
 		if err != nil {
