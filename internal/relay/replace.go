@@ -90,6 +90,9 @@ func (r Relay) replace(machine string) (bool, error) {
 		return false, stillOld(fmt.Errorf("a new one could not start: %w", err))
 	}
 	end, err := r.stop(machine, base, pid)
+	if errors.Is(err, errDelivering) {
+		err = fmt.Errorf("%w; rerun recado skill setup once it ends", err)
+	}
 	if err != nil {
 		return false, stillStartable(err)
 	}
@@ -103,6 +106,48 @@ func (r Relay) replace(machine string) (bool, error) {
 		return false, fmt.Errorf("the %s relay was stopped but a new one did not start: %w. The next send starts one; see %s.log", machine, err, base)
 	}
 	return true, nil
+}
+
+// Forget ends the running Relay of a removed Machine, if it has one, stopping it
+// as Replace does, and deletes the cursor and outbox id it saved. It starts none.
+func (r Relay) Forget(machine string) error {
+	base, err := paths(r.Delivery.Store.Root(), machine)
+	if err != nil {
+		return err
+	}
+	lockPath := base + ".lock"
+	cursor, id := base+".cursor", base+".outbox-id"
+	lock, err := r.endRelay(machine, base)
+	if err != nil {
+		// A Relay that still runs could write them back: leave them.
+		return fmt.Errorf("its relay could not be ended: %w. Stop the process that holds %s (lsof shows it), then delete %s and %s", err, lockPath, cursor, id)
+	}
+	defer store.Unlock(lock)
+	// The cursor goes first: an outbox id without one skips nothing.
+	for _, path := range []string{cursor, id} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("its saved cursor could not be deleted: %w. Delete %s and %s", err, cursor, id)
+		}
+	}
+	return nil
+}
+
+// endRelay stops every Relay that takes machine's instance lock, and returns
+// that lock held, so that none runs until it is let go.
+func (r Relay) endRelay(machine, base string) (lock *os.File, err error) {
+	lockPath := base + ".lock"
+	err = waitFor(r.stopWait(), func() (bool, error) {
+		if lock, err = tryInstanceLock(lockPath); lock != nil || err != nil {
+			return true, err
+		}
+		pid, err := identify(machine, lockPath)
+		if pid == 0 || err != nil {
+			return false, err
+		}
+		_, err = r.stop(machine, base, pid)
+		return false, err
+	})
+	return lock, err
 }
 
 // startAfter starts a Relay once the stopped one, pid, has let go of the
@@ -146,7 +191,10 @@ func (r Relay) stopWait() time.Duration {
 	return defaultStopWait
 }
 
-var errTimeout = errors.New("timed out")
+var (
+	errTimeout    = errors.New("timed out")
+	errDelivering = errors.New("a delivery stayed in progress")
+)
 
 func waitFor(limit time.Duration, done func() (bool, error)) error {
 	deadline := time.Now().Add(limit)
@@ -180,7 +228,7 @@ func (r Relay) stop(machine, base string, pid int) (end ending, err error) {
 		return end != running, err
 	})
 	if errors.Is(err, errTimeout) {
-		err = errors.New("a delivery stayed in progress; rerun recado skill setup once it ends")
+		err = errDelivering
 		if !isRelay(pid, machine, base+".lock") {
 			err = errUnidentified
 		}

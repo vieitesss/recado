@@ -673,12 +673,17 @@ func TestSetupDoesNotWaitForAnotherDelivery(t *testing.T) {
 }
 
 // A Relay whose Machine is gone from machines.toml could not be started again.
+// `machine rm` ends it, so one is left when it could not, or when the file was
+// edited by hand.
 func TestSetupKeepsRelayOfRemovedMachine(t *testing.T) {
 	b := newSwitchbed(t)
 	b.enroll(store.Agent{ID: "manager"})
 	old := b.startRelay(b.oldBin)
 	b.stopSetupRelays()
-	b.run(b.newBin, "machine", "rm", "rpi")
+	machines := machine.Registry{Path: filepath.Join(filepath.Dir(b.state), "config", "recado", "machines.toml"), Kinds: machine.DefaultKinds()}
+	if err := machines.Remove("rpi"); err != nil {
+		t.Fatal(err)
+	}
 
 	out := b.run(b.newBin, "skill", "setup")
 
