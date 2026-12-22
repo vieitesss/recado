@@ -124,7 +124,7 @@ func (s *failureStore) save() error {
 	return os.Rename(name, s.path)
 }
 
-func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, host, base string, env envelope.Envelope, cause error, now time.Time) error {
+func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, host, base string, env envelope.Envelope, cause error, now time.Time, dealt *dealtWith) error {
 	first, err := failures.since(env.ID, now)
 	if err != nil {
 		return fmt.Errorf("%w: save first failure: %v", cause, err)
@@ -145,6 +145,7 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, hos
 	if err != nil {
 		return fmt.Errorf("record undeliverable %s: %w", env.ID, err)
 	}
+	dealt.add(env.ID)
 	if appended && env.Kind != envelope.KindUndeliverable {
 		notice, err := undeliverableNotice(env, machine, cause, now)
 		if err == nil {

@@ -19,7 +19,7 @@ const (
 
 // newRelay makes the rig's next pull that of a relay process that has pulled
 // nothing yet.
-func (rig *pullRig) newRelay() {}
+func (rig *pullRig) newRelay() { rig.dealt = dealtWith{} }
 
 // bossRig has a live agent named boss, and every push to any agent counted.
 func bossRig(t *testing.T) (*pullRig, *harness.Fake) {
@@ -294,4 +294,42 @@ func TestPullReplayReadsAroundDamagedMailboxes(t *testing.T) {
 			t.Errorf("the log does not name %s: %s", path, rig.logged(t))
 		}
 	}
+}
+
+func TestPullSkipsAMessageRecordedByAPullThatThenFailed(t *testing.T) {
+	rig, fake := bossRig(t)
+	lost := appendStreamMessageTo(t, rig.remote, "host", "ghost", "lost")
+	if _, err := rig.pull(t, t0); err == nil {
+		t.Fatal("pull = nil, want the grace period")
+	}
+	// With the directory read-only the record can still be appended, but the
+	// first failure cannot be cleared.
+	for _, path := range []string{rig.base + ".undeliverable", rig.delivered} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(rig.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(rig.dir, 0o700) })
+	if _, err := rig.pull(t, t0.Add(undeliverableGrace)); err == nil {
+		t.Fatal("pull = nil, want the state file to fail")
+	}
+	if got := recordedIDs(rig.records(t)); !slices.Equal(got, []string{lost.ID}) {
+		t.Fatalf("recorded %v, want %v", got, lost.ID)
+	}
+	if err := os.Chmod(rig.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	register(t, rig, "d4444444", "ghost")
+	pushes := pushCount(t, fake)
+
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("pull done=%v err=%v, want caught up", done, err)
+	}
+	if got := rig.bodies(t, "d4444444"); len(got) != 0 {
+		t.Fatalf("ghost got %q, want nothing already recorded", got)
+	}
+	nothingRepeated(t, rig, fake, pushes, 1)
 }
