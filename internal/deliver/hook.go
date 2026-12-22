@@ -39,6 +39,9 @@ func (e ForeignAgent) Error() string {
 // not speak for this hook. The delivery lock is not held while writing. On
 // output failure, release of unhanded claims is best-effort, as for KeepStored.
 func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
+	if plan.Ignore {
+		return nil
+	}
 	id := agent.ID
 	if err := s.refuseForeignAgent(agent); err != nil {
 		return err

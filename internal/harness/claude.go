@@ -87,7 +87,8 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 	var in struct {
 		SessionID string  `json:"session_id"`
 		Event     string  `json:"hook_event_name"`
-		Source    string  `json:"source"` // how a SessionStart's session began
+		Source    any     `json:"source"`   // how a SessionStart's session began
+		AgentID   any     `json:"agent_id"` // set when a subagent is what the hook is about
 		Prompt    *string `json:"prompt"`
 	}
 	if json.Unmarshal(input, &in) == nil {
@@ -113,6 +114,9 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 			// also starts turns from task notifications without that hook, so a
 			// queued push outside this prompt must not be counted read.
 			plan.TurnPrompt = in.Prompt
+		case req.Event == "turn-end" && in.Event == "StopFailure" && in.AgentID != nil:
+			// A subagent's turn failed; the session's own goes on.
+			plan.Ignore = true
 		case req.Event == "turn-end" && (in.Event == "StopFailure" || in.Event == "Interrupt"):
 			// Stop does not run for these turns, and Claude Code ignores what
 			// these hooks print. A push would start a turn right after the
