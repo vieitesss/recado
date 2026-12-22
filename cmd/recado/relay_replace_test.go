@@ -683,6 +683,24 @@ func TestSetupKeepsRelayOfRemovedMachine(t *testing.T) {
 	}
 }
 
+// Setup may leave a Relay on the old binary, so update's help cannot say that
+// none is left.
+func TestUpdateHelpSaysWhatSetupDoesToRelays(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	for _, command := range [][]string{{"skill", "setup"}, {"update"}} {
+		out, err := exec(t, a, "", append(command, "--help")...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		help := strings.Join(strings.Fields(out), " ")
+		for _, want := range []string{"restarts every running relay of this state directory", "A relay it cannot stop is left running"} {
+			if !strings.Contains(help, want) {
+				t.Errorf("%s help lacks %q:\n%s", strings.Join(command, " "), want, out)
+			}
+		}
+	}
+}
+
 // relayMidPush starts a Relay and returns it inside a push that does not end by
 // itself.
 func (b *switchbed) relayMidPush() (*osExec.Cmd, *slowPi) {
