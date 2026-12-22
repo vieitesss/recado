@@ -108,7 +108,7 @@ func (s *failureStore) save() error {
 	return os.Rename(name, s.path)
 }
 
-func handleUnknown(svc *deliver.Service, failures *failureStore, machine, host, base string, env envelope.Envelope, cause error, now time.Time) error {
+func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, host, base string, env envelope.Envelope, cause error, now time.Time) error {
 	first, err := failures.since(env.ID, now)
 	if err != nil {
 		return fmt.Errorf("%w: save first failure: %v", cause, err)
@@ -169,22 +169,26 @@ func appendUndeliverable(path string, rec undeliverableRecord) (bool, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return false, err
 	}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+	// A record holds a whole envelope, so its line has no size limit.
+	r := bufio.NewReader(f)
+	for {
+		stored, err := r.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return false, err
+		}
+		if len(bytes.TrimSpace(stored)) == 0 {
 			continue
 		}
 		var existing undeliverableRecord
-		if err := json.Unmarshal(sc.Bytes(), &existing); err != nil {
+		if err := json.Unmarshal(stored, &existing); err != nil {
 			return false, fmt.Errorf("undeliverable record: %w", err)
 		}
 		if existing.Envelope.ID == rec.Envelope.ID {
 			return false, nil
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return false, err
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {

@@ -26,7 +26,12 @@ func streamStore(t *testing.T) *store.Store {
 
 func appendStreamMessage(t *testing.T, st *store.Store, host, body string) envelope.Envelope {
 	t.Helper()
-	to, err := addr.Parse("recado+upstream://" + host + "/manager")
+	return appendStreamMessageTo(t, st, host, "manager", body)
+}
+
+func appendStreamMessageTo(t *testing.T, st *store.Store, host, agent, body string) envelope.Envelope {
+	t.Helper()
+	to, err := addr.Parse("recado+upstream://" + host + "/" + agent)
 	if err != nil {
 		t.Fatal(err)
 	}
