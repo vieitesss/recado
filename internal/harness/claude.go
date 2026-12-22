@@ -92,11 +92,7 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		Prompt    *string `json:"prompt"`
 	}
 	if json.Unmarshal(input, &in) == nil {
-		id := strings.ReplaceAll(in.SessionID, "-", "")
-		if len(id) > 8 {
-			id = id[:8]
-		}
-		if addr.ValidID(id) {
+		if id := shortSessionID(in.SessionID, idHead); addr.ValidID(id) {
 			plan.AgentID = id
 		}
 		switch {

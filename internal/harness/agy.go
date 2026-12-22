@@ -44,7 +44,7 @@ func (a *Agy) SessionID(env []string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	id := shortSessionID(convID)
+	id := shortSessionID(strings.TrimSpace(convID), idHead)
 	if !addr.ValidID(id) {
 		return "", false
 	}
@@ -78,7 +78,7 @@ func (a *Agy) SessionEndpoint(env []string) (endpoint, token string, ok bool) {
 		return "", "", false
 	}
 	convID = strings.TrimSpace(convID)
-	if !addr.ValidID(shortSessionID(convID)) {
+	if !addr.ValidID(shortSessionID(convID, idHead)) {
 		return "", "", false
 	}
 	return lsAddr + "/" + convID, token, true
@@ -147,7 +147,7 @@ func (a *Agy) PrepareHook(req HookRequest) (HookPlan, error) {
 		// continues the turn with the waiting messages.
 		Response: HookResponse{StopDecision: "continue", NonStop: "{}", EmptyStop: "{}"},
 	}
-	if id := shortSessionID(in.ConversationID); addr.ValidID(id) {
+	if id := shortSessionID(strings.TrimSpace(in.ConversationID), idHead); addr.ValidID(id) {
 		plan.AgentID = id
 	}
 	if req.Event == "turn-end" {
@@ -280,14 +280,6 @@ func withAgyEnv(env []string, lsAddr, token string) []string {
 		out = append(out, "ANTIGRAVITY_CSRF_TOKEN="+token)
 	}
 	return out
-}
-
-func shortSessionID(raw string) string {
-	id := strings.ReplaceAll(strings.TrimSpace(raw), "-", "")
-	if len(id) > 8 {
-		id = id[:8]
-	}
-	return id
 }
 
 func agyPID() int {
