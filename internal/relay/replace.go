@@ -222,17 +222,18 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 	// Ending while the Relay is frozen would leave it so.
 	release := deferInterrupts()
 	defer release()
-	if err := syscall.Kill(pid, syscall.SIGSTOP); errors.Is(err, syscall.ESRCH) {
+	thaw, err := freeze(pid)
+	dead := false
+	defer func() {
+		if !dead {
+			thaw()
+		}
+	}()
+	if errors.Is(err, syscall.ESRCH) {
 		return running, nil
 	} else if err != nil {
 		return running, fmt.Errorf("stop process %d: %w", pid, err)
 	}
-	dead := false
-	defer func() {
-		if !dead {
-			_ = syscall.Kill(pid, syscall.SIGCONT)
-		}
-	}()
 	// Frozen, it can no longer change: what it is now is what the kill reaches.
 	if !isRelay(pid, machine, lockPath) {
 		return running, nil
@@ -257,6 +258,14 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 	}
 	dead = true
 	return killed, nil
+}
+
+// freeze stops process pid. thaw lets it go on, and is never nil.
+func freeze(pid int) (thaw func(), err error) {
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		return func() {}, err
+	}
+	return func() { _ = syscall.Kill(pid, syscall.SIGCONT) }, nil
 }
 
 // deferInterrupts holds back SIGINT, SIGTERM and SIGHUP until the returned
