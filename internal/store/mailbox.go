@@ -310,7 +310,7 @@ func (s *Store) ResolveAny(query string) (Message, string, error) {
 // Release returns claimed messages to stored, for example after a rejected
 // push, so a later drain retries them. Only a queued message moves: one marked
 // read since the claim stays read. It reports the state each named message now
-// has, and moves none when one of them is not in the mailbox.
+// has. One that is not in the mailbox is ErrUnknownID; the others still move.
 func (s *Store) Release(id string, msgIDs ...string) (map[string]MessageState, error) {
 	if len(msgIDs) == 0 {
 		return nil, nil
@@ -331,10 +331,12 @@ func (s *Store) Release(id string, msgIDs ...string) (map[string]MessageState, e
 	ts := envelope.FormatTime(time.Now())
 	now := make(map[string]MessageState, len(msgIDs))
 	var receipts []receipt
+	var missing error
 	for _, msgID := range msgIDs {
 		state, ok := states[msgID]
 		if !ok {
-			return nil, fmt.Errorf("%w: %s", ErrUnknownID, msgID)
+			missing = fmt.Errorf("%w: %s", ErrUnknownID, msgID)
+			continue
 		}
 		if state == StateQueued {
 			state = StateStored
@@ -344,6 +346,9 @@ func (s *Store) Release(id string, msgIDs ...string) (map[string]MessageState, e
 	}
 	if err := s.appendReceipts(id, receipts); err != nil {
 		return nil, err
+	}
+	if missing != nil {
+		return nil, missing
 	}
 	return now, nil
 }
