@@ -1,17 +1,28 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	osExec "os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -231,24 +242,357 @@ func commandLine(pid int) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestSetupReplacesRelayWithoutRecordedPID(t *testing.T) {
+func TestSetupReplacesRunningRelay(t *testing.T) {
+	for name, recorded := range map[string]bool{"without a recorded PID": false, "with a recorded PID": true} {
+		t.Run(name, func(t *testing.T) {
+			b := newSwitchbed(t)
+			b.enroll(store.Agent{ID: "manager"})
+			old := b.startRelay(b.oldBin)
+			b.stopSetupRelays()
+			b.reply("manager", "before")
+			b.waitFor("the reply before the switch", func() bool { return len(b.bodies("manager")) == 1 })
+			if !recorded {
+				b.forgetRecordedPID()
+			} else if got := recordedPID(b.lockPath()); got != old.Process.Pid {
+				t.Fatalf("recorded PID = %d, want the relay's %d", got, old.Process.Pid)
+			}
+
+			out := b.run(b.newBin, "skill", "setup")
+
+			b.replacedRelay(old.Process.Pid)
+			if want := "Relay                replaced   rpi\n"; !strings.Contains(out, want) {
+				t.Errorf("setup output lacks %q:\n%s", want, out)
+			}
+			if err := syscall.Kill(-old.Process.Pid, 0); err == nil {
+				t.Error("the old relay, or a process it started, is still running")
+			}
+			b.reply("manager", "after")
+			b.waitFor("the reply after the switch", func() bool { return len(b.bodies("manager")) == 2 })
+		})
+	}
+}
+
+// slowPi stands in for a Pi extension that is slow to take a message: while
+// held, it acknowledges only when released. A push counts only if its sender is
+// still there to be acknowledged.
+type slowPi struct {
+	socket  string
+	held    atomic.Bool
+	arrived chan struct{} // a push is waiting
+	release chan struct{}
+
+	mu     sync.Mutex
+	pushed []string
+}
+
+func newSlowPi(t *testing.T) *slowPi {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "recado")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	p := &slowPi{socket: filepath.Join(dir, "pi.sock"), arrived: make(chan struct{}, 1), release: make(chan struct{})}
+	ln, err := net.Listen("unix", p.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go p.take(conn)
+		}
+	}()
+	return p
+}
+
+func (p *slowPi) take(conn net.Conn) {
+	defer conn.Close()
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return
+	}
+	if p.held.CompareAndSwap(true, false) {
+		p.arrived <- struct{}{}
+		<-p.release
+	}
+	// A sender that is gone reads as closed, not as quiet.
+	_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		return
+	}
+	p.mu.Lock()
+	p.pushed = append(p.pushed, line)
+	p.mu.Unlock()
+	_, _ = io.WriteString(conn, `{"ok":true}`+"\n")
+}
+
+// pushes counts the messages with body that were pushed.
+func (p *slowPi) pushes(body string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, line := range p.pushed {
+		if strings.Contains(line, body) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSetupSwitchLosesNoReply(t *testing.T) {
+	b := newSwitchbed(t)
+	pi := newSlowPi(t)
+	b.enroll(store.Agent{ID: "manager", Harness: "pi", Endpoint: pi.socket})
+	old := b.startRelay(b.oldBin)
+	b.stopSetupRelays()
+	b.forgetRecordedPID()
+	b.reply("manager", "reply-before")
+	b.waitFor("the reply before the switch", func() bool { return pi.pushes("reply-before") == 1 })
+
+	pi.held.Store(true)
+	b.reply("manager", "reply-pushing")
+	select {
+	case <-pi.arrived:
+	case <-time.After(replaceWait):
+		t.Fatal("the relay did not push")
+	}
+	// The relay is now inside a push: the switch has to wait for it.
+	setup := osExec.Command(b.newBin, "skill", "setup")
+	setup.Env = b.env
+	var out bytes.Buffer
+	setup.Stdout, setup.Stderr = &out, &out
+	if err := setup.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- setup.Wait() }()
+	t.Cleanup(func() { _ = setup.Process.Kill() })
+	b.reply("manager", "reply-during")
+	// Long enough for setup to get to the relay, well within the push's limit.
+	select {
+	case err := <-done:
+		t.Errorf("setup ended while a push was in progress: %v: %s", err, &out)
+		done <- err
+	case <-time.After(700 * time.Millisecond):
+	}
+	if commandLine(old.Process.Pid) != b.oldBin+" relay rpi" {
+		t.Error("the old relay was stopped in the middle of a push")
+	}
+	close(pi.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("setup: %v: %s", err, &out)
+		}
+	case <-time.After(replaceWait):
+		t.Fatal("setup did not end")
+	}
+	b.replacedRelay(old.Process.Pid)
+	b.reply("manager", "reply-after")
+
+	replies := []string{"reply-before", "reply-pushing", "reply-during", "reply-after"}
+	b.waitFor("every reply", func() bool {
+		return !slices.ContainsFunc(replies, func(body string) bool { return pi.pushes(body) == 0 })
+	})
+	got := b.bodies("manager")
+	slices.Sort(got)
+	want := slices.Sorted(slices.Values(replies))
+	if !slices.Equal(got, want) {
+		t.Errorf("mailbox = %q, want each reply once: %q", got, want)
+	}
+	for _, body := range replies {
+		if n := pi.pushes(body); n != 1 {
+			t.Errorf("%s pushed %d times, want once", body, n)
+		}
+	}
+}
+
+// decoy starts a process that is not a Relay and stops it when the test ends.
+func decoy(t *testing.T) int {
+	t.Helper()
+	cmd := osExec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return cmd.Process.Pid
+}
+
+func (b *switchbed) record(pid int, start string) {
+	b.t.Helper()
+	if err := os.WriteFile(b.lockPath(), fmt.Appendf(nil, "%d %s\n", pid, start), 0o600); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+func TestSetupSignalsOnlyItsOwnRelay(t *testing.T) {
+	b := newSwitchbed(t)
+	// Another state directory's relay for a machine of the same name.
+	other := newSwitchbed(t)
+	other.enroll(store.Agent{ID: "manager"})
+	theirs := other.startRelay(other.oldBin)
+	sleeper := decoy(t)
+	b.enroll(store.Agent{ID: "manager"})
+	b.stopSetupRelays()
+
+	// A stale record, naming first a PID since reused and then, as if the start
+	// matched too, a relay that does not hold this lock.
+	for _, stale := range []struct {
+		pid   int
+		start string
+	}{
+		{sleeper, "1"},
+		{theirs.Process.Pid, store.ProcessStartID(theirs.Process.Pid)},
+	} {
+		old := b.startRelay(b.oldBin)
+		b.record(stale.pid, stale.start)
+
+		b.run(b.newBin, "skill", "setup")
+
+		if got := commandLine(sleeper); got != "sleep 60" {
+			t.Fatalf("the process with the reused PID runs %q", got)
+		}
+		if got := commandLine(theirs.Process.Pid); got != other.oldBin+" relay rpi" || relayLockFree(other.lockPath()) {
+			t.Fatalf("the other state directory's relay runs %q", got)
+		}
+		fresh := b.replacedRelay(old.Process.Pid)
+		_ = syscall.Kill(-fresh, syscall.SIGKILL)
+		b.waitFor("the new relay to stop", func() bool { return relayLockFree(b.lockPath()) })
+	}
+}
+
+func TestSetupStartsNoRelay(t *testing.T) {
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	b.stopSetupRelays()
+	// What a relay that has exited leaves, its PID since taken by another process.
+	sleeper := decoy(t)
+	if err := os.MkdirAll(filepath.Dir(b.lockPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b.record(sleeper, store.ProcessStartID(sleeper))
+
+	out := b.run(b.newBin, "skill", "setup")
+
+	if strings.Contains(out, "Relay ") || strings.Contains(out, "warning") {
+		t.Errorf("setup with no running relay said:\n%s", out)
+	}
+	if !relayLockFree(b.lockPath()) || recordedPID(b.lockPath()) != sleeper {
+		t.Error("setup started a relay where none was running")
+	}
+	if got := commandLine(sleeper); got != "sleep 60" {
+		t.Errorf("the process with the reused PID runs %q", got)
+	}
+}
+
+func TestSetupWarnsOfRelayItCannotIdentify(t *testing.T) {
 	b := newSwitchbed(t)
 	b.enroll(store.Agent{ID: "manager"})
 	old := b.startRelay(b.oldBin)
 	b.stopSetupRelays()
-	b.reply("manager", "before")
-	b.waitFor("the reply before the switch", func() bool { return len(b.bodies("manager")) == 1 })
-	b.forgetRecordedPID()
+	// The lock of a machine listed before rpi, held by a process that is not a
+	// relay, and recording another that is not either.
+	stuck := filepath.Join(b.state, "relay", "aaa.lock")
+	held, err := store.LockFile(stuck, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Unlock(held)
+	sleeper := decoy(t)
+	if _, err := fmt.Fprintf(held, "%d %s\n", sleeper, store.ProcessStartID(sleeper)); err != nil {
+		t.Fatal(err)
+	}
 
 	out := b.run(b.newBin, "skill", "setup")
 
+	for _, want := range []string{"warning: the aaa relay still runs the old binary", "kill the process that holds " + stuck} {
+		if !strings.Contains(out, want) {
+			t.Errorf("setup output lacks %q:\n%s", want, out)
+		}
+	}
+	if got := commandLine(sleeper); got != "sleep 60" {
+		t.Errorf("the recorded process runs %q", got)
+	}
 	b.replacedRelay(old.Process.Pid)
-	if want := "Relay                replaced   rpi\n"; !strings.Contains(out, want) {
-		t.Errorf("setup output lacks %q:\n%s", want, out)
+}
+
+// busy keeps the running Relay from being stopped, and returns how to let it go.
+var busy = map[string]func(b *switchbed) (release func()){
+	// A push that does not end: its delivery lock stays held.
+	"a push that does not end": func(b *switchbed) func() {
+		release, err := b.local.LockDelivery("manager")
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		return release
+	},
+	// The Relay has to be frozen to see this one, and then let go again.
+	"an undeliverable notice being sent": func(b *switchbed) func() {
+		env, err := envelope.New(addr.Local("worker"), addr.Local("ghost"), envelope.KindMessage, "hi", nil)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		base := strings.TrimSuffix(b.lockPath(), ".lock")
+		for path, value := range map[string]any{
+			base + ".undeliverable-state": map[string]time.Time{env.ID: time.Now().Add(-time.Hour)},
+			base + ".undeliverable":       map[string]any{"envelope": env},
+		} {
+			data, err := json.Marshal(value)
+			if err != nil {
+				b.t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+				b.t.Fatal(err)
+			}
+		}
+		return func() {}
+	},
+}
+
+func TestSetupLeavesRelayThatWillNotStop(t *testing.T) {
+	for name, keep := range busy {
+		t.Run(name, func(t *testing.T) {
+			b := newSwitchbed(t)
+			b.enroll(store.Agent{ID: "manager"})
+			old := b.startRelay(b.oldBin)
+			b.stopSetupRelays()
+			release := keep(b)
+			// In process, to set a short limit.
+			t.Setenv("HOME", t.TempDir())
+			a, _ := newTestApp(t, false)
+			a.Root = b.state
+			a.Machines = &machine.Registry{Path: filepath.Join(filepath.Dir(b.state), "config", "recado", "machines.toml"), Kinds: machine.DefaultKinds()}
+			a.stopWait = 500 * time.Millisecond
+
+			start := time.Now()
+			out, err := exec(t, a, "", "skill", "setup")
+
+			if err != nil {
+				t.Fatalf("setup failed: %v: %s", err, out)
+			}
+			if took := time.Since(start); took > replaceWait {
+				t.Errorf("setup took %s", took)
+			}
+			for _, want := range []string{"warning: the rpi relay still runs the old binary", "kill the process that holds " + b.lockPath()} {
+				if !strings.Contains(out, want) {
+					t.Errorf("setup output lacks %q:\n%s", want, out)
+				}
+			}
+			if got := commandLine(old.Process.Pid); got != b.oldBin+" relay rpi" {
+				t.Fatalf("the relay runs %q", got)
+			}
+			release()
+			// Left frozen, it would deliver nothing.
+			b.reply("manager", "later")
+			b.waitFor("the old relay to deliver", func() bool { return len(b.bodies("manager")) == 1 })
+		})
 	}
-	if err := syscall.Kill(-old.Process.Pid, 0); err == nil {
-		t.Error("the old relay, or a process it started, is still running")
-	}
-	b.reply("manager", "after")
-	b.waitFor("the reply after the switch", func() bool { return len(b.bodies("manager")) == 2 })
 }

@@ -21,7 +21,11 @@ func (a *app) newSkillCmd() *cobra.Command {
 tells the agent to run "recado skill", so upgrading recado also updates what
 agents are told. It also installs the shim each receiving harness needs, such
 as Pi's extension, and the hook entries Claude Code needs, merged into its own
-settings file without touching the rest of it.`,
+settings file without touching the rest of it.
+
+Setup also restarts every running relay of this state directory with this
+binary, after any push in progress. A relay it cannot stop is left running,
+with a warning that says how to stop it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, err := fmt.Fprint(cmd.OutOrStdout(), skill.Guide)
@@ -32,31 +36,36 @@ settings file without touching the rest of it.`,
 	cmd.AddCommand(
 		&cobra.Command{
 			Use:   "setup",
-			Short: "Install recado's skill and harness shims",
+			Short: "Install recado's skill and harness shims; restart running relays",
 			Args:  cobra.NoArgs,
-			RunE: all(
-				eachTarget(func(cmd *cobra.Command, t skill.Target) error {
-					if err := skill.Install(t); err != nil {
-						return err
-					}
-					fmt.Fprintf(cmd.OutOrStdout(), "%-20s installed  %s\n", t.Agents, t.Dir)
-					return nil
-				}),
-				a.eachShim(func(cmd *cobra.Command, label string, f skill.File) error {
-					if err := f.Install(); err != nil {
-						return err
-					}
-					fmt.Fprintf(cmd.OutOrStdout(), "%-20s installed  %s\n", label, f.Path)
-					return nil
-				}),
-				a.eachHooks(func(cmd *cobra.Command, label string, hooks skill.Hooks) error {
-					if err := hooks.Install(); err != nil {
-						return err
-					}
-					fmt.Fprintf(cmd.OutOrStdout(), "%-20s installed  %s\n", label, hooks.Path)
-					return nil
-				}),
-			),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				err := all(
+					eachTarget(func(cmd *cobra.Command, t skill.Target) error {
+						if err := skill.Install(t); err != nil {
+							return err
+						}
+						fmt.Fprintf(cmd.OutOrStdout(), "%-20s installed  %s\n", t.Agents, t.Dir)
+						return nil
+					}),
+					a.eachShim(func(cmd *cobra.Command, label string, f skill.File) error {
+						if err := f.Install(); err != nil {
+							return err
+						}
+						fmt.Fprintf(cmd.OutOrStdout(), "%-20s installed  %s\n", label, f.Path)
+						return nil
+					}),
+					a.eachHooks(func(cmd *cobra.Command, label string, hooks skill.Hooks) error {
+						if err := hooks.Install(); err != nil {
+							return err
+						}
+						fmt.Fprintf(cmd.OutOrStdout(), "%-20s installed  %s\n", label, hooks.Path)
+						return nil
+					}),
+				)(cmd, args)
+				// Even after a failed install, no relay should keep an old binary.
+				a.replaceRelays(cmd)
+				return err
+			},
 		},
 		&cobra.Command{
 			Use:   "status",

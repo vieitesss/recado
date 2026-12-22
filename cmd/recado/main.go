@@ -92,6 +92,7 @@ type app struct {
 	execCmd    func(*osexec.Cmd) error
 	executable func() (string, error)
 	rex        func(...string) ([]byte, error)
+	stopWait   time.Duration // relay.Relay.StopWait
 }
 
 func newApp() *app { return &app{Harnesses: harness.Default()} }

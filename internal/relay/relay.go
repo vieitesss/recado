@@ -27,6 +27,7 @@ type Relay struct {
 	Delivery *deliver.Service
 	Start    func(machine string) error
 	Now      func() time.Time // defaults to time.Now; tests inject a clock
+	StopWait time.Duration    // limit of Replace's waits; zero means the default
 }
 
 func (r Relay) now() time.Time {
@@ -205,6 +206,9 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	}
 	cursor, err := readCursor(base)
 	if err != nil {
+		return err
+	}
+	if err := writeRecord(lock); err != nil {
 		return err
 	}
 	delay := 200 * time.Millisecond

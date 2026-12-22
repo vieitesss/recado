@@ -1,0 +1,337 @@
+package relay
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/vieitesss/recado/internal/remote"
+	"github.com/vieitesss/recado/internal/store"
+)
+
+const (
+	// defaultStopWait is how long Replace waits to find a Relay between two
+	// deliveries, and then for its instance lock.
+	defaultStopWait = 30 * time.Second
+	startWait       = 10 * time.Second
+	identifyWait    = time.Second
+	replacePoll     = 5 * time.Millisecond
+)
+
+// Replacement is what replacing one Machine's running Relay came to.
+type Replacement struct {
+	Machine string
+	Err     error // why it was not replaced and what to do, or nil
+}
+
+// Replace stops every Relay running in this state directory and starts one from
+// this binary in its place. A Machine with no running Relay gets none.
+//
+// A Relay is stopped only when its process is identified for certain, and only
+// between two deliveries: a push cut short is not repeated when the next Relay
+// reads the message again.
+func (r Relay) Replace() ([]Replacement, error) {
+	entries, err := os.ReadDir(filepath.Join(r.Delivery.Store.Root(), "relay"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var done []Replacement
+	for _, entry := range entries {
+		machine, ok := strings.CutSuffix(entry.Name(), ".lock")
+		if !ok {
+			continue
+		}
+		replaced, err := r.replace(machine)
+		if replaced || err != nil {
+			done = append(done, Replacement{Machine: machine, Err: err})
+		}
+	}
+	return done, nil
+}
+
+func (r Relay) replace(machine string) (bool, error) {
+	base, err := paths(r.Delivery.Store.Root(), machine)
+	if err != nil {
+		return false, err
+	}
+	lockPath := base + ".lock"
+	stillOld := func(cause error) error {
+		return fmt.Errorf("the %s relay still runs the old binary: %w. To stop it, kill the process that holds %s (lsof shows it); the next send then starts a new one", machine, cause, lockPath)
+	}
+	pid, err := identify(machine, lockPath)
+	if err != nil {
+		return false, stillOld(err)
+	}
+	if pid == 0 {
+		return false, nil
+	}
+	// Never stop what cannot be started again.
+	if err := (remote.Client{Machines: r.Delivery.Machines}).Validate(machine); err != nil {
+		return false, stillOld(fmt.Errorf("a new one could not start: %w", err))
+	}
+	if err := r.stop(machine, base, pid); err != nil {
+		return false, stillOld(err)
+	}
+	if err := r.startAfter(machine, lockPath); err != nil {
+		return false, fmt.Errorf("the %s relay was stopped but a new one did not start: %w. The next send starts one; see %s.log", machine, err, base)
+	}
+	return true, nil
+}
+
+// startAfter starts a Relay once the stopped one has let go of the instance
+// lock, and waits for the new one to record itself.
+func (r Relay) startAfter(machine, lockPath string) error {
+	var lock *os.File
+	err := waitFor(r.stopWait(), func() (bool, error) {
+		f, err := store.LockFile(lockPath, os.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return false, nil
+		}
+		lock = f
+		return err == nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("instance lock: %w", err)
+	}
+	// Drop the old record, so that the next one is the new Relay's.
+	err = lock.Truncate(0)
+	store.Unlock(lock)
+	if err != nil {
+		return err
+	}
+	if err := r.startRelay(machine); err != nil {
+		return err
+	}
+	return waitFor(startWait, func() (bool, error) {
+		pid, _ := readRecord(lockPath)
+		return pid > 0, nil
+	})
+}
+
+func (r Relay) stopWait() time.Duration {
+	if r.StopWait > 0 {
+		return r.StopWait
+	}
+	return defaultStopWait
+}
+
+var errTimeout = errors.New("timed out")
+
+func waitFor(limit time.Duration, done func() (bool, error)) error {
+	deadline := time.Now().Add(limit)
+	for {
+		ok, err := done()
+		if ok || err != nil {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return errTimeout
+		}
+		time.Sleep(replacePoll)
+	}
+}
+
+// stop kills the Relay process pid while no delivery is in progress, holding
+// every delivery lock so that none starts.
+func (r Relay) stop(machine, base string, pid int) error {
+	hold := r.Delivery.Store.HoldDeliveries()
+	defer hold.Release()
+	err := waitFor(r.stopWait(), func() (bool, error) {
+		idle, err := hold.TryAll()
+		stopped := false
+		if idle && err == nil {
+			stopped, err = r.killIfIdle(hold, machine, base, pid)
+		}
+		if !stopped {
+			hold.Release()
+		}
+		return stopped, err
+	})
+	if errors.Is(err, errTimeout) {
+		return errors.New("a delivery stayed in progress; rerun recado skill setup once it ends")
+	}
+	return err
+}
+
+// killIfIdle freezes the Relay, so that what it is seen doing is what it dies
+// doing, and kills it unless that would lose a message.
+func (r Relay) killIfIdle(hold *store.DeliveryHold, machine, base string, pid int) (bool, error) {
+	lockPath := base + ".lock"
+	if !isRelay(pid, machine, lockPath) {
+		held, err := lockHeld(lockPath)
+		if err == nil && held {
+			err = errors.New("its process changed while being stopped")
+		}
+		return err == nil, err
+	}
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		return false, fmt.Errorf("stop process %d: %w", pid, err)
+	}
+	killed := false
+	defer func() {
+		if !killed {
+			_ = syscall.Kill(pid, syscall.SIGCONT)
+		}
+	}()
+	// Frozen, it can no longer change: what it is now is what the kill reaches.
+	if !isRelay(pid, machine, lockPath) {
+		return false, errors.New("its process changed while being stopped")
+	}
+	// A mailbox may have appeared before the Relay froze.
+	if idle, err := hold.TryAll(); !idle || err != nil {
+		return false, err
+	}
+	sending, err := r.noticeInFlight(base)
+	if sending || err != nil {
+		return false, err
+	}
+	// A detached Relay leads its own session: kill the whole group, so that the
+	// transport reading the outbox goes with it.
+	target := pid
+	if sid, err := unix.Getsid(pid); err == nil && sid == pid {
+		target = -pid
+	}
+	if err := syscall.Kill(target, syscall.SIGKILL); err != nil {
+		return false, fmt.Errorf("kill process %d: %w", pid, err)
+	}
+	killed = true
+	return true, nil
+}
+
+// noticeInFlight reports whether the Relay is sending an undeliverable notice:
+// the one delivery that is made to another machine, so under no delivery lock,
+// and not made again if cut short. Its message is past the grace period and
+// already recorded undeliverable, but still listed as failing.
+func (r Relay) noticeInFlight(base string) (bool, error) {
+	data, err := os.ReadFile(base + ".undeliverable-state")
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var failing map[string]time.Time
+	if json.Unmarshal(data, &failing) != nil || len(failing) == 0 {
+		return false, nil
+	}
+	records, err := os.ReadFile(base + ".undeliverable")
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for line := range bytes.Lines(records) {
+		var record undeliverableRecord
+		if json.Unmarshal(line, &record) != nil {
+			continue
+		}
+		if first, ok := failing[record.Envelope.ID]; ok && r.now().Sub(first) >= undeliverableGrace {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func lockHeld(lockPath string) (bool, error) {
+	f, err := store.LockFile(lockPath, os.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	store.Unlock(f)
+	return false, nil
+}
+
+// identify returns the process of the Relay holding lockPath, or 0 if none
+// does. It retries for a moment: a send probing the lock holds it too.
+func identify(machine, lockPath string) (pid int, err error) {
+	err = waitFor(identifyWait, func() (bool, error) {
+		held, err := lockHeld(lockPath)
+		if !held || err != nil {
+			return true, err
+		}
+		pid, err = findRelay(machine, lockPath)
+		if errors.Is(err, errUnidentified) {
+			return false, nil
+		}
+		return true, err
+	})
+	if errors.Is(err, errTimeout) {
+		err = errUnidentified
+	}
+	return pid, err
+}
+
+var errUnidentified = errors.New("which process it is cannot be told for certain")
+
+// findRelay asks the process the Relay recorded, and failing that, for a Relay
+// that recorded none, looks among the processes that have the lock file open.
+func findRelay(machine, lockPath string) (int, error) {
+	if pid, start := readRecord(lockPath); start != "" && store.ProcessStartID(pid) == start && isRelay(pid, machine, lockPath) {
+		return pid, nil
+	}
+	pids, err := lockOpeners(lockPath)
+	if err != nil {
+		return 0, fmt.Errorf("list processes: %w", err)
+	}
+	pids = slices.DeleteFunc(pids, func(pid int) bool { return !isRelay(pid, machine, lockPath) })
+	if len(pids) != 1 {
+		return 0, errUnidentified
+	}
+	return pids[0], nil
+}
+
+// isRelay reports whether process pid is this user's `recado relay machine`
+// holding lockPath.
+func isRelay(pid int, machine, lockPath string) bool {
+	if pid <= 1 || pid == os.Getpid() {
+		return false
+	}
+	if uid, ok := processUID(pid); !ok || uid != os.Getuid() {
+		return false
+	}
+	args, ok := processArgs(pid)
+	return ok && len(args) == 3 && args[1] == "relay" && args[2] == machine && holdsLock(pid, lockPath)
+}
+
+// writeRecord names this process in the instance lock it holds, for Replace.
+func writeRecord(lock *os.File) error {
+	if err := lock.Truncate(0); err != nil {
+		return err
+	}
+	pid := os.Getpid()
+	_, err := lock.WriteAt(fmt.Appendf(nil, "%d %s\n", pid, store.ProcessStartID(pid)), 0)
+	return err
+}
+
+// readRecord returns the PID and process start recorded in lockPath, or zero
+// values. The start is empty on a system that cannot tell it.
+func readRecord(lockPath string) (pid int, start string) {
+	data, err := os.ReadFile(lockPath)
+	if err != nil || !bytes.HasSuffix(data, []byte("\n")) {
+		return 0, ""
+	}
+	first, start, _ := strings.Cut(strings.TrimSpace(string(data)), " ")
+	pid, err = strconv.Atoi(first)
+	if err != nil {
+		return 0, ""
+	}
+	return pid, start
+}

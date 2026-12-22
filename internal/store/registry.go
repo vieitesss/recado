@@ -82,6 +82,11 @@ func (a Agent) pidReused() bool {
 	return ok && started.After(a.Started.Add(startTolerance))
 }
 
+// ProcessStartID identifies the start of process pid for as long as it runs, so
+// that a later process with the same pid is told apart. It is empty if the OS
+// will not say.
+func ProcessStartID(pid int) string { return processStartID(pid) }
+
 // Register writes the entry of a session that runs in process a.PID now,
 // creating or replacing it atomically. It records that process's start, so
 // changing an entry read from the registry goes through Rewrite instead.
