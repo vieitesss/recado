@@ -2,7 +2,7 @@
 
 recado carries messages between agents, across harnesses and machines. You
 send a message; recado stores it and delivers it to the recipient as its next
-turn.
+turn, or, to a busy Pi, inside the running turn.
 
 ## Commands
 
