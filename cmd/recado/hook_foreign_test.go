@@ -141,12 +141,16 @@ func TestForeignHarnessClaudeHookUsesItsOwnSessionID(t *testing.T) {
 	}
 }
 
-func TestLauncherAddressOverridesTheHarnessSession(t *testing.T) {
-	for _, marker := range []string{"", "agy"} {
-		t.Run("marker="+marker, func(t *testing.T) {
+func TestOnlyALauncherAddressOverridesTheHarnessSession(t *testing.T) {
+	for _, c := range []struct{ marker, want, other string }{
+		{"", "subagent-1", "1208f8ee"},
+		// The pair was inherited from a parent session of the same harness.
+		{"agy", "1208f8ee", "subagent-1"},
+	} {
+		t.Run("marker="+c.marker, func(t *testing.T) {
 			a, _ := newForeignApp(t)
 			t.Setenv("ANTIGRAVITY_CONVERSATION_ID", foreignConvID)
-			t.Setenv("RECADO_HARNESS", marker)
+			t.Setenv("RECADO_HARNESS", c.marker)
 			t.Setenv("RECADO_ADDR", "subagent-1")
 			start := fmt.Sprintf(`{"conversationId":%q,"cwd":"/tmp/child-repo"}`, foreignConvID)
 			mustExec(t, a, start, "hook", "agy", "session-start", "--store")
@@ -154,13 +158,106 @@ func TestLauncherAddressOverridesTheHarnessSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := st.Lookup("subagent-1"); err != nil {
-				t.Errorf("the launcher's id was not registered: %v", err)
+			if _, err := st.Lookup(c.want); err != nil {
+				t.Errorf("%s was not registered: %v", c.want, err)
 			}
-			if _, err := st.Lookup("1208f8ee"); err == nil {
-				t.Error("the hook registered the conversation id over the launcher's id")
+			if _, err := st.Lookup(c.other); err == nil {
+				t.Errorf("the hook registered %s over %s", c.other, c.want)
 			}
 		})
+	}
+}
+
+// sourceEnvFile applies a Claude Code session env file as the shell commands of
+// its session would.
+func sourceEnvFile(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		name, value, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
+		if !ok {
+			t.Fatalf("session env line %q", line)
+		}
+		t.Setenv(name, value)
+	}
+}
+
+func TestNestedClaudeSessionLeavesItsParentAlone(t *testing.T) {
+	a, _ := newForeignApp(t)
+	dir := t.TempDir()
+
+	t.Setenv("RECADO_ADDR", "boss")
+	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", filepath.Join(dir, "parent.sock"))
+	t.Setenv("CLAUDE_ENV_FILE", filepath.Join(dir, "parent.env"))
+	parentInput := `{"session_id":"0a0a0a0a-2b83-77ac-9faa-a97df881c9ee","cwd":"/tmp/parent-repo"}`
+	mustExec(t, a, parentInput, "hook", "claude", "session-start")
+	mustExec(t, a, parentInput, "hook", "claude", "turn-start")
+	t.Setenv("RECADO_ADDR", "asker")
+	short := strings.TrimSpace(strings.Fields(mustExec(t, a, "", "ask", "boss", "still there?"))[0])
+	status := mustExec(t, a, "", "status", short)
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := st.Lookup("boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The nested session starts from one of the parent's shell commands, and
+	// is gone by the time the parent looks again.
+	sourceEnvFile(t, filepath.Join(dir, "parent.env"))
+	t.Setenv("RECADO_PID", strconv.Itoa(deadPID))
+	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", filepath.Join(dir, "child.sock"))
+	t.Setenv("CLAUDE_ENV_FILE", filepath.Join(dir, "child.env"))
+	input := `{"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee","cwd":"/tmp/child-repo"}`
+	mustExec(t, a, input, "hook", "claude", "session-start")
+	mustExec(t, a, input, "hook", "claude", "turn-start")
+	mustExec(t, a, input, "hook", "claude", "turn-end", "--hold")
+
+	after, err := st.Lookup("boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != parent {
+		t.Errorf("the parent's entry after the nested session = %+v, want %+v", after, parent)
+	}
+	if got := mustExec(t, a, "", "status", short); got != status {
+		t.Errorf("the parent's message after the nested session = %q, want %q", got, status)
+	}
+	if _, err := st.Lookup("01a177db"); err != nil {
+		t.Errorf("the nested session registered no agent of its own: %v", err)
+	}
+	sourceEnvFile(t, filepath.Join(dir, "child.env"))
+	if got := strings.TrimSpace(mustExec(t, a, "", "whoami")); got != "recado://local/01a177db" {
+		t.Errorf("whoami in the nested session's commands = %q, want its own address", got)
+	}
+}
+
+func TestLauncherNamedClaudeSessionKeepsItsName(t *testing.T) {
+	a, _ := newForeignApp(t)
+	envFile := filepath.Join(t.TempDir(), "session.env")
+	t.Setenv("RECADO_ADDR", "boss")
+	t.Setenv("CLAUDE_ENV_FILE", envFile)
+	input := `{"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee","cwd":"/tmp/repo"}`
+	mustExec(t, a, input, "hook", "claude", "session-start")
+	mustExec(t, a, input, "hook", "claude", "turn-start")
+	mustExec(t, a, input, "hook", "claude", "turn-end", "--hold")
+
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Lookup("01a177db"); err == nil {
+		t.Error("a hook registered the session id over the launcher's name")
+	}
+	sourceEnvFile(t, envFile)
+	if got := strings.TrimSpace(mustExec(t, a, "", "whoami")); got != "recado://local/boss" {
+		t.Errorf("whoami in the session's commands = %q, want the launcher's name", got)
 	}
 }
 
@@ -236,7 +333,7 @@ func TestHookRefusesAnotherHarnessLiveAgent(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "asker")
 	short := strings.TrimSpace(strings.Fields(mustExec(t, a, "", "ask", "worker", "waiting"))[0])
 
-	t.Setenv("RECADO_HARNESS", "claude")
+	t.Setenv("RECADO_HARNESS", "")
 	t.Setenv("RECADO_ADDR", "worker")
 	for _, args := range [][]string{
 		{"session-start"},
