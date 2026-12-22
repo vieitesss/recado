@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -97,6 +99,85 @@ func TestAgentSendAndReplyUpstreamDoNotEnroll(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(a.Root, "relay")); !os.IsNotExist(err) {
 		t.Fatalf("upstream send created relay state: %v", err)
+	}
+}
+
+// sendWithoutRelay prepares a remote send that is delivered but then cannot
+// start its Relay, so it has a warning to write.
+func sendWithoutRelay(t *testing.T) (local *app, remoteStore *store.Store) {
+	t.Helper()
+	remote, _ := newTestApp(t, false)
+	remoteStore, err := remote.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteStore.Register(store.Agent{ID: "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	t.Setenv("RECADO_ADDR", "manager")
+	local, _ = newTestApp(t, false)
+	local.Machines = remoteTestRegistry(t)
+	local.startRelay = func(string) error { return errors.New("relay startup failed") }
+	return local, remoteStore
+}
+
+func TestDeliveredSendSucceedsWhenItsWarningCannotBeWritten(t *testing.T) {
+	local, remoteStore := sendWithoutRelay(t)
+	root := newRootCmd(local)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(brokenWriter{syscall.ENOSPC})
+	root.SetArgs([]string{"send", "rpi/worker", "hello"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("send after delivery: %v", err)
+	}
+	messages, err := remoteStore.Messages("worker")
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("remote messages = %+v, %v", messages, err)
+	}
+	if got, want := out.String(), messages[0].Short+"\n"; got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+}
+
+// A write to a broken pipe on stderr raises SIGPIPE, which only a real process
+// shows, so the test binary runs the send as a child of itself.
+func TestDeliveredSendSurvivesABrokenStderrPipe(t *testing.T) {
+	if os.Getenv("RECADO_TEST_BROKEN_PIPE") == "1" {
+		local, _ := newTestApp(t, false)
+		local.Machines = remoteTestRegistry(t)
+		local.startRelay = func(string) error { return errors.New("relay startup failed") }
+		root := newRootCmd(local)
+		root.SetArgs([]string{"send", "rpi/worker", "hello"})
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	_, remoteStore := sendWithoutRelay(t)
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer write.Close()
+	if err := read.Close(); err != nil {
+		t.Fatal(err)
+	}
+	child := osexec.Command(os.Args[0], "-test.run=^TestDeliveredSendSurvivesABrokenStderrPipe$")
+	child.Env = append(os.Environ(), "RECADO_TEST_BROKEN_PIPE=1")
+	child.Stderr = write
+	out, err := child.Output()
+	if err != nil {
+		t.Fatalf("send after delivery: %v, stdout = %q", err, out)
+	}
+	messages, err := remoteStore.Messages("worker")
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("remote messages = %+v, %v", messages, err)
+	}
+	if want := messages[0].Short + "\n"; !strings.HasPrefix(string(out), want) {
+		t.Errorf("stdout = %q, want %q", out, want)
 	}
 }
 
