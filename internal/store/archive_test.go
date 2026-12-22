@@ -318,3 +318,31 @@ func TestLookupWhileAnEntryIsArchivedAndRegistered(t *testing.T) {
 		t.Errorf("%d copies of the entry, want 1", n)
 	}
 }
+
+func TestArchiveGoneReachesPastEntriesThatCannotMove(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "zzzz-gone", deadPID)
+	if err := os.MkdirAll(filepath.Join(root, "mail"), DirMode); err != nil {
+		t.Fatal(err)
+	}
+	for i := range archiveLimit {
+		id := fmt.Sprintf("stuck-%04d", i)
+		// A file where the mailbox goes keeps the delivery lock from being taken.
+		for path, data := range map[string]string{
+			filepath.Join(root, "agents", id+".json"): `{"harness":"fake","pid":4194304}`,
+			filepath.Join(root, "mail", id):           "",
+		} {
+			if err := os.WriteFile(path, []byte(data), FileMode); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if err := s.ArchiveGone(""); err == nil {
+		t.Error("ArchiveGone = nil, want why the entries cannot move")
+	}
+
+	if got := entryFiles(t, root, "gone"); !slices.Equal(got, []string{"zzzz-gone"}) {
+		t.Errorf("archived = %v, want the entry after those that cannot move", got)
+	}
+}

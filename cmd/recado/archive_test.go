@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vieitesss/recado/internal/store"
 )
 
 // requireArchived checks where id's one entry is.
@@ -103,6 +105,57 @@ func TestAgentsAllIsTheSameOnceArchived(t *testing.T) {
 	for i, got := range run() {
 		if got != before[i] {
 			t.Errorf("after archiving:\n%s\nbefore:\n%s", got, before[i])
+		}
+	}
+}
+
+func TestAnArchiveThatIsNotADirectoryHoldsNoAgent(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	startSession(t, a, "live-1")
+	writeAgent(t, a, "dead-1", fmt.Sprintf(`{"harness":"fake","pid":%d}`, deadPID))
+	archive := filepath.Join(a.Root, "agents", "gone")
+	if err := os.WriteFile(archive, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, hook := range [][]string{{"new-1", "session-start"}, {"live-1", "turn-start"}} {
+		t.Setenv("RECADO_ADDR", hook[0])
+		if out, err := exec(t, a, "", "hook", "fake", hook[1]); err != nil {
+			t.Errorf("%s of %s: %v\n%s", hook[1], hook[0], err, out)
+		}
+	}
+	if _, err := exec(t, a, "", "send", "nobody99", "hi"); !errors.Is(err, store.ErrUnknownAgent) {
+		t.Errorf("send to an unknown name: %v, want unknown agent", err)
+	}
+	out, err := exec(t, a, "", "agents", "--all")
+	for _, id := range []string{"live-1", "new-1", "dead-1"} {
+		if err != nil || !strings.Contains(out, id) {
+			t.Errorf("agents --all = %q, %v; want %s listed", out, err, id)
+		}
+	}
+	if data, err := os.ReadFile(archive); err != nil || string(data) != "kept" {
+		t.Errorf("the file at agents/gone = %q, %v; want it left alone", data, err)
+	}
+}
+
+func TestAnUnreadableArchiveIsStillReported(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any directory")
+	}
+	a, _ := newTestApp(t, false)
+	startSession(t, a, "live-1")
+	archive := filepath.Join(a.Root, "agents", "gone")
+	if err := os.MkdirAll(archive, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(archive, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(archive, 0o700) })
+
+	for _, args := range [][]string{{"send", "nobody99", "hi"}, {"agents", "--all"}} {
+		if _, err := exec(t, a, "", args...); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("recado %v: %v, want the permission error", args, err)
 		}
 	}
 }
