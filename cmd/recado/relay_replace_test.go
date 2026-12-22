@@ -887,7 +887,7 @@ func TestSetupLeavesRelayThatWillNotStop(t *testing.T) {
 			if took := time.Since(start); took > replaceWait {
 				t.Errorf("setup took %s", took)
 			}
-			for _, want := range []string{"warning: the rpi relay still runs the old binary", "kill the process that holds " + b.lockPath()} {
+			for _, want := range []string{"warning: the rpi relay still runs the old binary", "rerun recado skill setup once it ends", "kill the process that holds " + b.lockPath()} {
 				if !strings.Contains(out, want) {
 					t.Errorf("setup output lacks %q:\n%s", want, out)
 				}
