@@ -270,10 +270,14 @@ func (a *app) target(as string) (addr.Address, error) {
 	if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	// No registered agent answers to it, so only the caller's own mailbox or
-	// one that exists is read: a mistyped id creates nothing.
+	// The caller's own mailbox is always readable. Otherwise an ambiguous name
+	// stays an error, and an unknown id is read only if its mailbox exists: a
+	// mistyped one creates nothing.
 	if self, selfErr := a.whoami(); selfErr == nil && self == t {
 		return t, nil
+	}
+	if errors.Is(err, store.ErrAmbiguousName) {
+		return addr.Address{}, err
 	}
 	found, statErr := st.HasMailbox(t.Agent)
 	if statErr != nil {
