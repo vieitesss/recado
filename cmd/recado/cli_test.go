@@ -1149,38 +1149,50 @@ func TestInboxAsOwnEmptyMailboxIsReadable(t *testing.T) {
 	}
 }
 
-func TestInboxAsAMailboxWithoutAnEntryWinsOverSeveralGoneMatches(t *testing.T) {
-	a, _ := newTestApp(t, false)
-	namedAgent(t, a, "sub-4123", "", "/work/one", deadPID)
-	namedAgent(t, a, "sub-4188", "", "/work/two", deadPID)
-	env, err := envelope.New(addr.Local("manager"), addr.Local("sub-4"), envelope.KindMessage, "hi", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := a.store()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Append("sub-4", env); err != nil {
-		t.Fatal(err)
-	}
-
-	inbox := decode[struct {
-		Messages []message `json:"messages"`
-	}](t, mustExec(t, a, "", "inbox", "--peek", "--as", "sub-4", "--json"))
-	if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "hi" {
-		t.Errorf("inbox --as sub-4 = %+v, want its stored message", inbox.Messages)
-	}
-}
-
 func TestInboxAsAmbiguousNameFails(t *testing.T) {
-	a, _ := newTestApp(t, false)
-	namedAgent(t, a, "sub-4123", "sb", "/work/one", os.Getpid())
-	namedAgent(t, a, "sub-4188", "sb", "/work/two", os.Getpid())
+	for _, tc := range []struct {
+		name, query, agentName string
+		pid                    int
+	}{
+		{"live agents sharing a Name", "sb", "sb", os.Getpid()},
+		{"gone agents sharing a suffix or prefix", "sub-4", "", deadPID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			namedAgent(t, a, "sub-4123", tc.agentName, "/work/one", tc.pid)
+			namedAgent(t, a, "sub-4188", tc.agentName, "/work/two", tc.pid)
+			fails := func(t *testing.T) {
+				t.Helper()
+				out, err := exec(t, a, "", "inbox", "--peek", "--as", tc.query)
+				if err == nil || exitCode(err) != 2 || !strings.Contains(err.Error(), "sub-4123") || !strings.Contains(err.Error(), "sub-4188") {
+					t.Errorf("inbox --as %s: exit %d, output %q: %v", tc.query, exitCode(err), out, err)
+				}
+			}
+			fails(t)
 
-	_, err := exec(t, a, "", "inbox", "--peek", "--as", "sb")
-	if exitCode(err) != 2 || !strings.Contains(err.Error(), "sub-4123") || !strings.Contains(err.Error(), "sub-4188") {
-		t.Errorf("inbox --as an ambiguous name: exit %d: %v", exitCode(err), err)
+			env, err := envelope.New(addr.Local("manager"), addr.Local(tc.query), envelope.KindMessage, "hi", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := a.store()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Append(tc.query, env); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("with a mailbox of that name", fails)
+
+			t.Run("the caller's own exact id", func(t *testing.T) {
+				t.Setenv("RECADO_ADDR", tc.query)
+				inbox := decode[struct {
+					Messages []message `json:"messages"`
+				}](t, mustExec(t, a, "", "inbox", "--peek", "--as", tc.query, "--json"))
+				if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "hi" {
+					t.Errorf("inbox --as %s = %+v, want its stored message", tc.query, inbox.Messages)
+				}
+			})
+		})
 	}
 }
 
