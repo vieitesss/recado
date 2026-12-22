@@ -31,12 +31,12 @@ func (s *Store) MessageIDs(damaged func(error)) (map[string]string, error) {
 	return ids, nil
 }
 
-// MailboxHolds returns the file that holds the message msgID in agent id's
-// mailbox, or "" when none does, as far as the mailbox can be read.
-func (s *Store) MailboxHolds(id, msgID string) string {
+// MailboxHolds reports whether agent id's mailbox has the message msgID, as far
+// as the mailbox can be read.
+func (s *Store) MailboxHolds(id, msgID string) bool {
 	ids := map[string]string{}
 	_ = s.mailboxIDs(id, ids)
-	return ids[msgID]
+	return ids[msgID] != ""
 }
 
 // mailboxIDs adds the ids in agent id's mailbox to ids, and creates nothing. It
@@ -46,7 +46,7 @@ func (s *Store) MailboxHolds(id, msgID string) string {
 // looks for come from an Outbox that it alone delivers, one message at a time,
 // so no other writer is appending one of them as it reads.
 func (s *Store) mailboxIDs(id string, ids map[string]string) error {
-	path := filepath.Join(s.root, "mail", id, mailboxFile)
+	path := s.MailboxPath(id)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

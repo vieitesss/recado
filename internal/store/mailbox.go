@@ -727,6 +727,11 @@ func (s *Store) withStates(id string, envs []envelope.Envelope) ([]Message, erro
 	return msgs, nil
 }
 
+// MailboxPath is the file that holds agent id's messages.
+func (s *Store) MailboxPath(id string) string {
+	return filepath.Join(s.root, "mail", id, mailboxFile)
+}
+
 func (s *Store) receiptsPath(id string) string {
 	return filepath.Join(s.root, "mail", id, "receipts.jsonl")
 }

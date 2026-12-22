@@ -429,8 +429,8 @@ func deliverOutbox(svc *deliver.Service, machine, host string, env envelope.Enve
 	}
 	env.To = addr.Local(agent.ID)
 	_, err = svc.Deliver(env)
-	if file := svc.Store.MailboxHolds(agent.ID, env.ID); file != "" {
-		dealt.add(env.ID, file)
+	if err == nil || svc.Store.MailboxHolds(agent.ID, env.ID) {
+		dealt.add(env.ID, svc.Store.MailboxPath(agent.ID))
 	}
 	return err
 }
