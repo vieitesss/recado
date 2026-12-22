@@ -1,0 +1,182 @@
+package machine
+
+import (
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// newer is content a later recado might write, around two machines. Each
+// [self] position and each kind of TOML value is represented.
+const (
+	newerHead = `# written by a newer recado
+version = 2
+beta = true
+ratio = -1.5e3
+since = 1979-05-27 07:32:00Z
+names = ["a", "b # not a comment", ']']
+"odd = key" = 'x'
+owner.name = "me"
+kind = "top level, not a machine's"
+matrix = [
+  [1, 2], # ] a bracket in a comment
+  ["[machines.ghost]"],
+]
+banner = """
+[machines.ghost]
+kind = "ssh"
+quote \""" still inside
+ends with a quote""""
+raw = '''
+[machines.ghost]
+target = 'x\'''
+
+[self] # before the machines
+id = "01ABC"
+opts = { a = 1, b = ["}", '{'], c = { d = "]" } }
+
+`
+	newerPi = `[machines.pi]
+kind = "ssh"
+port = 22
+tags = [
+  "[machines.ghost]",
+  "kind = 'docker'",
+]
+note = """
+kind = "podman"
+[machines.ghost]
+"""
+target = "pi@rpi.lan"
+
+`
+	newerPiNested = `[machines.pi.extra]
+kind = "nested, not the machine's"
+target = 7
+
+[[machines.pi.jumps]]
+target = "a"
+
+[[machines.pi.jumps]]
+target = "b"
+
+`
+	newerMiddle = `# between the machines
+[self]
+id = "01ABC"
+
+[[pins]]
+target = "one"
+
+[[pins]]
+target = "two"
+
+[ 'quoted ] table' . "[machines.ghost]" ]
+kind = 1
+
+`
+	newerWeb = `[ machines . web ] # spaced header
+kind = 'docker'
+"target" = 'web'
+extra.nested = { kind = 1 }
+
+`
+	newerTail = `[self]
+id = "after the machines"
+
+[listen]
+addrs = [
+  "[::]:1",
+]
+`
+	newer = newerHead + newerPi + newerPiNested + newerMiddle + newerWeb + newerTail
+)
+
+var newerMachines = []Machine{{"pi", "ssh", "pi@rpi.lan"}, {"web", "docker", "web"}}
+
+func assertList(t *testing.T, r *Registry, want []Machine) {
+	t.Helper()
+	got, err := r.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("List() = %+v, want %+v", got, want)
+	}
+}
+
+func assertFile(t *testing.T, r *Registry, want string) {
+	t.Helper()
+	got, err := os.ReadFile(r.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("registry file:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestListIgnoresUnknownTablesAndKeys(t *testing.T) {
+	r := newRegistry(t)
+	writeFile(t, r, newer)
+	assertList(t, r, newerMachines)
+}
+
+func TestAddPreservesUnknownContent(t *testing.T) {
+	r := newRegistry(t)
+	writeFile(t, r, newer)
+	if err := r.Add("db", "podman", "db"); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, r, newer+"\n[machines.db]\nkind = \"podman\"\ntarget = \"db\"\n")
+	assertList(t, r, append([]Machine{{"db", "podman", "db"}}, newerMachines...))
+}
+
+func TestRemovePreservesUnknownContent(t *testing.T) {
+	cases := map[string]string{
+		// The blank line and the comment that trail a removed table stay.
+		"pi":  newerHead + "\n\n\n\n" + newerMiddle + newerWeb + newerTail,
+		"web": newerHead + newerPi + newerPiNested + newerMiddle + "\n" + newerTail,
+	}
+	for name, want := range cases {
+		r := newRegistry(t)
+		writeFile(t, r, newer)
+		if err := r.Remove(name); err != nil {
+			t.Fatalf("Remove(%s): %v", name, err)
+		}
+		assertFile(t, r, want)
+	}
+}
+
+func TestListStaysStrictAfterUnknownContent(t *testing.T) {
+	// Seven lines of unknown content, so each broken part starts on line 8.
+	const unknown = "[self]\nx = [\n  1,\n]\ny = \"\"\"\n[machines.pi]\n\"\"\"\n"
+	const pi = "[machines.pi]\nkind = \"ssh\"\ntarget = \"a\"\n"
+	cases := map[string]struct {
+		broken string
+		line   int
+	}{
+		"duplicate kind":      {"[machines.pi]\nkind = \"ssh\"\nkind = \"ssh\"\n", 10},
+		"duplicate target":    {"[machines.pi]\ntarget = \"a\"\n\"target\" = \"a\"\n", 10},
+		"bad kind":            {"[machines.pi]\nkind = \"telnet\"\ntarget = \"a\"\n", 10},
+		"bad target":          {"[machines.pi]\nkind = \"ssh\"\ntarget = [\n  \"a\",\n]\n", 10},
+		"duplicate machine":   {pi + "[self.x]\n[machines.\"pi\"]\n", 12},
+		"invalid name":        {"[machines.a/b]\nkind = \"ssh\"\ntarget = \"a\"\n[self.x]\n", 11},
+		"machine as array":    {"[[machines.pi]]\n", 8},
+		"unterminated array":  {"z = [\n" + pi, 8},
+		"unterminated string": {"z = \"\"\"\n" + pi, 8},
+		"unterminated quote":  {"z = \"abc\n" + pi, 8},
+		"stray bracket":       {"z = ]\n" + pi, 8},
+		"unterminated table":  {"[pins\n" + pi, 8},
+	}
+	for name, c := range cases {
+		r := newRegistry(t)
+		writeFile(t, r, unknown+c.broken)
+		_, err := r.List()
+		if want := fmt.Sprintf("%s:%d: ", r.Path, c.line); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s: List() error = %v, want prefix %q", name, err, want)
+		}
+	}
+}
