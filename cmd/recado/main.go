@@ -264,13 +264,25 @@ func (a *app) target(as string) (addr.Address, error) {
 		return addr.Address{}, err
 	}
 	ag, err := st.ResolveRecipient(t.Agent)
-	switch {
-	case errors.Is(err, store.ErrUnknownAgent):
-		return t, nil
-	case err != nil:
+	if err == nil {
+		return addr.Local(ag.ID), nil
+	}
+	if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	return addr.Local(ag.ID), nil
+	// No registered agent answers to it, so only the caller's own mailbox or
+	// one that exists is read: a mistyped id creates nothing.
+	if self, selfErr := a.whoami(); selfErr == nil && self == t {
+		return t, nil
+	}
+	found, statErr := st.HasMailbox(t.Agent)
+	if statErr != nil {
+		return addr.Address{}, statErr
+	}
+	if found {
+		return t, nil
+	}
+	return addr.Address{}, err
 }
 
 func (a *app) registry(h harness.Harness, id string) store.Agent {
