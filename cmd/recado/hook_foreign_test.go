@@ -189,6 +189,13 @@ func TestNestedClaudeSessionLeavesItsParentAlone(t *testing.T) {
 	a, _ := newForeignApp(t)
 	dir := t.TempDir()
 
+	// Both sessions must keep the PID set below, also when a real claude
+	// process is running these tests, so ps reports no ancestors.
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	t.Setenv("RECADO_ADDR", "boss")
 	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
 	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", filepath.Join(dir, "parent.sock"))
