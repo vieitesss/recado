@@ -27,21 +27,6 @@ type Client struct {
 	Machines *machine.Registry
 }
 
-// Agent is one entry in a remote machine's agent listing.
-type Agent struct {
-	ID         string `json:"id"`
-	Address    string `json:"address"`
-	Name       string `json:"name,omitempty"`
-	Harness    string `json:"harness"`
-	PID        int    `json:"pid"`
-	Live       bool   `json:"live"`
-	State      string `json:"state,omitempty"`
-	CWD        string `json:"cwd,omitempty"`
-	RexSession string `json:"rex_session,omitempty"`
-	RexBlock   string `json:"rex_block,omitempty"`
-	RexLabel   string `json:"rex_label,omitempty"`
-}
-
 func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
 	if c.Machines == nil {
 		return nil, fmt.Errorf("machine registry not configured")
@@ -198,32 +183,16 @@ func (c Client) OutboxStream(ctx context.Context, machineName, host string, afte
 	return &Stream{Stdout: stdout, cmd: cmd, stop: stop}, nil
 }
 
-// Agents lists the agents registered on machine, including gone ones when
-// withGone is true.
-func (c Client) Agents(machineName string, withGone bool) ([]Agent, error) {
-	args := []string{"agents", "--json"}
-	if withGone {
-		args = append(args, "--all")
-	}
-	cmd, err := c.command(machineName, args...)
+// Query runs `recado <operation> --json <flags>` on machine and decodes what it
+// prints into out.
+func (c Client) Query(machineName string, out any, operation string, flags ...string) error {
+	cmd, err := c.command(machineName, append([]string{operation, "--json"}, flags...)...)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out, err := run(machineName, cmd, nil)
+	data, err := run(machineName, cmd, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var response struct {
-		Agents []Agent `json:"agents"`
-	}
-	if err := decode(machineName, "agents", out, &response); err != nil {
-		return nil, err
-	}
-	for i := range response.Agents {
-		if id := response.Agents[i].ID; !addr.ValidID(id) {
-			return nil, fmt.Errorf("machine %q: invalid agents response: agent id %q", machineName, id)
-		}
-		response.Agents[i].Address = addr.Address{Machine: machineName, Agent: response.Agents[i].ID}.String()
-	}
-	return response.Agents, nil
+	return decode(machineName, operation, data, out)
 }

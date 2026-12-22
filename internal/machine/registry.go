@@ -57,6 +57,15 @@ func DefaultPath() (string, error) {
 	return filepath.Join(base, "recado", "machines.toml"), nil
 }
 
+// Default is the registry of the machines this user configured, at DefaultPath.
+func Default() (*Registry, error) {
+	path, err := DefaultPath()
+	if err != nil {
+		return nil, err
+	}
+	return &Registry{Path: path, Kinds: DefaultKinds()}, nil
+}
+
 func (r *Registry) validate(m Machine) error {
 	if m.Name == addr.LocalMachine {
 		return fmt.Errorf("machine name %q is reserved", m.Name)

@@ -74,7 +74,7 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 	// Delivery calls Configure only to register the agent, without its delivery lock.
 	configure := plan.Configure
 	plan.Configure = func(agent *store.Agent) error {
-		a.recordRexSession(agent)
+		a.rex.Record(agent)
 		if configure == nil {
 			return nil
 		}

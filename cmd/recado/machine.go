@@ -9,11 +9,7 @@ func (a *app) machineRegistry() (*machine.Registry, error) {
 	if a.Machines != nil {
 		return a.Machines, nil
 	}
-	path, err := machine.DefaultPath()
-	if err != nil {
-		return nil, err
-	}
-	return &machine.Registry{Path: path, Kinds: machine.DefaultKinds()}, nil
+	return machine.Default()
 }
 
 func (a *app) newMachineCmd() *cobra.Command {
