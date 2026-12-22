@@ -49,6 +49,8 @@ recado reply 7k2q "Reuse the session helper."
   delivery: carry on with your work. Do not poll, wait for, or check delivery.
 - A `gone` note means nobody is reading yet; do not keep sending to it.
 - `ask` does not block. End your turn; the answer arrives as your next turn.
+  A warning with exit code 0 means the message was delivered, so do not resend,
+  but the answer may not arrive by itself.
 - Answer a recado message only with `recado reply ID "..."`, never with your
   harness's own messaging tool.
 - Every reply names the message it answers, by id.

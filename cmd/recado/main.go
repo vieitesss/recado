@@ -248,18 +248,6 @@ func (a *app) whoami() (addr.Address, error) {
 	return self, nil
 }
 
-func envAddr() (addr.Address, bool, error) {
-	v := os.Getenv("RECADO_ADDR")
-	if v == "" {
-		return addr.Address{}, false, nil
-	}
-	self, err := addr.Parse(v)
-	if err != nil {
-		return addr.Address{}, false, usagef("RECADO_ADDR: %v", err)
-	}
-	return self, true, nil
-}
-
 func (a *app) target(as string) (addr.Address, error) {
 	if as == "" {
 		return a.whoami()
@@ -276,13 +264,29 @@ func (a *app) target(as string) (addr.Address, error) {
 		return addr.Address{}, err
 	}
 	ag, err := st.ResolveRecipient(t.Agent)
-	switch {
-	case errors.Is(err, store.ErrUnknownAgent):
-		return t, nil
-	case err != nil:
+	if err == nil {
+		return addr.Local(ag.ID), nil
+	}
+	if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	return addr.Local(ag.ID), nil
+	// The caller's own mailbox is always readable. Otherwise an ambiguous name
+	// stays an error, and an unknown id is read only if its mailbox exists: a
+	// mistyped one creates nothing.
+	if self, selfErr := a.whoami(); selfErr == nil && self == t {
+		return t, nil
+	}
+	if errors.Is(err, store.ErrAmbiguousName) {
+		return addr.Address{}, err
+	}
+	found, statErr := st.HasMailbox(t.Agent)
+	if statErr != nil {
+		return addr.Address{}, statErr
+	}
+	if found {
+		return t, nil
+	}
+	return addr.Address{}, err
 }
 
 func (a *app) registry(h harness.Harness, id string) store.Agent {
@@ -386,9 +390,7 @@ func printSent(cmd *cobra.Command, r sent) error {
 		return printJSON(cmd.OutOrStdout(), r)
 	}
 	if r.Gone {
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is gone; the message waits for a new session\n", r.To); err != nil {
-			return err
-		}
+		remark(cmd, "note: %s is gone; the message waits for a new session\n", r.To)
 	}
 	_, err := fmt.Fprintln(cmd.OutOrStdout(), r.Short)
 	return err

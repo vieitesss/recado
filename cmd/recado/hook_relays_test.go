@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -89,6 +90,50 @@ func TestMachineAddEnrollsLiveLocalAgentAndStartsRelay(t *testing.T) {
 	}
 }
 
+func TestMachineAddEnrollsTheAgentWhoamiNames(t *testing.T) {
+	const thread = "01a22336-0000-7000-8000-969a76713fa4"
+	const conversation = "1208f8ee-309e-4f0b-bf0c-6a0aa1262060"
+	cases := []struct {
+		name    string
+		harness harness.Harness
+		env     map[string]string
+		want    string
+	}{
+		{name: "codex session", harness: &harness.Codex{}, env: map[string]string{"CODEX_THREAD_ID": thread}, want: "76713fa4"},
+		{name: "antigravity session", harness: &harness.Agy{}, env: map[string]string{"ANTIGRAVITY_CONVERSATION_ID": conversation}, want: "1208f8ee"},
+		{name: "child of a launched agent", harness: &harness.Fake{}, env: map[string]string{
+			"RECADO_ADDR": "parent", "RECADO_HARNESS": "pi", "FAKE_AGENT_ID": "child",
+		}, want: "child"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			a.Harnesses = harness.Set{c.harness}
+			for _, name := range []string{"RECADO_ADDR", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
+				t.Setenv(name, c.env[name])
+			}
+			for name, value := range c.env {
+				t.Setenv(name, value)
+			}
+			st, err := a.store()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"parent", c.want} {
+				if err := st.Register(store.Agent{ID: id, PID: os.Getpid()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			mustExec(t, a, "", "machine", "add", "rpi", "ssh", "rpi")
+
+			if got := relaySenders(t, a, "rpi"); got != c.want+"\n" {
+				t.Errorf("senders = %q, want %s enrolled", got, c.want)
+			}
+		})
+	}
+}
+
 func TestMachineAddSkipsEnrollmentWithoutLiveLocalAgent(t *testing.T) {
 	cases := []struct {
 		name string
@@ -96,6 +141,7 @@ func TestMachineAddSkipsEnrollmentWithoutLiveLocalAgent(t *testing.T) {
 		dead bool
 	}{
 		{name: "no address"},
+		{name: "bad address", addr: "Nope!"},
 		{name: "unknown agent", addr: "ghost"},
 		{name: "dead agent", addr: "manager", dead: true},
 		{name: "upstream address", addr: "recado+upstream://host/manager"},

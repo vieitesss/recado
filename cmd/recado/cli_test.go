@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/store"
 )
 
 func TestMain(m *testing.M) {
@@ -1032,6 +1034,33 @@ func TestSendToAmbiguousNameListsMatches(t *testing.T) {
 	}
 }
 
+func TestSendToAPrefixOfSeveralGoneAgentsListsMatches(t *testing.T) {
+	for _, by := range []struct{ name, query, one, two string }{
+		{"prefix", "sub-4", "sub-4123", "sub-4188"},
+		{"suffix", "4123", "sub-4123", "old-4123"},
+	} {
+		t.Run(by.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			namedAgent(t, a, by.one, "", "/work/one", deadPID)
+			namedAgent(t, a, by.two, "", "/work/two", deadPID)
+			t.Setenv("RECADO_ADDR", "manager")
+
+			_, err := exec(t, a, "", "send", by.query, "hi")
+			if exitCode(err) != 2 {
+				t.Fatalf("send %s: exit %d, want 2 (%v)", by.query, exitCode(err), err)
+			}
+			for _, want := range []string{"ambiguous", "2 gone agents match", by.one, "/work/one", by.two, "/work/two"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("ambiguity error %q does not mention %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "live") {
+				t.Errorf("ambiguity error %q calls gone agents live", err)
+			}
+		})
+	}
+}
+
 func TestInboxAsAgentNameReadsItsMailbox(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	namedAgent(t, a, "sub-4123", "sb", "/work/recado", os.Getpid())
@@ -1068,14 +1097,102 @@ func TestInboxAsUnregisteredIDReadsItsMailbox(t *testing.T) {
 	}
 }
 
-func TestInboxAsAmbiguousNameFails(t *testing.T) {
-	a, _ := newTestApp(t, false)
-	namedAgent(t, a, "sub-4123", "sb", "/work/one", os.Getpid())
-	namedAgent(t, a, "sub-4188", "sb", "/work/two", os.Getpid())
+func TestInboxAsUnknownIDCreatesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		caller string
+		args   []string
+	}{
+		{"claiming", "manager", []string{"inbox", "--as", "typo"}},
+		{"peeking", "manager", []string{"inbox", "--peek", "--as", "typo"}},
+		{"caller without identity", "", []string{"inbox", "--as", "typo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			namedAgent(t, a, "sub-4123", "sb", "/work/one", os.Getpid())
+			t.Setenv("RECADO_ADDR", tc.caller)
+			before := tree(t, a.Root)
 
-	_, err := exec(t, a, "", "inbox", "--peek", "--as", "sb")
-	if exitCode(err) != 2 || !strings.Contains(err.Error(), "sub-4123") || !strings.Contains(err.Error(), "sub-4188") {
-		t.Errorf("inbox --as an ambiguous name: exit %d: %v", exitCode(err), err)
+			_, err := exec(t, a, "", tc.args...)
+			if exitCode(err) != 2 || !errors.Is(err, store.ErrUnknownAgent) {
+				t.Errorf("recado %s: exit %d, want 2 with unknown agent (%v)", strings.Join(tc.args, " "), exitCode(err), err)
+			}
+			if after := tree(t, a.Root); !slices.Equal(before, after) {
+				t.Errorf("state = %v, want it unchanged from %v", after, before)
+			}
+		})
+	}
+}
+
+func tree(t *testing.T, root string) []string {
+	t.Helper()
+	var paths []string
+	err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+		paths = append(paths, path)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
+}
+
+func TestInboxAsOwnEmptyMailboxIsReadable(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	namedAgent(t, a, "manager-1", "", "/work/one", deadPID)
+	namedAgent(t, a, "manager-2", "", "/work/two", deadPID)
+	for _, own := range []string{"manager", "solo"} {
+		t.Setenv("RECADO_ADDR", own)
+		if out := mustExec(t, a, "", "inbox", "--as", own, "--json"); strings.Contains(out, "envelope") {
+			t.Errorf("inbox --as %s = %q, want no messages", own, out)
+		}
+	}
+}
+
+func TestInboxAsAmbiguousNameFails(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, agentName string
+		pid                    int
+	}{
+		{"live agents sharing a Name", "sb", "sb", os.Getpid()},
+		{"gone agents sharing a suffix or prefix", "sub-4", "", deadPID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			namedAgent(t, a, "sub-4123", tc.agentName, "/work/one", tc.pid)
+			namedAgent(t, a, "sub-4188", tc.agentName, "/work/two", tc.pid)
+			fails := func(t *testing.T) {
+				t.Helper()
+				out, err := exec(t, a, "", "inbox", "--peek", "--as", tc.query)
+				if err == nil || exitCode(err) != 2 || !strings.Contains(err.Error(), "sub-4123") || !strings.Contains(err.Error(), "sub-4188") {
+					t.Errorf("inbox --as %s: exit %d, output %q: %v", tc.query, exitCode(err), out, err)
+				}
+			}
+			fails(t)
+
+			env, err := envelope.New(addr.Local("manager"), addr.Local(tc.query), envelope.KindMessage, "hi", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := a.store()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Append(tc.query, env); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("with a mailbox of that name", fails)
+
+			t.Run("the caller's own exact id", func(t *testing.T) {
+				t.Setenv("RECADO_ADDR", tc.query)
+				inbox := decode[struct {
+					Messages []message `json:"messages"`
+				}](t, mustExec(t, a, "", "inbox", "--peek", "--as", tc.query, "--json"))
+				if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "hi" {
+					t.Errorf("inbox --as %s = %+v, want its stored message", tc.query, inbox.Messages)
+				}
+			})
+		})
 	}
 }
 
@@ -1153,5 +1270,194 @@ func TestAgentsListNothingPrintsNothing(t *testing.T) {
 	writeAgent(t, a, "dead-1", fmt.Sprintf(`{"harness":"fake","pid":%d}`, deadPID))
 	if out := mustExec(t, a, "", "agents"); out != "" {
 		t.Errorf("agents with only gone entries = %q, want nothing", out)
+	}
+}
+
+func TestDamagedAgentEntryAffectsOnlyThatAgent(t *testing.T) {
+	for _, tc := range []struct{ name, record, reason string }{
+		{"invalid JSON", "{not json", "invalid character"},
+		{"empty file", "", "unexpected end of JSON input"},
+		{"bad started", `{"harness":"fake","started":"yesterday"}`, `cannot parse "yesterday"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, fake := newTestApp(t, false)
+			// A one-session process makes a session start scan the registry.
+			fake.Single = true
+			registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+			writeAgent(t, a, "broken-77", tc.record)
+			t.Setenv("RECADO_ADDR", "asker")
+
+			t.Run("agents lists the others and warns", func(t *testing.T) {
+				out, warning, err := execStreams(t, a, "", "agents", "--json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if list := listAgents(t, out).Agents; len(list) != 1 || list[0].ID != "sub-4123" {
+					t.Errorf("agents = %+v, want sub-4123 only", list)
+				}
+				for _, want := range []string{"warning:", "agents/broken-77.json", tc.reason} {
+					if !strings.Contains(warning, want) {
+						t.Errorf("stderr = %q, want %q", warning, want)
+					}
+				}
+			})
+			for _, to := range []struct{ by, query string }{{"name", "sb"}, {"prefix", "sub-4"}, {"exact id", "sub-4123"}} {
+				t.Run("send by "+to.by, func(t *testing.T) {
+					out := mustExec(t, a, "", "send", to.query, "hello", "--json")
+					if got := decode[sent](t, out).To; got != "recado://local/sub-4123" {
+						t.Errorf("sent to %s", got)
+					}
+				})
+			}
+			t.Run("its own exact id fails with the file's error", func(t *testing.T) {
+				_, err := exec(t, a, "", "send", "broken-77", "hello")
+				if err == nil || errors.Is(err, store.ErrUnknownAgent) || exitCode(err) != 1 ||
+					!strings.Contains(err.Error(), "agents/broken-77.json") || !strings.Contains(err.Error(), tc.reason) {
+					t.Errorf("send error = %v, exit = %d", err, exitCode(err))
+				}
+			})
+			t.Run("session start of another agent", func(t *testing.T) {
+				startSession(t, a, "newcomer")
+				st, err := a.store()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Lookup("newcomer"); err != nil {
+					t.Error(err)
+				}
+			})
+			data, err := os.ReadFile(filepath.Join(a.Root, "agents", "broken-77.json"))
+			if err != nil || string(data) != tc.record {
+				t.Errorf("damaged file = %q, %v; want it left as it was", data, err)
+			}
+		})
+	}
+}
+
+// denyAccess removes every permission of path for the rest of the test.
+func denyAccess(t *testing.T, path string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files whatever their mode")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, info.Mode().Perm()) })
+}
+
+func TestUnreadableAgentFileAffectsOnlyThatAgent(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+	writeAgent(t, a, "broken-77", "{}")
+	denyAccess(t, filepath.Join(a.Root, "agents", "broken-77.json"))
+	out, warning, err := execStreams(t, a, "", "agents", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list := listAgents(t, out).Agents; len(list) != 1 || list[0].ID != "sub-4123" {
+		t.Errorf("agents = %+v, want sub-4123 only", list)
+	}
+	if !strings.Contains(warning, "broken-77.json") || !strings.Contains(warning, "permission denied") {
+		t.Errorf("stderr = %q", warning)
+	}
+}
+
+func TestUnreadableAgentDirectoryStaysAnError(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	a.Machines = remoteTestRegistry(t)
+	registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "sub-4123")
+	denyAccess(t, filepath.Join(a.Root, "agents"))
+	t.Setenv("RECADO_ADDR", "asker")
+	for _, args := range [][]string{{"agents"}, {"send", "sb", "hello"}, {"relay", "rpi"}} {
+		if _, err := exec(t, a, "", args...); !errors.Is(err, os.ErrPermission) || exitCode(err) != 1 {
+			t.Errorf("recado %v: error = %v, exit = %d", args, err, exitCode(err))
+		}
+	}
+}
+
+// notAFile holds the ways a registry entry can be there and yet not be a file.
+var notAFile = []struct {
+	name, reason string
+	create       func(path string) error
+}{
+	{"directory", "is a directory", func(path string) error { return os.Mkdir(path, 0o700) }},
+	{"looping symlink", "too many levels of symbolic links", func(path string) error { return os.Symlink(path, path) }},
+}
+
+func TestAgentEntryThatIsNotAFileAffectsOnlyThatAgent(t *testing.T) {
+	for _, tc := range notAFile {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+			if err := tc.create(filepath.Join(a.Root, "agents", "broken-77.json")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("RECADO_ADDR", "asker")
+
+			out, warning, err := execStreams(t, a, "", "agents", "--json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if list := listAgents(t, out).Agents; len(list) != 1 || list[0].ID != "sub-4123" {
+				t.Errorf("agents = %+v, want sub-4123 only", list)
+			}
+			for _, want := range []string{"warning:", "broken-77.json", tc.reason} {
+				if !strings.Contains(warning, want) {
+					t.Errorf("stderr = %q, want %q", warning, want)
+				}
+			}
+
+			out = mustExec(t, a, "", "send", "sb", "hello", "--json")
+			if got := decode[sent](t, out).To; got != "recado://local/sub-4123" {
+				t.Errorf("sent to %s", got)
+			}
+
+			_, err = exec(t, a, "", "send", "broken-77", "hello")
+			if err == nil || errors.Is(err, store.ErrUnknownAgent) || exitCode(err) != 1 ||
+				!strings.Contains(err.Error(), "broken-77.json") || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("send error = %v, exit = %d", err, exitCode(err))
+			}
+		})
+	}
+}
+
+// A dangling symlink is listed by the directory and gone when read, like an
+// entry removed while the registry is being listed.
+func TestAgentsSkipsAnEntryThatDisappears(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+	if err := os.Symlink(filepath.Join(a.Root, "nowhere"), filepath.Join(a.Root, "agents", "left-1.json")); err != nil {
+		t.Fatal(err)
+	}
+	out, warning, err := execStreams(t, a, "", "agents", "--json")
+	if err != nil || warning != "" {
+		t.Fatalf("agents: %v, stderr %q", err, warning)
+	}
+	if list := listAgents(t, out).Agents; len(list) != 1 || list[0].ID != "sub-4123" {
+		t.Errorf("agents = %+v, want sub-4123 only", list)
+	}
+}
+
+// The mailbox of an agent whose entry is damaged is not read as that of an
+// unregistered id.
+func TestInboxAsADamagedAgentFails(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "manager")
+	registerNamed(t, a, "broken-77", "sb", "/work/recado")
+	mustExec(t, a, "", "send", "broken-77", "hi")
+	writeAgent(t, a, "broken-77", "{")
+	out, err := exec(t, a, "", "inbox", "--peek", "--as", "broken-77")
+	if exitCode(err) != 1 || !strings.Contains(err.Error(), "agents/broken-77.json") {
+		t.Errorf("inbox --as broken-77: exit %d, output %q: %v", exitCode(err), out, err)
 	}
 }
