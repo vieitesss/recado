@@ -58,7 +58,7 @@ func TestGoneAgentsCostNoEntryReads(t *testing.T) {
 		return map[string]int{
 			"session start": count(sessionStart),
 			"agents": count(func() {
-				if _, _, err := st.List(); err != nil {
+				if _, _, err := st.List(nil); err != nil {
 					t.Fatal(err)
 				}
 			}),

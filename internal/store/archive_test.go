@@ -1,0 +1,320 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// entryFiles are the entries under dir, relative to the registry.
+func entryFiles(t *testing.T, root string, dir ...string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(append(append([]string{root, "agents"}, dir...), "*.json")...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, path := range paths {
+		ids = append(ids, strings.TrimSuffix(filepath.Base(path), ".json"))
+	}
+	return ids
+}
+
+func requireEntries(t *testing.T, root string, active, archived []string) {
+	t.Helper()
+	if got := entryFiles(t, root); !slices.Equal(got, active) {
+		t.Errorf("active entries = %v, want %v", got, active)
+	}
+	if got := entryFiles(t, root, "gone"); !slices.Equal(got, archived) {
+		t.Errorf("archived entries = %v, want %v", got, archived)
+	}
+}
+
+func archiveGone(t *testing.T, s *Store, keepID string) {
+	t.Helper()
+	if err := s.ArchiveGone(keepID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ids(agents []Agent) []string {
+	var ids []string
+	for _, a := range agents {
+		ids = append(ids, a.ID)
+	}
+	return ids
+}
+
+func TestArchiveGoneMovesGoneEntries(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "gone-1", deadPID)
+	register(t, s, "live-1", os.Getpid())
+	register(t, s, "own-1", deadPID)
+	before, err := os.ReadFile(filepath.Join(root, "agents", "gone-1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	archiveGone(t, s, "own-1")
+
+	requireEntries(t, root, []string{"live-1", "own-1"}, []string{"gone-1"})
+	after, err := os.ReadFile(filepath.Join(root, "agents", "gone", "gone-1.json"))
+	if err != nil || string(after) != string(before) {
+		t.Errorf("archived entry = %q, %v; want the same file %q", after, err, before)
+	}
+	requireMode(t, filepath.Join(root, "agents", "gone"), DirMode)
+	a, err := s.Lookup("gone-1")
+	if err != nil || a.ID != "gone-1" || a.Endpoint != "/tmp/gone-1.sock" {
+		t.Errorf("Lookup(archived) = %+v, %v", a, err)
+	}
+	active, _, err := s.List(nil)
+	if err != nil || !slices.Equal(ids(active), []string{"live-1", "own-1"}) {
+		t.Errorf("List = %v, %v; want the active agents", ids(active), err)
+	}
+	all, _, err := s.List(Every)
+	if err != nil || !slices.Equal(ids(all), []string{"gone-1", "live-1", "own-1"}) {
+		t.Errorf("List(Every) = %v, %v; want the archived one too", ids(all), err)
+	}
+}
+
+func TestArchiveRetiredEntryAndResume(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "sub-1", os.Getpid())
+	if err := s.RetireOthers(os.Getpid(), "fake", "sub-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	archiveGone(t, s, "")
+	requireEntries(t, root, nil, []string{"sub-1"})
+	if a, err := s.Lookup("sub-1"); err != nil || !a.Retired {
+		t.Errorf("Lookup(archived retired) = %+v, %v", a, err)
+	}
+
+	register(t, s, "sub-1", os.Getpid())
+	requireEntries(t, root, []string{"sub-1"}, nil)
+	if a, err := s.Lookup("sub-1"); err != nil || !a.Live() {
+		t.Errorf("Lookup(resumed) = %+v, %v; want live", a, err)
+	}
+}
+
+func TestSetStateMakesAnArchivedEntryActive(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "sub-1", deadPID)
+	archiveGone(t, s, "")
+
+	if err := s.SetState("sub-1", AgentIdle); err != nil {
+		t.Fatal(err)
+	}
+
+	requireEntries(t, root, []string{"sub-1"}, nil)
+}
+
+func TestArchiveLeavesADamagedEntry(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "gone-1", deadPID)
+	if err := os.WriteFile(filepath.Join(root, "agents", "bad-1.json"), []byte("{"), FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	archiveGone(t, s, "")
+
+	requireEntries(t, root, []string{"bad-1"}, []string{"gone-1"})
+	for _, archived := range []func(string) bool{nil, Every} {
+		_, damaged, err := s.List(archived)
+		if err != nil || len(damaged) != 1 || !strings.HasPrefix(damaged[0].Error(), "agents/bad-1.json:") {
+			t.Errorf("damaged = %v, %v; want bad-1 reported", damaged, err)
+		}
+	}
+}
+
+func TestArchivedEntryDamagedLaterIsReportedWhereItIs(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "gone-1", deadPID)
+	archiveGone(t, s, "")
+	if err := os.WriteFile(filepath.Join(root, "agents", "gone", "gone-1.json"), []byte("{"), FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	_, damaged, err := s.List(Every)
+	if err != nil || len(damaged) != 1 || !strings.HasPrefix(damaged[0].Error(), "agents/gone/gone-1.json:") {
+		t.Errorf("damaged = %v, %v; want the archived file named", damaged, err)
+	}
+	var bad *DamagedError
+	if _, err := s.Lookup("gone-1"); !errors.As(err, &bad) {
+		t.Errorf("Lookup error = %v, want a DamagedError", err)
+	}
+}
+
+func TestArchiveSkipsAnEntryWhoseDeliveryLockIsTaken(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "gone-1", deadPID)
+	register(t, s, "gone-2", deadPID)
+	release, err := s.LockDelivery("gone-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	archiveGone(t, s, "")
+	requireEntries(t, root, []string{"gone-1"}, []string{"gone-2"})
+
+	release()
+	archiveGone(t, s, "")
+	requireEntries(t, root, nil, []string{"gone-1", "gone-2"})
+}
+
+func TestActiveEntryWinsOverAnArchivedCopy(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "sub-1", deadPID)
+	archiveGone(t, s, "")
+	// What a crash between writing an entry and removing its archived copy leaves.
+	if err := os.WriteFile(filepath.Join(root, "agents", "sub-1.json"), []byte(`{"harness":"fake","pid":4194304,"cwd":"/newer"}`), FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	if a, err := s.Lookup("sub-1"); err != nil || a.CWD != "/newer" {
+		t.Errorf("Lookup = %+v, %v; want the active copy", a, err)
+	}
+	all, _, err := s.List(Every)
+	if err != nil || len(all) != 1 || all[0].CWD != "/newer" {
+		t.Errorf("List(Every) = %+v, %v; want the active copy once", all, err)
+	}
+
+	archiveGone(t, s, "")
+	requireEntries(t, root, nil, []string{"sub-1"})
+	if a, err := s.Lookup("sub-1"); err != nil || a.CWD != "/newer" {
+		t.Errorf("Lookup after archiving = %+v, %v; want the active copy kept", a, err)
+	}
+}
+
+func TestResolveArchivedByPrefixAndSuffix(t *testing.T) {
+	s, root := open(t)
+	for _, a := range []Agent{
+		agent("aaaa-1111", "sb", deadPID),
+		agent("aaaa-2222", "sb", deadPID),
+		agent("bbbb-3333", "other", deadPID),
+		agent("cccc-4444", "sb", deadPID),
+		agent("cccc-5555", "sb", os.Getpid()),
+	} {
+		if err := s.Register(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queries := []string{"bbbb", "3333", "aaaa", "cccc", "4444", "aaa", "other", "sb", "zzzz", "aaaa-1111"}
+	resolve := func() []string {
+		t.Helper()
+		out := make([]string, len(queries))
+		for i, q := range queries {
+			a, err := s.ResolveRecipient(q)
+			if err != nil {
+				out[i] = q + " -> " + err.Error()
+				continue
+			}
+			out[i] = q + " -> " + a.ID
+		}
+		return out
+	}
+	want := []string{
+		"bbbb -> bbbb-3333",
+		"3333 -> bbbb-3333",
+		"aaaa -> ambiguous agent name \"aaaa\": 2 gone agents match:\n  sb aaaa-1111 /work/aaaa-1111\n  sb aaaa-2222 /work/aaaa-2222",
+		"cccc -> cccc-5555", // live before gone
+		"4444 -> cccc-4444",
+		"aaa -> unknown agent: aaa",
+		"other -> unknown agent: other", // a gone agent is not named
+		"sb -> cccc-5555",
+		"zzzz -> unknown agent: zzzz",
+		"aaaa-1111 -> aaaa-1111",
+	}
+	if got := resolve(); !slices.Equal(got, want) {
+		t.Fatalf("before archiving:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	archiveGone(t, s, "")
+	requireEntries(t, root, []string{"cccc-5555"}, []string{"aaaa-1111", "aaaa-2222", "bbbb-3333", "cccc-4444"})
+
+	if got := resolve(); !slices.Equal(got, want) {
+		t.Errorf("after archiving:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestArchiveGoneTakesALimitedNumberPerCall(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "gone-0000", deadPID)
+	for i := 1; i <= archiveLimit; i++ {
+		path := filepath.Join(root, "agents", fmt.Sprintf("gone-%04d.json", i))
+		if err := os.WriteFile(path, []byte(`{"harness":"fake","pid":4194304}`), FileMode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	archiveGone(t, s, "")
+	if active, archived := len(entryFiles(t, root)), len(entryFiles(t, root, "gone")); active != 1 || archived != archiveLimit {
+		t.Fatalf("after one call: %d active, %d archived; want 1 and %d", active, archived, archiveLimit)
+	}
+	archiveGone(t, s, "")
+	if active := entryFiles(t, root); len(active) != 0 {
+		t.Errorf("after two calls: still active %v", active)
+	}
+}
+
+// An agent's entry goes back and forth while others look for it. The writer
+// takes no delivery lock, as RetireOthers takes none.
+func TestLookupWhileAnEntryIsArchivedAndRegistered(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "sub-1", deadPID)
+	entry, err := s.Lookup("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	run := func(step func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if err := step(); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	run(func() error { return s.ArchiveGone("") })
+	for range 2 {
+		run(func() error { _, err := s.Lookup("sub-1"); return err })
+	}
+	run(func() error {
+		all, _, err := s.List(Every)
+		if err == nil && len(all) != 1 {
+			err = fmt.Errorf("List(Every) = %v, want sub-1 once", ids(all))
+		}
+		return err
+	})
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && !t.Failed(); {
+		if err := s.Rewrite(entry); err != nil {
+			t.Error(err)
+		}
+		// The entry is never lost, wherever it is now.
+		if _, err := s.Lookup("sub-1"); err != nil {
+			t.Error(err)
+		}
+	}
+	close(done)
+	wg.Wait()
+	if n := len(entryFiles(t, root)) + len(entryFiles(t, root, "gone")); n != 1 {
+		t.Errorf("%d copies of the entry, want 1", n)
+	}
+}

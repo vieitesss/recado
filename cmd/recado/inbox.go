@@ -177,7 +177,7 @@ func (a *app) listAgents(warnings io.Writer, machine string, withGone bool) ([]a
 		err  error
 	)
 	if machine == "" || machine == addr.LocalMachine {
-		list, err = a.localAgents(warnings)
+		list, err = a.localAgents(warnings, withGone)
 	} else {
 		list, err = a.remoteAgents(machine, withGone)
 	}
@@ -189,14 +189,18 @@ func (a *app) listAgents(warnings io.Writer, machine string, withGone bool) ([]a
 	return list, err
 }
 
-// localAgents lists this machine's agents and warns about each one left out
-// because its registry file is damaged.
-func (a *app) localAgents(warnings io.Writer) ([]agent, error) {
+// localAgents lists this machine's agents, the archived ones only withGone, and
+// warns about each one left out because its registry file is damaged.
+func (a *app) localAgents(warnings io.Writer, withGone bool) ([]agent, error) {
 	st, err := a.store()
 	if err != nil {
 		return nil, err
 	}
-	list, damaged, err := st.List()
+	var archived func(string) bool
+	if withGone {
+		archived = store.Every
+	}
+	list, damaged, err := st.List(archived)
 	if err != nil {
 		return nil, err
 	}

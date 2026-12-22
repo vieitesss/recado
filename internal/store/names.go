@@ -112,7 +112,8 @@ func (s *Store) ResolveRecipient(query string) (Agent, error) {
 	if !errors.Is(err, ErrUnknownAgent) {
 		return Agent{}, err
 	}
-	agents, _, err := s.List()
+	// Only the active agents can be live, and only a live one has a name.
+	agents, _, err := s.List(nil)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -129,9 +130,14 @@ func (s *Store) ResolveRecipient(query string) (Agent, error) {
 		return Agent{}, ambiguousError(query, "live", matches)
 	}
 	if len(query) >= 4 {
+		matching := func(id string) bool { return strings.HasPrefix(id, query) || strings.HasSuffix(id, query) }
+		agents, _, err := s.List(matching)
+		if err != nil {
+			return Agent{}, err
+		}
 		var live, gone []Agent
 		for _, a := range agents {
-			if strings.HasPrefix(a.ID, query) || strings.HasSuffix(a.ID, query) {
+			if matching(a.ID) {
 				if a.Live() {
 					live = append(live, a)
 				} else {
