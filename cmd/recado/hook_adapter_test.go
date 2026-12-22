@@ -37,7 +37,6 @@ func (*dialectHarness) PrepareHook(req harness.HookRequest) (harness.HookPlan, e
 		Event:      event,
 		AgentID:    strings.TrimSpace(string(input)),
 		KeepStored: event == "session-start",
-		HoldTurn:   event == "turn-end",
 		Configure: func(agent *store.Agent) error {
 			agent.Endpoint = "dialect endpoint"
 			agent.State = store.AgentBusy
@@ -48,6 +47,7 @@ func (*dialectHarness) PrepareHook(req harness.HookRequest) (harness.HookPlan, e
 	case "turn-start":
 		plan.Response = harness.HookResponse{NonStop: "BEGAN"}
 	case "turn-end":
+		plan.TurnEnd = harness.TurnEndHold
 		plan.Response = harness.HookResponse{StopDecision: "continue"}
 	}
 	return plan, nil

@@ -152,9 +152,9 @@ func (a *Agy) PrepareHook(req HookRequest) (HookPlan, error) {
 	}
 	if req.Event == "turn-end" {
 		if in.TerminationReason == "USER_CANCELED" {
-			plan.SkipDrain = true
+			plan.TurnEnd = TurnEndIdle
 		} else if req.Hold {
-			plan.HoldTurn = true
+			plan.TurnEnd = TurnEndHold
 		}
 	}
 	return plan, nil

@@ -123,9 +123,9 @@ func (c *Codex) PrepareHook(req HookRequest) (HookPlan, error) {
 		// message until the human types again, so the turn is over but the
 		// session is not pushable: keep it busy and let its next Stop hand over.
 		plan.Event = "turn-end"
-		plan.StayBusy = true
+		plan.TurnEnd = TurnEndBusy
 	case req.Event == "turn-end" && req.Hold:
-		plan.HoldTurn = true
+		plan.TurnEnd = TurnEndHold
 		plan.Response = blockHandover
 	}
 	return plan, nil

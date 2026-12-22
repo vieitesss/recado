@@ -314,17 +314,16 @@ func TestAgyHookDialect(t *testing.T) {
 	agy := &Agy{}
 	const conversation = `"conversationId":"1208f8ee-309e-4f0b-bf0c-6a0aa1262060"`
 	for _, tc := range []struct {
-		name          string
-		req           HookRequest
-		input         string
-		wantHold      bool
-		wantSkipDrain bool
+		name    string
+		req     HookRequest
+		input   string
+		wantEnd TurnEnd
 	}{
-		{"session start", HookRequest{Event: "session-start", Store: true}, `{` + conversation + `}`, false, false},
-		{"turn start", HookRequest{Event: "turn-start"}, `{` + conversation + `}`, false, false},
-		{"stop holds the turn", HookRequest{Event: "turn-end", Hold: true}, `{` + conversation + `,"terminationReason":"NO_TOOL_CALL"}`, true, false},
-		{"stop without --hold", HookRequest{Event: "turn-end"}, `{` + conversation + `}`, false, false},
-		{"stop after user cancel", HookRequest{Event: "turn-end", Hold: true}, `{` + conversation + `,"terminationReason":"USER_CANCELED"}`, false, true},
+		{"session start", HookRequest{Event: "session-start", Store: true}, `{` + conversation + `}`, TurnEndDrain},
+		{"turn start", HookRequest{Event: "turn-start"}, `{` + conversation + `}`, TurnEndDrain},
+		{"stop holds the turn", HookRequest{Event: "turn-end", Hold: true}, `{` + conversation + `,"terminationReason":"NO_TOOL_CALL"}`, TurnEndHold},
+		{"stop without --hold", HookRequest{Event: "turn-end"}, `{` + conversation + `}`, TurnEndDrain},
+		{"stop after user cancel", HookRequest{Event: "turn-end", Hold: true}, `{` + conversation + `,"terminationReason":"USER_CANCELED"}`, TurnEndIdle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.req.Input = strings.NewReader(tc.input)
@@ -333,8 +332,8 @@ func TestAgyHookDialect(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := HookResponse{StopDecision: "continue", NonStop: "{}", EmptyStop: "{}"}
-			if plan.Response != want || plan.HoldTurn != tc.wantHold || plan.SkipDrain != tc.wantSkipDrain {
-				t.Errorf("plan = response %+v hold %v skip %v, want response %+v hold %v skip %v", plan.Response, plan.HoldTurn, plan.SkipDrain, want, tc.wantHold, tc.wantSkipDrain)
+			if plan.Response != want || plan.TurnEnd != tc.wantEnd {
+				t.Errorf("plan = response %+v turn end %v, want response %+v turn end %v", plan.Response, plan.TurnEnd, want, tc.wantEnd)
 			}
 		})
 	}

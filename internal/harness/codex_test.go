@@ -221,14 +221,12 @@ const codexSessionInput = `{"session_id":"01a2231d-2d78-7922-9df2-27c155547f35",
 func TestCodexHookPlanForEveryEvent(t *testing.T) {
 	const thread = "01a2231d-2d78-7922-9df2-27c155547f35"
 	cases := []struct {
-		name          string
-		req           HookRequest
-		wantEvent     string
-		wantKeep      bool
-		wantHold      bool
-		wantStayBusy  bool
-		wantSkipDrain bool
-		wantResponse  HookResponse
+		name         string
+		req          HookRequest
+		wantEvent    string
+		wantKeep     bool
+		wantTurnEnd  TurnEnd
+		wantResponse HookResponse
 	}{
 		{
 			name:      "session start",
@@ -250,7 +248,7 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			name:         "stop holds the turn",
 			req:          HookRequest{Event: "turn-end", Hold: true},
 			wantEvent:    "turn-end",
-			wantHold:     true,
+			wantTurnEnd:  TurnEndHold,
 			wantResponse: HookResponse{StopDecision: "block"},
 		},
 		{
@@ -259,10 +257,10 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			wantEvent: "turn-end",
 		},
 		{
-			name:         "interrupt keeps the session busy",
-			req:          HookRequest{Event: "interrupt"},
-			wantEvent:    "turn-end",
-			wantStayBusy: true,
+			name:        "interrupt keeps the session busy",
+			req:         HookRequest{Event: "interrupt"},
+			wantEvent:   "turn-end",
+			wantTurnEnd: TurnEndBusy,
 		},
 	}
 	for _, c := range cases {
@@ -279,14 +277,8 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			if plan.KeepStored != c.wantKeep {
 				t.Errorf("KeepStored = %v, want %v", plan.KeepStored, c.wantKeep)
 			}
-			if plan.HoldTurn != c.wantHold {
-				t.Errorf("HoldTurn = %v, want %v", plan.HoldTurn, c.wantHold)
-			}
-			if plan.StayBusy != c.wantStayBusy {
-				t.Errorf("StayBusy = %v, want %v", plan.StayBusy, c.wantStayBusy)
-			}
-			if plan.SkipDrain != c.wantSkipDrain {
-				t.Errorf("SkipDrain = %v, want %v", plan.SkipDrain, c.wantSkipDrain)
+			if plan.TurnEnd != c.wantTurnEnd {
+				t.Errorf("TurnEnd = %v, want %v", plan.TurnEnd, c.wantTurnEnd)
 			}
 			if plan.Response != c.wantResponse {
 				t.Errorf("Response = %+v, want %+v", plan.Response, c.wantResponse)
