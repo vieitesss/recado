@@ -244,6 +244,9 @@ func failAfterFileWrites(t *testing.T, s *Store, n int) (restore func()) {
 	written := 0
 	errDiskFull := errors.New("disk full")
 	s.write = func(f *os.File, data []byte) (int, error) {
+		if filepath.Base(f.Name()) != "receipts.jsonl" {
+			return f.Write(data)
+		}
 		room := n - written
 		if room <= 0 {
 			return 0, errDiskFull

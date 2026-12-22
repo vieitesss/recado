@@ -147,10 +147,7 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 	}
 	at := slices.IndexFunc(envs, func(e envelope.Envelope) bool { return e.ID == env.ID })
 	if at < 0 {
-		if err := TrimTail(f); err != nil {
-			return Appended{}, err
-		}
-		if _, err := f.Write(line); err != nil {
+		if err := s.AppendLines(f, line); err != nil {
 			return Appended{}, err
 		}
 		// What a later read of this line returns.
@@ -632,28 +629,7 @@ func (s *Store) appendReceipts(id string, receipts []receipt) error {
 	if err := f.Chmod(FileMode); err != nil {
 		return err
 	}
-	if err := TrimTail(f); err != nil {
-		return err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	before := info.Size()
-	if _, err := s.writeReceipts(f, data); err != nil {
-		if terr := f.Truncate(before); terr != nil {
-			return fmt.Errorf("%w (and the partial receipt could not be removed: %v)", err, terr)
-		}
-		return err
-	}
-	return nil
-}
-
-func (s *Store) writeReceipts(f *os.File, data []byte) (int, error) {
-	if s.write == nil {
-		return f.Write(data)
-	}
-	return s.write(f, data)
+	return s.AppendLines(f, data)
 }
 
 // tailFile is all TrimTail does with a file, so a test can count what it reads.

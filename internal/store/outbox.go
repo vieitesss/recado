@@ -24,11 +24,7 @@ func (s *Store) AppendOutbox(env envelope.Envelope) error {
 		return err
 	}
 	defer Unlock(f)
-	if err := TrimTail(f); err != nil {
-		return err
-	}
-	_, err = f.Write(line)
-	return err
+	return s.AppendLines(f, line)
 }
 
 // ErrInvalidOutboxOffset means an offset is not a complete record boundary.
