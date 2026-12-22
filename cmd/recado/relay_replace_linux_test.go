@@ -118,6 +118,30 @@ func TestSetupKillsRelayWaitingToDeliver(t *testing.T) {
 	}
 }
 
+// A part setup cannot install must not leave a Relay on the old binary.
+func TestSetupThatFailsStillReplacesTheRelay(t *testing.T) {
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	old := b.startRelay(b.oldBin)
+	b.stopSetupRelays()
+	// A directory where the skill goes, so that setup cannot install it.
+	skill := filepath.Join(filepath.Dir(b.state), "home", ".claude", "skills", "recado", "SKILL.md")
+	if err := os.MkdirAll(skill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	setup := osExec.Command(b.newBin, "skill", "setup")
+	setup.Env = b.env
+	setup.WaitDelay = replaceWait
+	out, err := setup.CombinedOutput()
+
+	var exit *osExec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Errorf("setup ended with %v, want exit status 1:\n%s", err, out)
+	}
+	b.replacedRelay(old.Process.Pid)
+}
+
 // An interrupt that arrives while setup has a Relay frozen must not leave it so.
 func TestSetupInterruptedLeavesNoRelayStopped(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
