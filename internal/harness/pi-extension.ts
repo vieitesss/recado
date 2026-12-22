@@ -6,6 +6,7 @@ import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const hookTimeout = 5_000;
+const rememberedIDs = 1_000;
 
 function stateDir(): string {
 	if (process.env.RECADO_STATE_DIR) return process.env.RECADO_STATE_DIR;
@@ -41,7 +42,9 @@ function hookFailure(err: ExecFileException, stderr: string): string {
 	return stderr.trim() || err.message;
 }
 
-function hook(event: string, sock?: string): Promise<string[]> {
+type pending = { id?: string; text: string };
+
+function hook(event: string, sock?: string): Promise<pending[]> {
 	const args = ["hook", "pi", event, "--json"];
 	if (sock) args.push("--endpoint", sock);
 	// The child may push a backlog to this very socket while draining. Keep
@@ -50,7 +53,7 @@ function hook(event: string, sock?: string): Promise<string[]> {
 		execFile("recado", args, { encoding: "utf8", timeout: hookTimeout }, (err, stdout, stderr) => {
 			if (err) return reject(new Error(hookFailure(err, stderr)));
 			try {
-				resolve((JSON.parse(stdout).pending ?? []).map((msg: { text: string }) => msg.text));
+				resolve(JSON.parse(stdout).pending ?? []);
 			} catch (parseErr) {
 				reject(new Error(`recado gave an unusable response: ${parseErr}`));
 			}
@@ -58,13 +61,26 @@ function hook(event: string, sock?: string): Promise<string[]> {
 	});
 }
 
-type waiting = { text: string; reply?: (ok: boolean, err?: string) => void };
+type reply = (ok: boolean, err?: string) => void;
+type waiting = { id?: string; text: string; handedOver: boolean; replies: reply[] };
 
 export default function (pi: ExtensionAPI) {
 	let sock = "";
 	let server: net.Server | undefined;
 	let running = false;
 	const queued: waiting[] = [];
+	const submitted = new Set<string>();
+
+	// recado sends a message again when it gives up on the acknowledgement, in
+	// another push or in a hook's pending list. A repeat joins the copy still
+	// waiting and shares its outcome; one Pi already took is only acknowledged.
+	function enqueue({ id, text }: pending, answer?: reply) {
+		if (id && submitted.has(id)) return answer?.(true);
+		let msg = id ? queued.find((msg) => msg.id === id) : undefined;
+		if (!msg) queued.push((msg = { id, text, handedOver: false, replies: [] }));
+		if (answer) msg.replies.push(answer);
+		else msg.handedOver = true;
+	}
 
 	// flush refuses when Pi is busy outside a run (such as manual compaction)
 	// or has no usable model. Pi's extension API returns void and swallows
@@ -84,19 +100,20 @@ export default function (pi: ExtensionAPI) {
 			} catch (err) {
 				const reason = String(err);
 				const refused = queued.splice(0);
-				queued.push(...refused.filter((msg) => !msg.reply));
-				for (const msg of refused) msg.reply?.(false, reason);
+				queued.push(...refused.filter((msg) => msg.handedOver));
+				for (const msg of refused) for (const answer of msg.replies.splice(0)) answer(false, reason);
 				return;
 			}
 			queued.shift();
-			msg.reply?.(true);
+			if (msg.id) submitted.add(msg.id);
+			if (submitted.size > rememberedIDs) submitted.delete(submitted.values().next().value!);
+			for (const answer of msg.replies) answer(true);
 		}
 	}
 
 	async function report(ctx: ExtensionContext, event: string, endpoint?: string) {
 		try {
-			const pending = await hook(event, endpoint);
-			queued.push(...pending.map((text) => ({ text })));
+			for (const msg of await hook(event, endpoint)) enqueue(msg);
 		} catch (err) {
 			ctx.ui.notify(`recado: hook ${event} failed: ${(err as Error).message}`, "error");
 		}
@@ -118,17 +135,19 @@ export default function (pi: ExtensionAPI) {
 		} catch {}
 		server = net.createServer((conn) => {
 			conn.on("error", () => {});
+			conn.setEncoding("utf8");
 			let buf = "";
 			conn.on("data", (chunk) => {
-				buf += chunk.toString("utf8");
+				buf += chunk;
 				let nl: number;
 				while ((nl = buf.indexOf("\n")) >= 0) {
 					const line = buf.slice(0, nl);
 					buf = buf.slice(nl + 1);
 					if (!line.trim()) continue;
+					let id: unknown;
 					let text: unknown;
 					try {
-						text = JSON.parse(line).text;
+						({ id, text } = JSON.parse(line));
 					} catch {
 						text = undefined;
 					}
@@ -136,11 +155,9 @@ export default function (pi: ExtensionAPI) {
 						conn.end(JSON.stringify({ ok: false, error: "not a recado message" }) + "\n");
 						continue;
 					}
-					queued.push({
-						text,
-						reply: (ok, err) =>
-							conn.end(JSON.stringify(ok ? { ok: true } : { ok: false, error: err ?? "refused" }) + "\n"),
-					});
+					enqueue({ id: typeof id === "string" ? id : undefined, text }, (ok, err) =>
+						conn.end(JSON.stringify(ok ? { ok: true } : { ok: false, error: err ?? "refused" }) + "\n"),
+					);
 				}
 				flush(ctx);
 			});
