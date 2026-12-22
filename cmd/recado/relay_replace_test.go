@@ -659,6 +659,30 @@ func TestSetupDoesNotWaitForAnotherDelivery(t *testing.T) {
 	b.waitFor("the new relay to deliver", func() bool { return len(b.bodies("manager")) == 1 })
 }
 
+// A Relay whose Machine is gone from machines.toml could not be started again.
+func TestSetupKeepsRelayOfRemovedMachine(t *testing.T) {
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	old := b.startRelay(b.oldBin)
+	b.stopSetupRelays()
+	b.run(b.newBin, "machine", "rm", "rpi")
+
+	out := b.run(b.newBin, "skill", "setup")
+
+	for _, want := range []string{"warning: the rpi relay still runs the old binary", "kill the process that holds " + b.lockPath()} {
+		if !strings.Contains(out, want) {
+			t.Errorf("setup output lacks %q:\n%s", want, out)
+		}
+	}
+	// No send to a Machine that is gone starts a Relay.
+	if strings.Contains(out, "next send") {
+		t.Errorf("setup output promises a new relay:\n%s", out)
+	}
+	if got := commandLine(old.Process.Pid); got != b.oldBin+" relay rpi" {
+		t.Errorf("the old relay runs %q, want it left running", got)
+	}
+}
+
 // relayMidPush starts a Relay and returns it inside a push that does not end by
 // itself.
 func (b *switchbed) relayMidPush() (*osExec.Cmd, *slowPi) {
