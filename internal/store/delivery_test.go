@@ -123,6 +123,18 @@ func TestSendParsesTheMailboxOnce(t *testing.T) {
 	}
 }
 
+func TestFailedPushReportsStored(t *testing.T) {
+	d := newDelivery(t, os.Getpid())
+	d.setState(t, store.AgentIdle)
+	d.fake.Fail = true
+
+	res := d.send(t, newEnvelope(t, "rejected"))
+
+	if res.Pushed || res.Message.State != store.StateStored {
+		t.Errorf("result = pushed %v, state %q; want not pushed, stored", res.Pushed, res.Message.State)
+	}
+}
+
 // readThenReject is a push that fails after the recipient already marked the
 // message read, as a Stop hook can while a push is in flight.
 type readThenReject struct {
@@ -196,6 +208,6 @@ func TestSendingAStoredIDAgainAddsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(store.AgentIdle, false, store.StateRead, 1)
-	// A send that does not push reports stored, whatever the mailbox holds.
+	// A send to a busy or gone recipient reports stored, whatever the mailbox holds.
 	send(store.AgentBusy, false, store.StateStored, 1)
 }

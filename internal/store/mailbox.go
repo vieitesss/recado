@@ -117,7 +117,7 @@ type Message struct {
 type Appended struct {
 	Message       Message   // the message under the envelope's id
 	Claimed       []Message // the messages the claim marked queued, in append order
-	ClaimRecorded bool      // a claim was asked for and written
+	ClaimRecorded bool      // a claim was asked for and did not fail, even one with nothing to write
 }
 
 // Append stores env in agent id's mailbox, under the mailbox lock. Storing an
