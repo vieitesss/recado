@@ -342,10 +342,10 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 				}
 				return nil
 			}
-			if !errors.Is(err, store.ErrUnknownAgent) {
+			if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 				return err
 			}
-			return handleUnknown(svc, failures, machine, host, base, env, err, now())
+			return handleUnresolved(svc, failures, machine, host, base, env, err, now())
 		},
 		SaveCursor: func(n int64) error { return writeCursor(base, n) },
 		CaughtUp:   mayExit,
