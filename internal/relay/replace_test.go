@@ -45,3 +45,17 @@ func TestNoticeInFlight(t *testing.T) {
 		}
 	}
 }
+
+// Only the Relay resets a corrupt state file: setup just reads it.
+func TestNoticeInFlightLeavesCorruptState(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "rpi")
+	if err := os.WriteFile(base+".undeliverable-state", []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (Relay{}).noticeInFlight(base); err != nil || got {
+		t.Errorf("noticeInFlight = %t, %v; want false", got, err)
+	}
+	if data, err := os.ReadFile(base + ".undeliverable-state"); err != nil || string(data) != "{" {
+		t.Errorf("state = %q, %v; want it unchanged", data, err)
+	}
+}

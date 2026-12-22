@@ -86,15 +86,22 @@ func (r Relay) Enroll(machine, id string) error {
 			return err
 		}
 	}
-	lock, err := store.LockFile(base+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX|syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-		return nil
-	}
-	if err != nil {
+	lock, err := tryInstanceLock(base + ".lock")
+	if lock == nil {
 		return err
 	}
 	store.Unlock(lock)
 	return r.startRelay(machine)
+}
+
+// tryInstanceLock takes the instance lock at path if it is free. It returns
+// neither a lock nor an error if another process holds it.
+func tryInstanceLock(path string) (*os.File, error) {
+	lock, err := store.LockFile(path, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, nil
+	}
+	return lock, err
 }
 
 // EnrollConfigured records id as a Sender for every configured Machine and

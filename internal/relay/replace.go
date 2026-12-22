@@ -2,7 +2,6 @@ package relay
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -111,8 +110,8 @@ func (r Relay) replace(machine string) (bool, error) {
 func (r Relay) startAfter(machine, lockPath string, pid int) error {
 	var lock *os.File
 	err := waitFor(r.stopWait(), func() (bool, error) {
-		f, err := store.LockFile(lockPath, os.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		f, err := tryInstanceLock(lockPath)
+		if f == nil && err == nil {
 			return successor(machine, lockPath, pid), nil
 		}
 		lock = f
@@ -307,48 +306,10 @@ func (r Relay) delivering(pid int) (bool, error) {
 	return holdsAnyLock(pid, locks)
 }
 
-// noticeInFlight reports whether the Relay is sending an undeliverable notice:
-// the one delivery that is made to another machine, so under no delivery lock,
-// and not made again if cut short. Its message is past the grace period and
-// already recorded undeliverable, but still listed as failing.
-func (r Relay) noticeInFlight(base string) (bool, error) {
-	data, err := os.ReadFile(base + ".undeliverable-state")
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	var failing map[string]time.Time
-	if json.Unmarshal(data, &failing) != nil || len(failing) == 0 {
-		return false, nil
-	}
-	records, err := os.ReadFile(base + ".undeliverable")
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	for line := range bytes.Lines(records) {
-		var record undeliverableRecord
-		if json.Unmarshal(line, &record) != nil {
-			continue
-		}
-		if first, ok := failing[record.Envelope.ID]; ok && r.now().Sub(first) >= undeliverableGrace {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 func lockHeld(lockPath string) (bool, error) {
-	f, err := store.LockFile(lockPath, os.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
+	f, err := tryInstanceLock(lockPath)
+	if f == nil {
+		return err == nil, err
 	}
 	store.Unlock(f)
 	return false, nil
