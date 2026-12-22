@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -100,65 +102,195 @@ func TestAgentSendAndReplyUpstreamDoNotEnroll(t *testing.T) {
 	}
 }
 
-func TestRelayStartupFailureAfterRemoteDelivery(t *testing.T) {
-	for _, command := range []string{"send", "ask", "reply"} {
-		t.Run(command, func(t *testing.T) {
-			remote, _ := newTestApp(t, false)
-			remoteStore, err := remote.store()
-			if err != nil {
-				t.Fatal(err)
+// sendWithoutRelay prepares a remote send that is delivered but then cannot
+// start its Relay, so it has a warning to write.
+func sendWithoutRelay(t *testing.T) (local *app, remoteStore *store.Store) {
+	t.Helper()
+	remote, _ := newTestApp(t, false)
+	remoteStore, err := remote.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteStore.Register(store.Agent{ID: "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	t.Setenv("RECADO_ADDR", "manager")
+	local, _ = newTestApp(t, false)
+	local.Machines = remoteTestRegistry(t)
+	local.startRelay = func(string) error { return errors.New("relay startup failed") }
+	return local, remoteStore
+}
+
+// The worker has no live session, so the send also has a note that it is gone.
+func TestDeliveredSendSucceedsWhenStderrCannotBeWritten(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start func(string) error
+	}{
+		{"warning and note", nil},
+		{"note only", testRelayStarter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local, remoteStore := sendWithoutRelay(t)
+			if tc.start != nil {
+				local.startRelay = tc.start
 			}
-			if err := remoteStore.Register(store.Agent{ID: "worker"}); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("RECADO_TEST_REMOTE", "1")
-			t.Setenv("RECADO_STATE_DIR", remote.Root)
-			t.Setenv("RECADO_ADDR", "manager")
-			local, _ := newTestApp(t, false)
-			local.Machines = remoteTestRegistry(t)
-			startupErr := errors.New("relay startup failed")
-			local.startRelay = func(string) error { return startupErr }
-			args := []string{command, "rpi/worker", "hello"}
-			if command == "reply" {
-				svc, err := local.service()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := svc.Store.Register(store.Agent{ID: "manager"}); err != nil {
-					t.Fatal(err)
-				}
-				question, err := envelope.New(addr.Address{Machine: "rpi", Agent: "worker"}, addr.Local("manager"), envelope.KindQuestion, "question", nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := svc.Deliver(question); err != nil {
-					t.Fatal(err)
-				}
-				args[1] = question.ID
-			}
-			out, err := exec(t, local, "", args...)
-			if !errors.Is(err, startupErr) || exitCode(err) != 1 || out != "" {
-				t.Fatalf("%s output = %q, error = %v, exit = %d", command, out, err, exitCode(err))
+			root := newRootCmd(local)
+			var out bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(brokenWriter{syscall.ENOSPC})
+			root.SetArgs([]string{"send", "rpi/worker", "hello"})
+			if err := root.Execute(); err != nil {
+				t.Fatalf("send after delivery: %v", err)
 			}
 			messages, err := remoteStore.Messages("worker")
-			if err != nil || len(messages) != 1 || messages[0].Envelope.Body != "hello" {
-				t.Fatalf("remote messages = %+v, %v; want delivered message", messages, err)
+			if err != nil || len(messages) != 1 {
+				t.Fatalf("remote messages = %+v, %v", messages, err)
 			}
-			data, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.senders"))
-			if err != nil || string(data) != "manager\n" {
-				t.Fatalf("senders = %q, %v; want manager recorded", data, err)
-			}
-			var restarted []string
-			local.startRelay = func(machine string) error {
-				restarted = append(restarted, machine)
-				return nil
-			}
-			mustExec(t, local, "", "send", "rpi/worker", "follow up")
-			data, err = os.ReadFile(filepath.Join(local.Root, "relay", "rpi.senders"))
-			if err != nil || string(data) != "manager\n" || !reflect.DeepEqual(restarted, []string{"rpi"}) {
-				t.Fatalf("after retry: senders = %q, restarted = %v, error = %v", data, restarted, err)
+			if got, want := out.String(), messages[0].Short+"\n"; got != want {
+				t.Errorf("stdout = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// A write to a broken pipe on stderr raises SIGPIPE, which only a real process
+// shows, so the test binary runs the send as a child of itself.
+func TestDeliveredSendSurvivesABrokenStderrPipe(t *testing.T) {
+	if os.Getenv("RECADO_TEST_BROKEN_PIPE") == "1" {
+		local, _ := newTestApp(t, false)
+		local.Machines = remoteTestRegistry(t)
+		local.startRelay = func(string) error { return errors.New("relay startup failed") }
+		root := newRootCmd(local)
+		root.SetArgs([]string{"send", "rpi/worker", "hello"})
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	_, remoteStore := sendWithoutRelay(t)
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer write.Close()
+	if err := read.Close(); err != nil {
+		t.Fatal(err)
+	}
+	child := osexec.Command(os.Args[0], "-test.run=^TestDeliveredSendSurvivesABrokenStderrPipe$")
+	child.Env = append(os.Environ(), "RECADO_TEST_BROKEN_PIPE=1")
+	child.Stderr = write
+	out, err := child.Output()
+	if err != nil {
+		t.Fatalf("send after delivery: %v, stdout = %q", err, out)
+	}
+	messages, err := remoteStore.Messages("worker")
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("remote messages = %+v, %v", messages, err)
+	}
+	if want := messages[0].Short + "\n"; !strings.HasPrefix(string(out), want) {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+}
+
+func TestRemoteSendWarnsWhenRepliesMayNotArrive(t *testing.T) {
+	for _, command := range []string{"send", "ask", "reply"} {
+		for _, step := range []string{"enroll", "start"} {
+			for _, format := range []string{"text", "json"} {
+				t.Run(command+"/"+step+"/"+format, func(t *testing.T) {
+					remote, _ := newTestApp(t, false)
+					remoteStore, err := remote.store()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := remoteStore.Register(store.Agent{ID: "worker"}); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("RECADO_TEST_REMOTE", "1")
+					t.Setenv("RECADO_STATE_DIR", remote.Root)
+					t.Setenv("RECADO_ADDR", "manager")
+					local, _ := newTestApp(t, false)
+					local.Machines = remoteTestRegistry(t)
+					args := []string{command, "rpi/worker", "hello"}
+					if command == "reply" {
+						svc, err := local.service()
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := svc.Store.Register(store.Agent{ID: "manager"}); err != nil {
+							t.Fatal(err)
+						}
+						question, err := envelope.New(addr.Address{Machine: "rpi", Agent: "worker"}, addr.Local("manager"), envelope.KindQuestion, "question", nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err := svc.Deliver(question); err != nil {
+							t.Fatal(err)
+						}
+						args[1] = question.ID
+					}
+					if format == "json" {
+						args = append(args, "--json")
+					}
+					relayDir := filepath.Join(local.Root, "relay")
+					var cause string
+					if step == "enroll" {
+						// A file where the relay directory belongs stops enrollment.
+						if err := os.MkdirAll(local.Root, 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(relayDir, nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+						cause = relayDir
+					} else {
+						cause = "relay startup failed"
+						local.startRelay = func(string) error { return errors.New(cause) }
+					}
+
+					failed, warning, err := execStreams(t, local, "", args...)
+					if err != nil {
+						t.Fatalf("%s after delivery: %v", command, err)
+					}
+					for _, want := range []string{"warning: message delivered", "replies from rpi may not arrive by themselves", cause} {
+						if !strings.Contains(warning, want) {
+							t.Errorf("stderr = %q, want %q", warning, want)
+						}
+					}
+
+					if step == "enroll" {
+						if err := os.Remove(relayDir); err != nil {
+							t.Fatal(err)
+						}
+					}
+					var started []string
+					local.startRelay = func(machine string) error {
+						started = append(started, machine)
+						return nil
+					}
+					succeeded, quiet, err := execStreams(t, local, "", args...)
+					if err != nil || strings.Contains(quiet, "warning") {
+						t.Fatalf("full success: stderr = %q, error = %v", quiet, err)
+					}
+					messages, err := remoteStore.Messages("worker")
+					if err != nil || len(messages) != 2 {
+						t.Fatalf("remote messages = %+v, %v; want both delivered", messages, err)
+					}
+					anonymous := func(out string, m store.Message) string {
+						return strings.NewReplacer(m.Envelope.ID, "ID", m.Short, "SHORT").Replace(out)
+					}
+					if got, want := anonymous(failed, messages[0]), anonymous(succeeded, messages[1]); got != want || got == "" {
+						t.Errorf("stdout = %q, want what a full success prints: %q", got, want)
+					}
+					data, err := os.ReadFile(filepath.Join(relayDir, "rpi.senders"))
+					if err != nil || string(data) != "manager\n" || !reflect.DeepEqual(started, []string{"rpi"}) {
+						t.Fatalf("after success: senders = %q, started = %v, error = %v", data, started, err)
+					}
+				})
+			}
+		}
 	}
 }
 

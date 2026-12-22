@@ -450,6 +450,15 @@ func LockFile(path string, flag, how int) (*os.File, error) {
 	return f, nil
 }
 
+// HasMailbox reports whether id has a mailbox, without creating one.
+func (s *Store) HasMailbox(id string) (bool, error) {
+	_, err := os.Stat(filepath.Join(s.root, "mail", id))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s *Store) mailboxDir(id string) (string, error) {
 	if !addr.ValidID(id) {
 		return "", fmt.Errorf("bad agent id %q", id)

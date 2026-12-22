@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"syscall"
@@ -10,8 +11,22 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
+// EnrollError says a message was delivered, but enrolling its Sender or
+// starting the Relay that brings replies back failed.
+type EnrollError struct {
+	Machine string
+	Err     error
+}
+
+func (e *EnrollError) Error() string {
+	return fmt.Sprintf("message delivered, but replies from %s may not arrive by themselves: %v", e.Machine, e.Err)
+}
+
+func (e *EnrollError) Unwrap() error { return e.Err }
+
 // Send delivers env and, for an outward remote route, enrolls its Sender.
-// If enrollment fails, delivery has already succeeded and the error is returned.
+// If only enrollment fails, the Result is that of the delivery and the error is
+// an *EnrollError.
 func (r Relay) Send(env envelope.Envelope) (deliver.Result, error) {
 	return r.enroll(r.Delivery.Deliver(env))
 }
@@ -28,7 +43,7 @@ func (r Relay) enroll(res deliver.Result, err error) (deliver.Result, error) {
 	to := res.Message.Envelope.To
 	if !to.IsLocal() && !to.Upstream {
 		if err = r.Enroll(to.Machine, res.Message.Envelope.From.Agent); err != nil {
-			return deliver.Result{}, err
+			return res, &EnrollError{Machine: to.Machine, Err: err}
 		}
 	}
 	return res, nil

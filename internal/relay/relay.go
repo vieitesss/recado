@@ -318,7 +318,9 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 		}
 		enrolled = true
 		a, err := st.Lookup(id)
-		if errors.Is(err, store.ErrUnknownAgent) {
+		// A Sender with no entry or a damaged one is not live.
+		var damaged *store.DamagedError
+		if errors.Is(err, store.ErrUnknownAgent) || errors.As(err, &damaged) {
 			continue
 		}
 		if err != nil {

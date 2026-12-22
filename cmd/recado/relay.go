@@ -51,8 +51,8 @@ func (a *app) relay() (relay.Relay, error) {
 }
 
 func (a *app) enrollMachineForCaller(machine string) {
-	self, ok, err := envAddr()
-	if err != nil || !ok || !self.IsLocal() {
+	self, err := a.whoami()
+	if err != nil || !self.IsLocal() {
 		return
 	}
 	svc, err := a.service()
