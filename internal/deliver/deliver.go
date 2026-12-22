@@ -74,39 +74,32 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (Result, error
 	if err != nil {
 		return Result{}, err
 	}
-	if err := s.Store.Append(id, env); err != nil {
-		return Result{}, err
-	}
-	res := Result{Message: store.Message{Envelope: env, State: store.StateStored}, Gone: !agent.Live()}
 	h, ok := s.Harnesses.Lookup(agent.Harness)
-	if ok && agent.Live() && (h.QueuesWhileBusy() || agent.State == store.AgentIdle) {
-		claimed, err := s.Store.Mailbox(id, store.MailboxOptions{StoredOnly: true, Claim: true})
-		if err == nil {
-			pushed, rest := s.push(agent, h, claimed)
-			if err := s.release(id, rest); err != nil {
-				return Result{}, err
-			}
-			for _, msg := range pushed {
-				if msg.Envelope.ID == env.ID {
-					res.Pushed = true
-					res.Message.State = store.StateQueued
-					res.Message.Short = msg.Short
-					return res, nil
-				}
-			}
-			msg, err := s.Store.Resolve(id, env.ID)
-			if err != nil {
-				return Result{}, err
-			}
-			res.Message = msg
-			return res, nil
-		}
-	}
-	short, err := s.Store.ShortID(id, env.ID)
+	live := agent.Live()
+	got, err := s.Store.Append(id, env, ok && live && (h.QueuesWhileBusy() || agent.State == store.AgentIdle))
 	if err != nil {
 		return Result{}, err
 	}
-	res.Message.Short = short
+	res := Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: store.StateStored}, Gone: !live}
+	if !got.ClaimRecorded {
+		return res, nil
+	}
+	pushed, rest := s.push(agent, h, got.Claimed)
+	released, err := s.release(id, rest)
+	if err != nil {
+		return Result{}, err
+	}
+	for _, msg := range pushed {
+		if msg.Envelope.ID == env.ID {
+			res.Pushed = true
+			res.Message.State = store.StateQueued
+			return res, nil
+		}
+	}
+	res.Message = got.Message
+	if state, ok := released[got.Message.Envelope.ID]; ok {
+		res.Message.State = state
+	}
 	return res, nil
 }
 
@@ -121,14 +114,13 @@ func (s *Service) push(agent store.Agent, h harness.Harness, msgs []store.Messag
 	return pushed, nil
 }
 
-func (s *Service) release(id string, msgs []store.Message) error {
-	var first error
-	for _, msg := range msgs {
-		if err := s.Store.Release(id, msg.Envelope.ID); err != nil && first == nil {
-			first = err
-		}
+// release returns msgs to stored and reports the state each has now.
+func (s *Service) release(id string, msgs []store.Message) (map[string]store.MessageState, error) {
+	ids := make([]string, len(msgs))
+	for i, msg := range msgs {
+		ids[i] = msg.Envelope.ID
 	}
-	return first
+	return s.Store.Release(id, ids...)
 }
 
 // Reply answers the message query in from's mailbox. The answer goes to that
@@ -178,7 +170,7 @@ func (s *Service) drainLocked(id string) (drainResult, error) {
 		return drainResult{Stored: msgs}, nil
 	}
 	pushed, rest := s.push(agent, h, msgs)
-	if err := s.release(id, rest); err != nil {
+	if _, err := s.release(id, rest); err != nil {
 		return drainResult{}, err
 	}
 	return drainResult{Pushed: pushed}, nil

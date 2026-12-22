@@ -126,7 +126,7 @@ func TestDeliverReturnsMailboxShortIDWithBacklogCollision(t *testing.T) {
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	older := f.env(t, "asker", "worker", envelope.KindMessage, "older", nil)
 	older.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y4V6T7"
-	if err := f.st.Append("worker", older); err != nil {
+	if _, err := f.st.Append("worker", older, false); err != nil {
 		t.Fatal(err)
 	}
 	newer := f.env(t, "asker", "worker", envelope.KindMessage, "newer", nil)
@@ -181,7 +181,7 @@ func TestDrainDeliversStoredMessagesInOrder(t *testing.T) {
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
 
 	for _, body := range []string{"first", "second"} {
-		if err := f.st.Append("worker", f.env(t, "asker", "worker", envelope.KindMessage, body, nil)); err != nil {
+		if _, err := f.st.Append("worker", f.env(t, "asker", "worker", envelope.KindMessage, body, nil), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -294,7 +294,7 @@ func TestConcurrentDrainsClaimEachMessageOnce(t *testing.T) {
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	for range 10 {
 		env := f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil)
-		if err := f.st.Append("worker", env); err != nil {
+		if _, err := f.st.Append("worker", env, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -373,11 +373,11 @@ func TestRepliesReachTheRightAsker(t *testing.T) {
 	}
 
 	for _, asker := range []string{"asker-a", "asker-b"} {
-		short, err := f.st.ShortID("worker", questions[asker].ID)
+		msg, err := f.st.Resolve("worker", questions[asker].ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := f.svc.Reply(addr.Local("worker"), short, "answer for "+asker)
+		res, err := f.svc.Reply(addr.Local("worker"), msg.Short, "answer for "+asker)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -428,7 +428,7 @@ func TestDeliverPushesOlderStoredMessagesFirst(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	older := f.env(t, "asker", "worker", envelope.KindMessage, "older", nil)
-	if err := f.st.Append("worker", older); err != nil {
+	if _, err := f.st.Append("worker", older, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.SetState("worker", store.AgentIdle); err != nil {
@@ -634,7 +634,7 @@ func TestDrainReportsEachMessageItHandedOver(t *testing.T) {
 		if body == "second" {
 			second = env.ID
 		}
-		if err := f.st.Append("worker", env); err != nil {
+		if _, err := f.st.Append("worker", env, false); err != nil {
 			t.Fatal(err)
 		}
 	}

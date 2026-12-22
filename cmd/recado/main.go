@@ -291,7 +291,7 @@ func (a *app) target(as string) (addr.Address, error) {
 
 func (a *app) registry(h harness.Harness, id string) store.Agent {
 	cwd, _ := os.Getwd()
-	ag := store.Agent{
+	return store.Agent{
 		ID:         id,
 		Harness:    h.Name(),
 		PID:        agentPID(),
@@ -302,12 +302,6 @@ func (a *app) registry(h harness.Harness, id string) store.Agent {
 		Name:       store.DeriveName(cwd),
 		Started:    time.Now().UTC(),
 	}
-	if ag.RexSession == "" && ag.RexBlock != "" {
-		if s, ok := a.rexBlockSession(ag.RexBlock); ok {
-			ag.RexSession = s.ID
-		}
-	}
-	return ag
 }
 
 func agentPID() int {
