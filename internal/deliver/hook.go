@@ -55,11 +55,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 				return err
 			}
 		}
-		register := s.Store.Register
-		if plan.KeepSession {
-			register = s.reregister
-		}
-		if err := register(agent); err != nil {
+		if err := s.register(agent, plan.KeepSession); err != nil {
 			return err
 		}
 		if err := s.retirePrior(agent); err != nil {
@@ -187,9 +183,11 @@ func (s *Service) retirePrior(agent store.Agent) error {
 	return s.Store.RetireOthers(agent.PID, agent.Harness, agent.ID)
 }
 
-// reregister registers a session that goes on: its entry names the process and
-// endpoint it has now, and keeps the state it had recorded.
-func (s *Service) reregister(agent store.Agent) error {
+// register records the session that just started. Messages still queued for an
+// earlier process return to stored first, so that a crash in between is
+// repaired by the next start. A session that goes on keeps the state it had
+// recorded.
+func (s *Service) register(agent store.Agent, goesOn bool) error {
 	release, err := s.Store.LockDelivery(agent.ID)
 	if err != nil {
 		return err
@@ -198,7 +196,14 @@ func (s *Service) reregister(agent store.Agent) error {
 	old, err := s.Store.Lookup(agent.ID)
 	switch {
 	case err == nil:
-		agent.State, agent.StateTS = old.State, old.StateTS
+		if goesOn {
+			agent.State, agent.StateTS = old.State, old.StateTS
+		}
+		if old.ReplacedBy(agent.PID) {
+			if err := s.Store.ReleaseQueued(agent.ID); err != nil {
+				return err
+			}
+		}
 	case !errors.Is(err, store.ErrUnknownAgent):
 		return err
 	}
