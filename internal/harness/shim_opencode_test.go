@@ -230,7 +230,27 @@ func TestOpenCodePluginRefusesAFrameForAnUnknownSession(t *testing.T) {
 	}
 }
 
-func TestOpenCodePluginIgnoresAForeignHarnessAddress(t *testing.T) {
+func TestNestedOpenCodeSessionLeavesItsParentAlone(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, run := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	parentUntouched := nestedParent(t, state, "opencode", run)
+
+	got := runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "backlog",
+		"RECADO_HARNESS":   "opencode",
+		"RECADO_ADDR":      "boss",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	if prompts, _ := got["prompts"].([]any); len(prompts) != 0 {
+		t.Errorf("the nested session received %v, want none of the parent's messages", prompts)
+	}
+	parentUntouched()
+}
+
+func TestOpenCodePluginIgnoresAnInheritedAddress(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		harness string
@@ -238,7 +258,7 @@ func TestOpenCodePluginIgnoresAForeignHarnessAddress(t *testing.T) {
 	}{
 		{"foreign harness", "pi", "ses_a"},
 		{"launcher without harness", "", "boss"},
-		{"launcher with opencode harness", "opencode", "boss"},
+		{"parent opencode session", "opencode", "ses_a"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := map[string]string{

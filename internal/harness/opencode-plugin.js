@@ -25,8 +25,10 @@ function deriveID(sessionID) {
 	return id || `opencode-${process.pid}`
 }
 
+// RECADO_ADDR alone is a launcher naming this process. Beside RECADO_HARNESS,
+// even "opencode", it was exported by the parent session that spawned it.
 function launcherID() {
-	if (process.env.RECADO_HARNESS && process.env.RECADO_HARNESS !== "opencode") return ""
+	if (process.env.RECADO_HARNESS) return ""
 	const raw = process.env.RECADO_ADDR
 	if (!raw) return ""
 	const id = raw.slice(raw.lastIndexOf("/") + 1)

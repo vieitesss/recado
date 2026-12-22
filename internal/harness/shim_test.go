@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vieitesss/recado/internal/store"
 )
 
 func TestMain(m *testing.M) {
@@ -267,53 +269,104 @@ func TestPiExtensionKeepsTheLauncherAddressOutOfTheDerivedIDs(t *testing.T) {
 	})
 
 	t.Run("the launcher's address outlives every session", func(t *testing.T) {
-		for _, marker := range []string{"", "pi"} {
+		got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{
+			"SCENARIO":    "identity",
+			"RECADO_ADDR": "recado://local/boss",
+		}, 60*time.Second)
+		for _, name := range []string{"first", "second"} {
+			if got[name] != "boss" {
+				t.Errorf("the %s session address = %v, want the launcher's boss", name, got[name])
+			}
+		}
+	})
+
+	t.Run("an address inherited from a parent session is ignored", func(t *testing.T) {
+		for _, marker := range []string{"claude", "pi"} {
 			t.Run("marker="+marker, func(t *testing.T) {
-				env := map[string]string{
-					"SCENARIO":    "identity",
-					"RECADO_ADDR": "recado://local/boss",
-				}
-				if marker != "" {
-					env["RECADO_HARNESS"] = marker
-				}
-				got := runShim(t, "recado.ts", Extension(), piRunner, env, 60*time.Second)
-				for _, name := range []string{"first", "second"} {
-					if got[name] != "boss" {
-						t.Errorf("the %s session address = %v, want the launcher's boss", name, got[name])
+				got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{
+					"SCENARIO":       "identity",
+					"RECADO_HARNESS": marker,
+					"RECADO_ADDR":    "recado://local/parent-boss",
+				}, 60*time.Second)
+				for name, want := range map[string]string{"first": "first-session", "second": "second-session"} {
+					if got[name] != want {
+						t.Errorf("the %s session address = %v, want %q", name, got[name], want)
 					}
 				}
 			})
 		}
 	})
+}
 
-	t.Run("an address inherited from another harness is ignored", func(t *testing.T) {
-		got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{
-			"SCENARIO":       "identity",
-			"RECADO_HARNESS": "claude",
-			"RECADO_ADDR":    "recado://local/parent-boss",
-		}, 60*time.Second)
-		for name, want := range map[string]string{"first": "first-session", "second": "second-session"} {
-			if got[name] != want {
-				t.Errorf("the %s session address = %v, want %q", name, got[name], want)
-			}
+// nestedParent registers a live parent session of harness with a message
+// waiting. The returned check fails the test if its entry or mailbox changed.
+func nestedParent(t *testing.T, state, harness string, run func(string, string, ...string) string) func() {
+	t.Helper()
+	run("boss", harness, "hook", harness, "session-start")
+	short := strings.Fields(run("sender", harness, "send", "boss", "for the parent"))[0]
+	st, err := store.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.Lookup("boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := run("sender", harness, "status", short)
+	return func() {
+		t.Helper()
+		after, err := st.Lookup("boss")
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
+		if after != before {
+			t.Errorf("the parent's entry after the nested session = %+v, want %+v", after, before)
+		}
+		if got := run("sender", harness, "status", short); got != status {
+			t.Errorf("the parent's message after the nested session = %q, want %q", got, status)
+		}
+	}
+}
+
+func TestNestedPiSessionLeavesItsParentAlone(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, run := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	parentUntouched := nestedParent(t, state, "pi", run)
+
+	got := runShimIn(t, root, "recado.ts", Extension(), piRunner, map[string]string{
+		"SCENARIO":         "backlog",
+		"RECADO_HARNESS":   "pi",
+		"RECADO_ADDR":      "boss",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 10*time.Second)
+	if sends, _ := got["sends"].([]any); len(sends) != 0 {
+		t.Errorf("the nested session received %v, want none of the parent's messages", sends)
+	}
+	parentUntouched()
 }
 
 func TestPiExtensionReloadKeepsLauncherAndSessionAddressesSeparate(t *testing.T) {
 	for _, c := range []struct {
-		name     string
-		launcher string
-		first    string
-		second   string
+		name    string
+		address string
+		harness string
+		first   string
+		second  string
 	}{
-		{"derived", "", "first-session", "second-session"},
-		{"launcher", "recado://local/boss", "boss", "boss"},
+		{"derived", "", "", "first-session", "second-session"},
+		{"launcher", "recado://local/boss", "", "boss", "boss"},
+		{"nested", "recado://local/boss", "pi", "first-session", "second-session"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := map[string]string{"SCENARIO": "reload-identity"}
-			if c.launcher != "" {
-				env["RECADO_ADDR"] = c.launcher
+			if c.address != "" {
+				env["RECADO_ADDR"] = c.address
+			}
+			if c.harness != "" {
+				env["RECADO_HARNESS"] = c.harness
 			}
 			got := runShim(t, "recado.ts", Extension(), piRunner, env, 10*time.Second)
 			for name, want := range map[string]string{"first": c.first, "afterReload": c.first, "second": c.second} {
