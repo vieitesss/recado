@@ -26,7 +26,7 @@ func TestBusyThreadsHelper(t *testing.T) {
 	for range busyThreads {
 		go func() {
 			runtime.LockOSThread()
-			for {
+			for n := 0; ; n++ {
 			}
 		}()
 	}
