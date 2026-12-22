@@ -18,12 +18,13 @@ import (
 
 const piTimeout = 2 * time.Second
 
-// minPiVersion is the first Pi release whose extension API both starts a turn
-// when idle and queues a follow-up in the middle of a turn.
+// minPiVersion is the oldest Pi recado accepts. Its extension API starts a turn
+// when idle and steers a running one.
 const minPiVersion = "1.2.0"
 
 // Pi is the Pi adapter: an extension inside the Pi process listens on a unix
-// socket, and turns each line it receives into a user turn.
+// socket, and turns each line it receives into a user message: a new turn when
+// Pi is idle, part of the running turn when it is busy.
 type Pi struct {
 	// Home is where the user's .pi lives; empty means the real home directory.
 	Home string
@@ -31,8 +32,9 @@ type Pi struct {
 
 func (p *Pi) Name() string { return "pi" }
 
-// QueuesWhileBusy reports Pi's promise: an extension message sent mid-turn is
-// queued and delivered as its own user turn once the running turn ends.
+// QueuesWhileBusy reports that recado may push to Pi mid-turn: the extension
+// sends the message as steer, so Pi holds it until the current assistant turn's
+// tool calls finish and adds it to the run before the next model call.
 func (p *Pi) QueuesWhileBusy() bool { return true }
 
 // SingleSession reports that Pi opens /new and /resume as a new session id in
@@ -108,7 +110,7 @@ func Extension() []byte {
 // the text the agent should read and the message id by which the extension
 // knows a repeat, and waits for the extension's answer. Pi's
 // extension API does not confirm admission: an acceptance means the extension
-// attempted a follow-up, not that the session took it or answered it.
+// attempted the send, not that the session took it or answered it.
 func (p *Pi) Push(agent store.Agent, msg Outgoing) error {
 	if agent.Endpoint == "" {
 		return errors.New("pi: the registry entry has no socket endpoint")
@@ -121,7 +123,7 @@ func (p *Pi) Push(agent store.Agent, msg Outgoing) error {
 	if err := conn.SetWriteDeadline(time.Now().Add(piTimeout)); err != nil {
 		return err
 	}
-	line, err := json.Marshal(followUp{ID: msg.Envelope.ID, Text: msg.Text})
+	line, err := json.Marshal(pushLine{ID: msg.Envelope.ID, Text: msg.Text})
 	if err != nil {
 		return err
 	}
@@ -131,7 +133,7 @@ func (p *Pi) Push(agent store.Agent, msg Outgoing) error {
 	return awaitAck(conn, piTimeout, "pi")
 }
 
-type followUp struct {
+type pushLine struct {
 	ID   string `json:"id,omitempty"`
 	Text string `json:"text"`
 }
