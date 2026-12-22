@@ -229,3 +229,59 @@ func TestSkillStatusReportsOutdatedClaudeHooks(t *testing.T) {
 		wantOutdatedClaudeHooks(t, a, settings)
 	})
 }
+
+// countedClaude puts on PATH a claude that records each run in the returned file.
+func countedClaude(t *testing.T, version string) string {
+	t.Helper()
+	bin := t.TempDir()
+	runs := filepath.Join(bin, "runs")
+	script := "#!/bin/sh\necho run >>'" + runs + "'\necho '" + version + " (Claude Code)'\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	return runs
+}
+
+func claudeRuns(t *testing.T, runs string) int {
+	t.Helper()
+	data, err := os.ReadFile(runs)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "run\n")
+}
+
+func TestSkillRemoveDoesNotRunClaude(t *testing.T) {
+	a, settings := claudeApp(t)
+	writeSettings(t, settings, userEndHooks)
+	mustExec(t, a, "", "skill", "setup")
+	runs := countedClaude(t, "2.1.224")
+
+	mustExec(t, a, "", "skill", "remove")
+
+	want := map[string][]string{
+		"StopFailure": {"~/.claude/hooks/alert"},
+		"Interrupt":   {"~/.claude/hooks/log"},
+	}
+	if got := installedCommands(t, settings); !reflect.DeepEqual(got, want) {
+		t.Errorf("commands after remove = %v, want %v", got, want)
+	}
+	if n := claudeRuns(t, runs); n != 0 {
+		t.Errorf("claude ran %d times, want none", n)
+	}
+}
+
+func TestSkillStatusReadsTheClaudeVersionOnce(t *testing.T) {
+	a, _ := claudeApp(t)
+	mustExec(t, a, "", "skill", "setup")
+	runs := countedClaude(t, "2.1.335")
+	// Each command is its own process, with its own harnesses.
+	a.Harnesses = harness.Set{&harness.Claude{Home: os.Getenv("HOME")}}
+
+	mustExec(t, a, "", "skill", "status")
+
+	if n := claudeRuns(t, runs); n != 1 {
+		t.Errorf("claude ran %d times, want once", n)
+	}
+}
