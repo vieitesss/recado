@@ -45,8 +45,8 @@ type HookPlan struct {
 	AgentID    string // fallback when neither RECADO_ADDR nor the harness's own session signal names it
 	Configure  func(*store.Agent) error
 	KeepStored bool // release messages a session start cannot hand over
-	// KeepSession marks a session-start of a session that goes on: its entry,
-	// if it has one, and its mailbox stay as they are.
+	// KeepSession marks a session-start of a session that goes on: its recorded
+	// state, if it has one, and its mailbox stay as they are.
 	KeepSession bool
 	HoldTurn    bool // claim unread messages without pushing; response hands them over
 	StayBusy    bool // the turn ended without the session becoming pushable

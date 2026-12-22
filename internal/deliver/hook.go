@@ -52,16 +52,18 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 				return err
 			}
 		}
+		register := s.Store.Register
 		if plan.KeepSession {
-			// Configure ran for the environment it exports.
-			err = s.ensureHookAgent(agent, nil)
-			break
+			register = s.reregister
 		}
-		if err := s.Store.Register(agent); err != nil {
+		if err := register(agent); err != nil {
 			return err
 		}
 		if err := s.retirePrior(agent); err != nil {
 			return err
+		}
+		if plan.KeepSession {
+			break
 		}
 		drained, err = s.drain(id)
 		if err == nil && plan.KeepStored && len(drained.Stored) > 0 {
@@ -180,6 +182,24 @@ func (s *Service) retirePrior(agent store.Agent) error {
 		return nil
 	}
 	return s.Store.RetireOthers(agent.PID, agent.Harness, agent.ID)
+}
+
+// reregister registers a session that goes on: its entry names the process and
+// endpoint it has now, and keeps the state it had recorded.
+func (s *Service) reregister(agent store.Agent) error {
+	release, err := s.Store.LockDelivery(agent.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	old, err := s.Store.Lookup(agent.ID)
+	switch {
+	case err == nil:
+		agent.State, agent.StateTS = old.State, old.StateTS
+	case !errors.Is(err, store.ErrUnknownAgent):
+		return err
+	}
+	return s.Store.Register(agent)
 }
 
 func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent) error) error {
