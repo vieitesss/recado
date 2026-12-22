@@ -173,10 +173,10 @@ recado skill remove    # remove the skill, shims and hooks
 rm "$(command -v recado)"
 ```
 
-`recado skill setup` also restarts every running relay with the new binary, after
-any push in progress, so no reply is lost in the switch. A relay it cannot stop
-is left running, with a warning that says how to stop it. Run it yourself after
-installing by hand.
+`recado skill setup` also restarts every running relay of its state directory
+with the new binary, after any push the relay has in progress, so no reply is
+lost in the switch. A relay it cannot stop is left running, with a warning that
+says how to stop it. Run it yourself after installing by hand.
 
 State lives in `${XDG_STATE_HOME:-~/.local/state}/recado` (override with
 `RECADO_STATE_DIR`); delete it to forget every agent and message.

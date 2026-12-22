@@ -687,7 +687,7 @@ func TestSetupKeepsRelayOfRemovedMachine(t *testing.T) {
 // none is left.
 func TestUpdateHelpSaysWhatSetupDoesToRelays(t *testing.T) {
 	a, _ := newTestApp(t, false)
-	for _, command := range [][]string{{"skill", "setup"}, {"update"}} {
+	for _, command := range [][]string{{"skill"}, {"update"}} {
 		out, err := exec(t, a, "", append(command, "--help")...)
 		if err != nil {
 			t.Fatal(err)

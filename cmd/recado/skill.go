@@ -24,7 +24,7 @@ as Pi's extension, and the hook entries Claude Code needs, merged into its own
 settings file without touching the rest of it.
 
 Setup also restarts every running relay of this state directory with this
-binary, after any push in progress. A relay it cannot stop is left running,
+binary, after any push it has in progress. A relay it cannot stop is left running,
 with a warning that says how to stop it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

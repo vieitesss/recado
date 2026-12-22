@@ -27,8 +27,10 @@ func (a *app) newUpdateCmd() *cobra.Command {
 		Aliases: []string{"upgrade"},
 		Short:   "Install the latest recado and refresh its skill and shims",
 		Long: `Install the latest recado over the running binary, then run "recado skill setup"
-with the new binary so the skill stubs, shims and hooks match it and no relay
-keeps running the old one.
+with the new binary, so the skill stubs, shims and hooks match it. Setup also
+restarts every running relay of this state directory with that binary, after
+any push it has in progress. A relay it cannot stop is left running, with a
+warning that says how to stop it.
 
 The install command is $RECADO_INSTALL_CMD, else the install script at
 ` + installURL + `. It runs with RECADO_INSTALL_DIR set to the running
