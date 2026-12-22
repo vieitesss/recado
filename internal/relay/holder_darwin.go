@@ -34,6 +34,16 @@ func processArgs(pid int) ([]string, bool) {
 	return parseProcArgs(data)
 }
 
+// sstop is SSTOP of <sys/proc.h>, which x/sys/unix does not have.
+const sstop = 4
+
+// threadsStopped reports whether process pid is stopped, as by SIGSTOP: macOS
+// gives one state for the whole process.
+func threadsStopped(pid int) (bool, error) {
+	proc, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	return err == nil && proc.Proc.P_stat == sstop, nil
+}
+
 // holdsLock reports whether process pid has lockPath open. macOS does not say
 // which of a file's openers holds its flock, so the caller's other checks (the
 // lock is held, the command is this machine's relay, and only one process is

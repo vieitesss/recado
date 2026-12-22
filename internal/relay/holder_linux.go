@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
@@ -28,6 +29,35 @@ func processArgs(pid int) ([]string, bool) {
 		return nil, false
 	}
 	return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00"), true
+}
+
+// threadsStopped reports whether every thread of process pid is stopped, as by
+// SIGSTOP. It looks twice: a thread may be created while the first look reads.
+func threadsStopped(pid int) (bool, error) {
+	tasks := "/proc/" + strconv.Itoa(pid) + "/task"
+	for range 2 {
+		threads, err := os.ReadDir(tasks)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, thread := range threads {
+			data, err := os.ReadFile(tasks + "/" + thread.Name() + "/stat")
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+				continue // ended since it was listed
+			}
+			if err != nil {
+				return false, err
+			}
+			// The state follows the command, which is in parentheses.
+			if !bytes.HasPrefix(data[bytes.LastIndexByte(data, ')')+1:], []byte(" T ")) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // holdsLock reports whether process pid holds the exclusive flock on lockPath,

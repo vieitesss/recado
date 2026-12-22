@@ -26,6 +26,7 @@ const (
 	defaultStopWait = 30 * time.Second
 	startWait       = 10 * time.Second
 	identifyWait    = time.Second
+	freezeWait      = time.Second
 	replacePoll     = 5 * time.Millisecond
 )
 
@@ -229,8 +230,8 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 			thaw()
 		}
 	}()
-	if errors.Is(err, syscall.ESRCH) {
-		return running, nil
+	if errors.Is(err, syscall.ESRCH) || errors.Is(err, errTimeout) {
+		return running, nil // thawed, to look again
 	} else if err != nil {
 		return running, fmt.Errorf("stop process %d: %w", pid, err)
 	}
@@ -260,12 +261,15 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 	return killed, nil
 }
 
-// freeze stops process pid. thaw lets it go on, and is never nil.
+// freeze stops process pid and returns once none of it can run: kill returns
+// while threads are still running. thaw lets it go on, and is never nil. The
+// error is errTimeout if it has not stopped within freezeWait.
 func freeze(pid int) (thaw func(), err error) {
 	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
 		return func() {}, err
 	}
-	return func() { _ = syscall.Kill(pid, syscall.SIGCONT) }, nil
+	thaw = func() { _ = syscall.Kill(pid, syscall.SIGCONT) }
+	return thaw, waitFor(freezeWait, func() (bool, error) { return threadsStopped(pid) })
 }
 
 // deferInterrupts holds back SIGINT, SIGTERM and SIGHUP until the returned

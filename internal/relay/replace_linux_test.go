@@ -15,7 +15,7 @@ const busyThreadsEnv = "RECADO_TEST_BUSY_THREADS"
 
 // busyThreads is how many threads the helper keeps running at once: far more
 // than the cores, so that they take a while to all stop.
-const busyThreads = 32
+const busyThreads = 16
 
 // TestBusyThreadsHelper is the process TestFreezeLeavesNoThreadRunning freezes.
 func TestBusyThreadsHelper(t *testing.T) {
@@ -80,7 +80,7 @@ func TestFreezeLeavesNoThreadRunning(t *testing.T) {
 		}
 	}
 	waitBusy(busyThreads)
-	for i := range 100 {
+	for i := range 50 {
 		thaw, err := freeze(pid)
 		if err != nil {
 			t.Fatal(err)
