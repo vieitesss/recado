@@ -135,11 +135,14 @@ func (r Relay) Forget(machine string) error {
 	return nil
 }
 
+// removeFile is replaced by a test that looks at the lock during a removal.
+var removeFile = os.Remove
+
 // removeSaved deletes what a Relay saved of its place in the outbox. The cursor
 // goes first: an outbox id without one skips nothing.
 func removeSaved(cursor, id string) error {
 	for _, path := range []string{cursor, id} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}

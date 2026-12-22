@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
@@ -43,6 +45,36 @@ func TestNoticeInFlight(t *testing.T) {
 		if got, err := r.noticeInFlight(base); err != nil || got != tc.want {
 			t.Errorf("%s: noticeInFlight = %t, %v; want %t", name, got, err, tc.want)
 		}
+	}
+}
+
+// A Relay that started before the removals would read the old cursor.
+func TestForgetDeletesUnderTheInstanceLock(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{base + ".cursor", base + ".outbox-id"} {
+		if err := os.WriteFile(path, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { removeFile = os.Remove })
+	var removed []string
+	removeFile = func(path string) error {
+		if held, err := lockHeld(base + ".lock"); err != nil || !held {
+			t.Errorf("removing %s: lock held = %t, %v; want held", filepath.Base(path), held, err)
+		}
+		removed = append(removed, filepath.Base(path))
+		return os.Remove(path)
+	}
+
+	if err := (Relay{Delivery: &deliver.Service{Store: st}}).Forget("rpi"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"rpi.cursor", "rpi.outbox-id"}; !slices.Equal(removed, want) {
+		t.Errorf("removed %q, want %q", removed, want)
 	}
 }
 
