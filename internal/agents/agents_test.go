@@ -34,8 +34,15 @@ func hermetic(t *testing.T) *store.Store {
 // stubRex puts on PATH a rex that runs body, a shell script.
 func stubRex(t *testing.T, body string) {
 	t.Helper()
+	stubCommand(t, "rex", body)
+}
+
+// stubCommand makes name, running the shell script body, the only command on
+// PATH.
+func stubCommand(t *testing.T, name, body string) {
+	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "rex"), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
@@ -68,6 +75,9 @@ func list(t *testing.T, l agents.Lister, machine string, withGone bool) map[stri
 	}
 	byID := map[string]agents.Agent{}
 	for _, a := range listed {
+		if _, ok := byID[a.ID]; ok {
+			t.Fatalf("%s is listed twice: %+v", a.ID, listed)
+		}
 		byID[a.ID] = a
 	}
 	return byID
@@ -216,6 +226,18 @@ func TestListRejectsAnInvalidRemoteResponse(t *testing.T) {
 
 func TestListReadsTheConfiguredMachinesByDefault(t *testing.T) {
 	hermetic(t)
+	stubCommand(t, "docker", `echo '{"agents":[{"id":"sub-1","live":true}]}'`)
+	configured := &machine.Registry{
+		Path:  filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "recado", "machines.toml"),
+		Kinds: machine.DefaultKinds(),
+	}
+	if err := configured.Add("box", "docker", "box"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := list(t, agents.Lister{}, "box", false)["sub-1"]; got.Address != "recado://box/sub-1" {
+		t.Errorf("sub-1 = %+v, want it listed through the configured machine box", got)
+	}
 	_, _, err := agents.Lister{}.List("nas", false)
 	if !errors.Is(err, machine.ErrUnknownMachine) {
 		t.Fatalf("List(nas) = %v, want machine.ErrUnknownMachine from the default registry", err)
