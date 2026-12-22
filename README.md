@@ -60,7 +60,11 @@ recado agents --state idle          # only live agents that are idle (or busy)
 
 `recado agents` also shows each agent's name: the repository or directory its
 session started in. You can send to a name instead of an id when it names one
-live agent; if several match, recado lists them and exits 2.
+live agent, or to the first or last 4 or more characters of an id. One live
+match wins over any number of gone ones; if several live agents match, or
+several gone ones and no live one, recado lists them and exits 2. If one agent's
+registry file cannot be read, `recado agents` warns about it and the other
+agents keep working.
 
 Agents use three commands:
 
@@ -126,7 +130,9 @@ recado must be installed on both ends. Only your side runs commands, so it
 works into containers and behind NAT: replies from `rpi` are pulled back by a
 relay that starts for every configured machine when a local agent session
 starts (or when a machine is added during a live session), not only after a
-send, and runs while that local agent is alive. The registry is
+send, and runs while that local agent is alive. If a message is delivered but
+the relay cannot be set up, `send` and `reply` still succeed and warn that
+replies from that machine may not arrive by themselves. The registry is
 `${XDG_CONFIG_HOME:-~/.config}/recado/machines.toml`.
 
 For an ssh machine the remote must accept ssh from the machine that configured
@@ -158,7 +164,9 @@ success, `1` failure, `2` usage error or unknown address.
 
 - `recado inbox [--peek] --as ID` lists an agent's mailbox and `recado status
   ID` prints a message's delivery state (`stored`, `queued`, `read`). Both are
-  for recovery and debugging; delivery never needs them.
+  for recovery and debugging; delivery never needs them. `inbox --as` takes a
+  registered agent, an existing mailbox or your own id; anything else is an
+  unknown address.
 
 `recado <command> --help` documents the rest. Design decisions and their
 reasons are in [docs/adr](docs/adr); the vocabulary is in

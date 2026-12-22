@@ -6,11 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/relay"
 )
 
 func (a *app) newSendCmd() *cobra.Command {
@@ -82,10 +87,7 @@ copies its meta. Always name the message: never "the last question".`,
 				return err
 			}
 			res, err := r.Reply(from, args[0], body)
-			if err != nil {
-				return err
-			}
-			return printSent(cmd, view(res))
+			return printDelivered(cmd, res, err)
 		}),
 	}
 }
@@ -108,10 +110,31 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 		return usage(err)
 	}
 	res, err := r.Send(env)
-	if err != nil {
+	return printDelivered(cmd, res, err)
+}
+
+// printDelivered prints what Relay.Send or Relay.Reply returned. A message that
+// was delivered is reported as sent even when enrollment then failed: an error
+// would invite a retry that stores a second copy.
+func printDelivered(cmd *cobra.Command, res deliver.Result, err error) error {
+	var enrollment *relay.EnrollError
+	if errors.As(err, &enrollment) {
+		remark(cmd, "warning: %v\n", enrollment)
+	} else if err != nil {
 		return err
 	}
 	return printSent(cmd, view(res))
+}
+
+// remark writes to stderr about a message already delivered, so failing to
+// write it changes nothing.
+func remark(cmd *cobra.Command, format string, args ...any) {
+	// Unless someone listens for it, SIGPIPE from a write to stderr kills the
+	// process.
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	defer signal.Stop(pipe)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), format, args...)
 }
 
 func (a *app) newDeliverCmd() *cobra.Command {

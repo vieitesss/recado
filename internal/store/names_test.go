@@ -96,7 +96,7 @@ func TestDisplayedNameIsNotStored(t *testing.T) {
 	if err := s.Register(agent("sub-4123", "sb", os.Getpid())); err != nil {
 		t.Fatal(err)
 	}
-	list, err := s.List()
+	list, _, err := s.List()
 	if err != nil {
 		t.Fatal(err)
 	}
