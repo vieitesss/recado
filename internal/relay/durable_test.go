@@ -133,7 +133,7 @@ func TestPullSyncsAStoredMessageWhoseDeliveryFailed(t *testing.T) {
 	env := appendStreamMessageTo(t, rig.remote, "host", "boss", "done")
 	// The relay reads the ids before another writer stores the message and dies
 	// before its sync, so it delivers the message and finds it stored.
-	if _, err := rig.dealt.has(rig.local, rig.base+".undeliverable", env.ID, rig.log, t0); err != nil {
+	if _, err := rig.dealt.holder(rig.local, rig.base+".undeliverable", env.ID, rig.log, t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.local.Append(bossID, env, false); err != nil {
@@ -198,7 +198,7 @@ func TestPullRecordsAnUndeliverableMessageOnlyOnceItIsSynced(t *testing.T) {
 	if err := os.Remove(records); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.dealt.has(rig.local, records, env.ID, rig.log, t0); err != nil {
+	if _, err := rig.dealt.holder(rig.local, records, env.ID, rig.log, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(records, []byte(line), store.FileMode); err != nil {
@@ -208,5 +208,27 @@ func TestPullRecordsAnUndeliverableMessageOnlyOnceItIsSynced(t *testing.T) {
 	rig.refused(t, err)
 	if data, err := os.ReadFile(records); err != nil || strings.Count(string(data), "\n") != 1 {
 		t.Fatalf("records = %q, %v, want the one line", data, err)
+	}
+}
+
+// A mailbox removed while the relay runs holds nothing to wait for, and must
+// not stop the relay.
+func TestPullPassesASkippedMessageWhoseMailboxWasRemoved(t *testing.T) {
+	rig, _ := bossRig(t)
+	appendStreamMessageTo(t, rig.remote, "host", "boss", "done")
+	rig.settle(t, t0)
+	rig.forgetCursor(t)
+	// The ids are read while the mailbox is there.
+	if _, err := rig.dealt.holder(rig.local, rig.base+".undeliverable", "", rig.log, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(rig.inbox(bossID))); err != nil {
+		t.Fatal(err)
+	}
+
+	rig.settle(t, t0)
+
+	if saved, err := readCursor(rig.base); err != nil || saved == 0 {
+		t.Fatalf("saved cursor = %d, %v, want the end of the outbox", saved, err)
 	}
 }

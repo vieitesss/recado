@@ -145,7 +145,7 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, hos
 	if err != nil {
 		return fmt.Errorf("record undeliverable %s: %w", env.ID, err)
 	}
-	dealt.add(env.ID)
+	dealt.add(env.ID, base+".undeliverable")
 	if appended && env.Kind != envelope.KindUndeliverable {
 		notice, err := undeliverableNotice(env, machine, cause, now)
 		if err == nil {
@@ -191,14 +191,14 @@ func appendUndeliverable(st *store.Store, path string, rec undeliverableRecord) 
 			return false, err
 		}
 		if existing.Envelope.ID == rec.Envelope.ID {
-			return false, nil
+			return false, st.SyncStored(path)
 		}
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return false, err
 	}
-	if err := st.AppendLines(f, append(line, '\n')); err != nil {
+	if err := st.AppendLines(f, append(line, '\n'), true); err != nil {
 		return false, err
 	}
 	return true, nil

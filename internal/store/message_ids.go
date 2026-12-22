@@ -12,14 +12,14 @@ import (
 )
 
 // MessageIDs returns the id of every message in any mailbox, a gone agent's
-// included. What cannot be read of a mailbox is passed to damaged, and the rest
+// included, and the file that holds it. What cannot be read of a mailbox is passed to damaged, and the rest
 // is still read.
-func (s *Store) MessageIDs(damaged func(error)) (map[string]bool, error) {
+func (s *Store) MessageIDs(damaged func(error)) (map[string]string, error) {
 	entries, err := os.ReadDir(filepath.Join(s.root, "mail"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	ids := map[string]bool{}
+	ids := map[string]string{}
 	for _, e := range entries {
 		if !e.IsDir() || !addr.ValidID(e.Name()) {
 			continue
@@ -34,16 +34,16 @@ func (s *Store) MessageIDs(damaged func(error)) (map[string]bool, error) {
 // MailboxHolds reports whether agent id's mailbox has the message msgID, as far
 // as the mailbox can be read.
 func (s *Store) MailboxHolds(id, msgID string) bool {
-	ids := map[string]bool{}
+	ids := map[string]string{}
 	_ = s.mailboxIDs(id, ids)
-	return ids[msgID]
+	return ids[msgID] != ""
 }
 
 // mailboxIDs adds the ids in agent id's mailbox to ids, and creates nothing. It
 // takes no lock: a line still being written has no newline yet, and a message
 // is not stored until it does.
-func (s *Store) mailboxIDs(id string, ids map[string]bool) error {
-	path := filepath.Join(s.root, "mail", id, "inbox.jsonl")
+func (s *Store) mailboxIDs(id string, ids map[string]string) error {
+	path := s.InboxPath(id)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -68,7 +68,7 @@ func (s *Store) mailboxIDs(id string, ids map[string]bool) error {
 			bad++
 			continue
 		}
-		ids[message.ID] = true
+		ids[message.ID] = path
 	}
 	if bad > 0 {
 		return fmt.Errorf("%s: %d unreadable lines", path, bad)

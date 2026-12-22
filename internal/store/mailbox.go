@@ -146,8 +146,12 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 		return Appended{}, err
 	}
 	at := slices.IndexFunc(envs, func(e envelope.Envelope) bool { return e.ID == env.ID })
-	if at < 0 {
-		if err := s.AppendLines(f, line); err != nil {
+	if at >= 0 {
+		if err := s.SyncStored(f.Name()); err != nil {
+			return Appended{}, err
+		}
+	} else {
+		if err := s.AppendLines(f, line, true); err != nil {
 			return Appended{}, err
 		}
 		// What a later read of this line returns.
@@ -629,7 +633,8 @@ func (s *Store) appendReceipts(id string, receipts []receipt) error {
 	if err := f.Chmod(FileMode); err != nil {
 		return err
 	}
-	return s.AppendLines(f, data)
+	// Not synced: losing a receipt shows a message again, it never loses one.
+	return s.AppendLines(f, data, false)
 }
 
 // tailFile is all TrimTail does with a file, so a test can count what it reads.
@@ -717,6 +722,11 @@ func (s *Store) withStates(id string, envs []envelope.Envelope) ([]Message, erro
 		}
 	}
 	return msgs, nil
+}
+
+// InboxPath is the file that holds agent id's messages.
+func (s *Store) InboxPath(id string) string {
+	return filepath.Join(s.root, "mail", id, "inbox.jsonl")
 }
 
 func (s *Store) receiptsPath(id string) string {
