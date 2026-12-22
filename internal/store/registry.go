@@ -77,7 +77,7 @@ func (a Agent) ReplacedBy(pid int) bool {
 // process started.
 func (a Agent) pidReused() bool {
 	if a.ProcStart != "" {
-		current := processStartID(a.PID)
+		current := ProcessStartID(a.PID)
 		return current != "" && current != a.ProcStart
 	}
 	// An entry without the identifier: the process it was registered for had
@@ -93,7 +93,7 @@ func (a Agent) pidReused() bool {
 // creating or replacing it atomically. It records that process's start, so
 // changing an entry read from the registry goes through Rewrite instead.
 func (s *Store) Register(a Agent) error {
-	a.ProcStart = processStartID(a.PID)
+	a.ProcStart = ProcessStartID(a.PID)
 	return s.Rewrite(a)
 }
 

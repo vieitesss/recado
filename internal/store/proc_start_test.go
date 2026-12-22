@@ -26,16 +26,16 @@ func startProcess(t *testing.T) int {
 
 func TestEachProcessKeepsItsOwnProcessStart(t *testing.T) {
 	first := startProcess(t)
-	id := processStartID(first)
+	id := ProcessStartID(first)
 	// Linux counts starts in ticks of 10 ms: this puts the two on different ones.
 	time.Sleep(50 * time.Millisecond)
 	second := startProcess(t)
 
-	if other := processStartID(second); id == "" || other == "" || other == id {
-		t.Errorf("processStartID = %q and %q, want two different identifiers", id, other)
+	if other := ProcessStartID(second); id == "" || other == "" || other == id {
+		t.Errorf("ProcessStartID = %q and %q, want two different identifiers", id, other)
 	}
-	if again := processStartID(first); again != id {
-		t.Errorf("processStartID = %q then %q for one process", id, again)
+	if again := ProcessStartID(first); again != id {
+		t.Errorf("ProcessStartID = %q then %q for one process", id, again)
 	}
 }
 
