@@ -29,6 +29,31 @@ import (
 // replaceWait bounds every wait of these tests.
 const replaceWait = 15 * time.Second
 
+var build struct {
+	once sync.Once
+	dir  string // removed by TestMain
+	bin  string
+	err  error
+}
+
+// builtRecado builds recado once for every test that asks, and returns its path.
+func builtRecado(t *testing.T) string {
+	t.Helper()
+	build.once.Do(func() {
+		if build.dir, build.err = os.MkdirTemp("", "recado-build"); build.err != nil {
+			return
+		}
+		build.bin = filepath.Join(build.dir, "recado")
+		if out, err := osExec.Command("go", "build", "-o", build.bin, ".").CombinedOutput(); err != nil {
+			build.err = fmt.Errorf("build: %v: %s", err, out)
+		}
+	})
+	if build.err != nil {
+		t.Fatal(build.err)
+	}
+	return build.bin
+}
+
 // switchbed is one temporary state directory, the remote machine "rpi" its
 // relay pulls from through a fake ssh, and the old and new recado binaries.
 // Every process runs with a temporary HOME, state and config.
@@ -43,10 +68,7 @@ type switchbed struct {
 func newSwitchbed(t *testing.T) *switchbed {
 	t.Helper()
 	dir := t.TempDir()
-	built := filepath.Join(dir, "recado")
-	if out, err := osExec.Command("go", "build", "-o", built, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v: %s", err, out)
-	}
+	built := builtRecado(t)
 	code, err := os.ReadFile(built)
 	if err != nil {
 		t.Fatal(err)
@@ -114,8 +136,8 @@ func (b *switchbed) run(bin string, args ...string) string {
 func (b *switchbed) reply(to, body string) {
 	b.t.Helper()
 	host := hostname(b.t)
-	cmd := osExec.Command("ssh", "rpi", "recado", "send", "recado+upstream://"+host+"/"+to, body)
-	cmd.Path = filepath.Join(filepath.Dir(filepath.Dir(b.newBin)), "ssh")
+	ssh := filepath.Join(filepath.Dir(b.state), "ssh")
+	cmd := osExec.Command(ssh, "rpi", "recado", "send", "recado+upstream://"+host+"/"+to, body)
 	cmd.Env = append(slices.Clone(b.env), "RECADO_ADDR=worker")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		b.t.Fatalf("remote reply %q: %v: %s", body, err, out)
@@ -137,9 +159,9 @@ func (b *switchbed) lockPath() string { return filepath.Join(b.state, "relay", "
 
 // startRelay starts `bin relay rpi`, the command line every release has used,
 // and stops it when the test ends.
-func (b *switchbed) startRelay(bin string, args ...string) *osExec.Cmd {
+func (b *switchbed) startRelay(bin string) *osExec.Cmd {
 	b.t.Helper()
-	cmd := osExec.Command(bin, append([]string{"relay", "rpi"}, args...)...)
+	cmd := osExec.Command(bin, "relay", "rpi")
 	cmd.Env = b.env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -154,7 +176,10 @@ func (b *switchbed) startRelay(bin string, args ...string) *osExec.Cmd {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-exited
 	})
-	b.waitFor("the relay to take its lock", func() bool { return !relayLockFree(b.lockPath()) })
+	// Until it has written its record, it would overwrite one a test plants.
+	b.waitFor("the relay to take its lock and record itself", func() bool {
+		return !relayLockFree(b.lockPath()) && recordedPID(b.lockPath()) == cmd.Process.Pid
+	})
 	return cmd
 }
 
@@ -276,6 +301,7 @@ func TestSetupReplacesRunningRelay(t *testing.T) {
 // held, it acknowledges only when released. A push counts only if its sender is
 // still there to be acknowledged.
 type slowPi struct {
+	t       *testing.T
 	socket  string
 	held    atomic.Bool
 	arrived chan struct{} // a push is waiting
@@ -292,7 +318,7 @@ func newSlowPi(t *testing.T) *slowPi {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	p := &slowPi{socket: filepath.Join(dir, "pi.sock"), arrived: make(chan struct{}, 1), release: make(chan struct{})}
+	p := &slowPi{t: t, socket: filepath.Join(dir, "pi.sock"), arrived: make(chan struct{}, 1), release: make(chan struct{})}
 	ln, err := net.Listen("unix", p.socket)
 	if err != nil {
 		t.Fatal(err)
@@ -316,13 +342,17 @@ func (p *slowPi) take(conn net.Conn) {
 	if err != nil {
 		return
 	}
-	if p.held.CompareAndSwap(true, false) {
+	held := p.held.CompareAndSwap(true, false)
+	if held {
 		p.arrived <- struct{}{}
 		<-p.release
 	}
 	// A sender that is gone reads as closed, not as quiet.
 	_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		if held {
+			p.t.Error("the held push was abandoned before it was released")
+		}
 		return
 	}
 	p.mu.Lock()
