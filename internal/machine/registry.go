@@ -2,7 +2,6 @@
 package machine
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"os"
@@ -74,16 +73,16 @@ func (r *Registry) validate(m Machine) error {
 	return nil
 }
 
-// List reads a small TOML subset: [machines.NAME] tables with quoted kind and target.
+// List reads the [machines.NAME] tables with their quoted kind and target. It
+// ignores other tables and keys, which a newer recado may have written.
 func (r *Registry) List() ([]Machine, error) {
-	f, err := os.Open(r.Path)
+	data, err := os.ReadFile(r.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return []Machine{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	var machines []Machine
 	seen := map[string]bool{}
 	keys := map[string]bool{}
@@ -95,10 +94,15 @@ func (r *Registry) List() ([]Machine, error) {
 		}
 		return r.validate(machines[len(machines)-1])
 	}
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line++
-		s := strings.TrimSpace(scanner.Text())
+	stmts, err := statements(string(data))
+	if err != nil {
+		line = stmts[len(stmts)-1].line
+		return fail(err)
+	}
+	top, inMachine := true, false
+	for _, st := range stmts {
+		line = st.line
+		s := strings.TrimSpace(st.text)
 		if s == "" || strings.HasPrefix(s, "#") {
 			continue
 		}
@@ -106,14 +110,18 @@ func (r *Registry) List() ([]Machine, error) {
 			if err := finish(); err != nil {
 				return fail(err)
 			}
-			end := strings.IndexByte(s, ']')
-			if end < 0 || !commentOnly(s[end+1:]) || !strings.HasPrefix(s[:end], "[machines.") {
-				return fail(fmt.Errorf("invalid table %q", s))
-			}
-			name, err := tableName(s[:end])
+			path, array, err := header(s)
 			if err != nil {
 				return fail(err)
 			}
+			top, inMachine = false, len(path) == 2 && path[0] == "machines"
+			if !inMachine {
+				continue
+			}
+			if array {
+				return fail(fmt.Errorf("invalid table %q", s))
+			}
+			name := path[1]
 			if seen[name] {
 				return fail(fmt.Errorf("duplicate machine %q", name))
 			}
@@ -122,13 +130,23 @@ func (r *Registry) List() ([]Machine, error) {
 			keys = map[string]bool{}
 			continue
 		}
-		key, value, ok := strings.Cut(s, "=")
-		key = strings.TrimSpace(key)
-		if !ok || len(machines) == 0 || (key != "kind" && key != "target") || keys[key] {
+		path, value, err := cutKey(s)
+		if err != nil || !strings.HasPrefix(value, "=") {
+			return fail(fmt.Errorf("invalid line %q", s))
+		}
+		key := path[0]
+		// machines written as a top-level key would be lost if ignored.
+		if top && key == "machines" {
+			return fail(fmt.Errorf("invalid key %q: write a [machines.NAME] table", key))
+		}
+		if !inMachine || (key != "kind" && key != "target") {
+			continue
+		}
+		if len(path) > 1 || keys[key] {
 			return fail(fmt.Errorf("invalid or duplicate key %q", key))
 		}
 		keys[key] = true
-		v, err := parseString(strings.TrimSpace(value))
+		v, err := parseString(strings.TrimSpace(value[1:]))
 		if err != nil {
 			return fail(err)
 		}
@@ -139,9 +157,6 @@ func (r *Registry) List() ([]Machine, error) {
 			m.Target = v
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return fail(err)
-	}
 	if err := finish(); err != nil {
 		return fail(err)
 	}
@@ -150,45 +165,6 @@ func (r *Registry) List() ([]Machine, error) {
 		machines = []Machine{}
 	}
 	return machines, nil
-}
-
-func tableName(table string) (string, error) {
-	key := strings.TrimPrefix(table, "[machines.")
-	if strings.HasPrefix(key, "\"") || strings.HasPrefix(key, "'") {
-		return parseString(key)
-	}
-	if strings.Contains(key, ".") {
-		return "", fmt.Errorf("machine names containing dots must be quoted")
-	}
-	return key, nil
-}
-
-func commentOnly(s string) bool {
-	s = strings.TrimSpace(s)
-	return s == "" || strings.HasPrefix(s, "#")
-}
-
-func parseString(s string) (string, error) {
-	if len(s) < 2 || (s[0] != '\'' && s[0] != '"') {
-		return "", fmt.Errorf("expected quoted value")
-	}
-	quote := s[0]
-	for i := 1; i < len(s); i++ {
-		if quote == '"' && s[i] == '\\' {
-			i++
-			continue
-		}
-		if s[i] == quote {
-			if !commentOnly(s[i+1:]) {
-				return "", fmt.Errorf("trailing text after value")
-			}
-			if quote == '\'' {
-				return s[1:i], nil
-			}
-			return strconv.Unquote(s[:i+1])
-		}
-	}
-	return "", fmt.Errorf("unterminated value")
 }
 
 func (r *Registry) Lookup(name string) (Machine, error) {
@@ -257,22 +233,24 @@ func (r *Registry) Remove(name string) error {
 	if err != nil {
 		return err
 	}
+	stmts, err := statements(string(data))
+	if err != nil {
+		return err
+	}
 	var out strings.Builder
 	skip := false
-	for _, line := range strings.SplitAfter(string(data), "\n") {
-		s := strings.TrimSpace(line)
+	for _, st := range stmts {
+		s := strings.TrimSpace(st.text)
 		if strings.HasPrefix(s, "[") {
-			end := strings.IndexByte(s, ']')
-			if end >= 0 {
-				key, err := tableName(s[:end])
-				if err != nil {
-					return err
-				}
-				skip = key == name
+			path, _, err := header(s)
+			if err != nil {
+				return err
 			}
+			// Nested tables belong to their machine and go with it.
+			skip = len(path) > 1 && path[0] == "machines" && path[1] == name
 		}
 		if !skip || s == "" || strings.HasPrefix(s, "#") {
-			out.WriteString(line)
+			out.WriteString(st.text)
 		}
 	}
 	return r.write([]byte(out.String()))

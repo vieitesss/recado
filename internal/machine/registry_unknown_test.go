@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// newer is content a later recado might write, around two machines. Each
-// [self] position and each kind of TOML value is represented.
+// newer is content a later recado might write, around two machines, with each
+// kind of TOML value.
 const (
 	newerHead = `# written by a newer recado
 version = 2
@@ -64,9 +64,6 @@ target = "b"
 
 `
 	newerMiddle = `# between the machines
-[self]
-id = "01ABC"
-
 [[pins]]
 target = "one"
 
@@ -83,10 +80,7 @@ kind = 'docker'
 extra.nested = { kind = 1 }
 
 `
-	newerTail = `[self]
-id = "after the machines"
-
-[listen]
+	newerTail = `[listen]
 addrs = [
   "[::]:1",
 ]
@@ -147,6 +141,38 @@ func TestRemovePreservesUnknownContent(t *testing.T) {
 			t.Fatalf("Remove(%s): %v", name, err)
 		}
 		assertFile(t, r, want)
+	}
+}
+
+func TestSelfTableAnywhereAmongMachines(t *testing.T) {
+	const (
+		self = "[self]\nid = \"01ABC\" # me\n"
+		pi   = "[machines.pi]\nkind = \"ssh\"\ntarget = \"pi\"\n"
+		web  = "[machines.web]\nkind = \"docker\"\ntarget = \"web\"\n"
+		db   = "\n[machines.db]\nkind = \"podman\"\ntarget = \"db\"\n"
+	)
+	cases := map[string]struct{ file, withoutPi, withoutWeb string }{
+		"before":  {self + pi + web, self + web, self + pi},
+		"between": {pi + self + web, self + web, pi + self},
+		"after":   {pi + web + self, web + self, pi + self},
+	}
+	for position, c := range cases {
+		t.Run(position, func(t *testing.T) {
+			r := newRegistry(t)
+			writeFile(t, r, c.file)
+			assertList(t, r, []Machine{{"pi", "ssh", "pi"}, {"web", "docker", "web"}})
+			if err := r.Add("db", "podman", "db"); err != nil {
+				t.Fatal(err)
+			}
+			assertFile(t, r, c.file+db)
+			for name, want := range map[string]string{"pi": c.withoutPi, "web": c.withoutWeb} {
+				writeFile(t, r, c.file)
+				if err := r.Remove(name); err != nil {
+					t.Fatal(err)
+				}
+				assertFile(t, r, want)
+			}
+		})
 	}
 }
 
