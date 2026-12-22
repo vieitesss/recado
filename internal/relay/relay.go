@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/remote"
@@ -179,21 +180,7 @@ func writeOutboxID(base, id string) error {
 
 // replaceFile atomically replaces the file at path with one line.
 func replaceFile(path, line string) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".cursor-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = fmt.Fprintln(f, line); err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return atomicfile.Write(path, []byte(line+"\n"), store.FileMode)
 }
 
 // Run holds the instance lock and reconnects until the outbox is caught up and

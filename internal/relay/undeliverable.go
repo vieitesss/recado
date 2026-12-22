@@ -9,11 +9,11 @@ import (
 	"io"
 	"iter"
 	"os"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/store"
@@ -102,26 +102,7 @@ func (s *failureStore) save() error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".first-failure-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err := tmp.Chmod(store.FileMode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err = tmp.Write(data); err == nil {
-		err = tmp.Sync()
-	}
-	if e := tmp.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(name, s.path)
+	return atomicfile.Write(s.path, data, store.FileMode)
 }
 
 func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, host, base string, env envelope.Envelope, cause error, now time.Time, dealt *dealtWith) error {
