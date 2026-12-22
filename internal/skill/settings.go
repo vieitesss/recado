@@ -188,7 +188,7 @@ func (h Hooks) addEntry(events object, entry HookEntry) (object, error) {
 }
 
 func stripOursFlat(events object, prefix string) (object, []HookEntry, error) {
-	kept := newObject()
+	kept := events.emptied()
 	var removed []HookEntry
 	for _, event := range events.keys {
 		raw := bytes.TrimSpace(events.raw[event])
@@ -230,7 +230,7 @@ func addEntryFlat(events object, entry HookEntry) (object, error) {
 }
 
 func stripOurs(events object, prefix string) (object, []HookEntry, error) {
-	kept := newObject()
+	kept := events.emptied()
 	var removed []HookEntry
 	for _, event := range events.keys {
 		list, err := hookList(events.raw[event])
@@ -341,20 +341,34 @@ func compareEntries(a, b HookEntry) int {
 	return cmp.Compare(a.Command, b.Command)
 }
 
+// marshal is json.Marshal without the escaping of &, < and >, which would
+// rewrite the user's text.
 func marshal(v any) json.RawMessage {
-	data, err := json.Marshal(v)
-	if err != nil {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		panic(err)
 	}
-	return data
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
 type object struct {
 	keys []string
 	raw  map[string]json.RawMessage
+	// names holds each decoded key as the file spells it, quotes and escapes
+	// included.
+	names map[string]json.RawMessage
 }
 
-func newObject() object { return object{raw: map[string]json.RawMessage{}} }
+func newObject() object {
+	return object{raw: map[string]json.RawMessage{}, names: map[string]json.RawMessage{}}
+}
+
+// emptied is o with no members, still spelling keys as o does.
+func (o object) emptied() object {
+	return object{raw: map[string]json.RawMessage{}, names: o.names}
+}
 
 func (o object) get(key string) (json.RawMessage, bool) {
 	v, ok := o.raw[key]
@@ -401,11 +415,11 @@ func (o object) MarshalJSON() ([]byte, error) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		encoded, err := json.Marshal(key)
-		if err != nil {
-			return nil, err
+		name, ok := o.names[key]
+		if !ok {
+			name = marshal(key)
 		}
-		b.Write(encoded)
+		b.Write(name)
 		b.WriteByte(':')
 		b.Write(o.raw[key])
 	}
@@ -424,6 +438,7 @@ func decodeObject(data []byte) (object, error) {
 	}
 	out := newObject()
 	for dec.More() {
+		start := dec.InputOffset()
 		tok, err := dec.Token()
 		if err != nil {
 			return object{}, err
@@ -432,11 +447,15 @@ func decodeObject(data []byte) (object, error) {
 		if !ok {
 			return object{}, errors.New("want a key")
 		}
+		// Before the key's quote there is only space and the last comma.
+		name := data[start:dec.InputOffset()]
+		name = name[bytes.IndexByte(name, '"'):]
 		var value json.RawMessage
 		if err := dec.Decode(&value); err != nil {
 			return object{}, err
 		}
 		out = out.set(key, value)
+		out.names[key] = name
 	}
 	if _, err := dec.Token(); err != nil {
 		return object{}, err
