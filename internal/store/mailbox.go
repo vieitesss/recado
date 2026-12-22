@@ -299,6 +299,17 @@ func (s *Store) Release(id, msgID string) error {
 // MarkQueuedRead records read for every queued message: the harness reported
 // the turn started without naming the prompt it carried.
 func (s *Store) MarkQueuedRead(id string) error {
+	return s.moveQueued(id, StateRead)
+}
+
+// ReleaseQueued returns every queued message to stored: the process they were
+// handed to is gone.
+func (s *Store) ReleaseQueued(id string) error {
+	return s.moveQueued(id, StateStored)
+}
+
+// moveQueued records state for every queued message, in one batch.
+func (s *Store) moveQueued(id string, state MessageState) error {
 	f, err := s.lockMailbox(id, syscall.LOCK_EX)
 	if err != nil {
 		return err
@@ -308,15 +319,14 @@ func (s *Store) MarkQueuedRead(id string) error {
 	if err != nil {
 		return err
 	}
+	ts := envelope.FormatTime(time.Now())
+	var receipts []receipt
 	for _, msg := range msgs {
-		if msg.State != StateQueued {
-			continue
-		}
-		if err := s.appendReceipt(id, msg.Envelope.ID, StateRead); err != nil {
-			return err
+		if msg.State == StateQueued {
+			receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: state, TS: ts})
 		}
 	}
-	return nil
+	return s.appendReceipts(id, receipts)
 }
 
 // MarkRead records read for the named queued messages: a Stop response handed
