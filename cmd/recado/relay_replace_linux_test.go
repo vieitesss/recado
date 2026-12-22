@@ -6,6 +6,7 @@ import (
 	"os"
 	osExec "os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
@@ -50,6 +51,22 @@ func stopWhileFrozen(t *testing.T, setup, relay int) {
 	t.Fatal("setup was never seen with the relay frozen")
 }
 
+// deliveryLock takes agent's delivery lock, to hand to a Relay that setup must
+// then keep looking at: unlike a push, it does not time out.
+func (b *switchbed) deliveryLock(agent string) *os.File {
+	b.t.Helper()
+	release, err := b.local.LockDelivery(agent)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	release() // the mailbox exists now
+	lock, err := store.LockFile(filepath.Join(b.state, "mail", agent, "delivery.lock"), os.O_RDWR, syscall.LOCK_EX)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return lock
+}
+
 // An interrupt that arrives while setup has a Relay frozen must not leave it so.
 func TestSetupInterruptedLeavesNoRelayStopped(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
@@ -58,12 +75,11 @@ func TestSetupInterruptedLeavesNoRelayStopped(t *testing.T) {
 				t.Skip("ignored here, so by setup too")
 			}
 			b := newSwitchbed(t)
-			pi := newSlowPi(t)
-			b.enroll(store.Agent{ID: "manager", Harness: "pi", Endpoint: pi.socket})
-			old := b.startRelay(b.oldBin)
+			b.enroll(store.Agent{ID: "manager"})
+			held := b.deliveryLock("manager")
+			old := b.startRelay(b.oldBin, held)
+			_ = held.Close() // the Relay keeps the lock
 			b.stopSetupRelays()
-			// The Relay is in the middle of a push, so setup keeps looking at it.
-			pi.hold(b, "manager", "pushing")
 
 			setup := osExec.Command(b.newBin, "skill", "setup")
 			setup.Env = b.env
@@ -87,8 +103,9 @@ func TestSetupInterruptedLeavesNoRelayStopped(t *testing.T) {
 			if stopped(t, old.Process.Pid) {
 				t.Error("the relay was left stopped")
 			}
-			close(pi.release)
-			b.waitFor("the relay to finish its push", func() bool { return pi.pushes("pushing") == 1 })
+			if relayLockFree(b.lockPath()) {
+				t.Error("the relay is gone")
+			}
 		})
 	}
 }

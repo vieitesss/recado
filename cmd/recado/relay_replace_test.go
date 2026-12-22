@@ -161,10 +161,11 @@ func (b *switchbed) lockPath() string { return filepath.Join(b.state, "relay", "
 
 // startRelay starts `bin relay rpi`, the command line every release has used,
 // and stops it when the test ends.
-func (b *switchbed) startRelay(bin string) *osExec.Cmd {
+func (b *switchbed) startRelay(bin string, inherited ...*os.File) *osExec.Cmd {
 	b.t.Helper()
 	cmd := osExec.Command(bin, "relay", "rpi")
 	cmd.Env = b.env
+	cmd.ExtraFiles = inherited
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		b.t.Fatal(err)
@@ -754,10 +755,9 @@ func TestSetupLeavesSuccessorToRun(t *testing.T) {
 		}
 		select {
 		case pid := <-next:
-			if got := recordedPID(b.lockPath()); got != pid {
-				t.Errorf("recorded relay PID = %d, want the successor %d", got, pid)
-			}
-		default:
+			// Setup knows it by its command, maybe before it has recorded itself.
+			b.waitFor("the successor to be the recorded relay", func() bool { return recordedPID(b.lockPath()) == pid })
+		case <-time.After(replaceWait):
 			t.Error("no successor took over")
 		}
 	}
