@@ -246,6 +246,86 @@ func TestRelaySingleInstanceAndIdleExit(t *testing.T) {
 	}
 }
 
+func TestRelayCountsADamagedSenderAsNotLive(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "broken-77")
+	writeAgent(t, local, "broken-77", "{")
+	// Its only Sender is not live, so the Relay has nothing to do and exits.
+	mustExec(t, local, "", "relay", "rpi")
+}
+
+func TestRelayServesALiveSenderBesideADamagedOne(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, remote, "", "send", "recado+upstream://"+hostname(t)+"/manager", "answer")
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	// The damaged Sender comes first: every liveness check reads it.
+	enrollRelay(t, st, "rpi", "broken-77")
+	enrollRelay(t, st, "rpi", "manager")
+	writeAgent(t, local, "broken-77", "{")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := newRootCmd(local)
+	cmd.SetArgs([]string{"relay", "rpi"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		messages, err := st.Messages("manager")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) == 1 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("relay stopped: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("relay delivered nothing")
+		}
+	}
+	// Long enough for several heartbeats: none of them may write anything.
+	select {
+	case err := <-done:
+		t.Fatalf("relay stopped: %v", err)
+	case <-time.After(time.Second):
+	}
+	if log, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log")); err != nil || len(log) != 0 {
+		t.Errorf("relay log = %q, %v; want empty", log, err)
+	}
+	if err := st.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not exit with no live sender")
+	}
+}
+
 func TestRelayAdvancesPastUndeliverableAfterGrace(t *testing.T) {
 	remote, _ := newTestApp(t, false)
 	local, _ := newTestApp(t, false)

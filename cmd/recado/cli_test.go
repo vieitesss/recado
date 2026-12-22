@@ -16,6 +16,7 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/store"
 )
 
 func TestMain(m *testing.M) {
@@ -1153,5 +1154,117 @@ func TestAgentsListNothingPrintsNothing(t *testing.T) {
 	writeAgent(t, a, "dead-1", fmt.Sprintf(`{"harness":"fake","pid":%d}`, deadPID))
 	if out := mustExec(t, a, "", "agents"); out != "" {
 		t.Errorf("agents with only gone entries = %q, want nothing", out)
+	}
+}
+
+func TestDamagedAgentEntryAffectsOnlyThatAgent(t *testing.T) {
+	for _, tc := range []struct{ name, record, reason string }{
+		{"invalid JSON", "{not json", "invalid character"},
+		{"empty file", "", "unexpected end of JSON input"},
+		{"bad started", `{"harness":"fake","started":"yesterday"}`, `cannot parse "yesterday"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, fake := newTestApp(t, false)
+			// A one-session process makes a session start scan the registry.
+			fake.Single = true
+			registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+			writeAgent(t, a, "broken-77", tc.record)
+			t.Setenv("RECADO_ADDR", "asker")
+
+			t.Run("agents lists the others and warns", func(t *testing.T) {
+				out, warning, err := execStreams(t, a, "", "agents", "--json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if list := listAgents(t, out).Agents; len(list) != 1 || list[0].ID != "sub-4123" {
+					t.Errorf("agents = %+v, want sub-4123 only", list)
+				}
+				for _, want := range []string{"warning:", "agents/broken-77.json", tc.reason} {
+					if !strings.Contains(warning, want) {
+						t.Errorf("stderr = %q, want %q", warning, want)
+					}
+				}
+			})
+			for _, to := range []struct{ by, query string }{{"name", "sb"}, {"prefix", "sub-4"}, {"exact id", "sub-4123"}} {
+				t.Run("send by "+to.by, func(t *testing.T) {
+					out := mustExec(t, a, "", "send", to.query, "hello", "--json")
+					if got := decode[sent](t, out).To; got != "recado://local/sub-4123" {
+						t.Errorf("sent to %s", got)
+					}
+				})
+			}
+			t.Run("its own exact id fails with the file's error", func(t *testing.T) {
+				_, err := exec(t, a, "", "send", "broken-77", "hello")
+				if err == nil || errors.Is(err, store.ErrUnknownAgent) || exitCode(err) != 1 ||
+					!strings.Contains(err.Error(), "agents/broken-77.json") || !strings.Contains(err.Error(), tc.reason) {
+					t.Errorf("send error = %v, exit = %d", err, exitCode(err))
+				}
+			})
+			t.Run("session start of another agent", func(t *testing.T) {
+				startSession(t, a, "newcomer")
+				st, err := a.store()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Lookup("newcomer"); err != nil {
+					t.Error(err)
+				}
+			})
+			data, err := os.ReadFile(filepath.Join(a.Root, "agents", "broken-77.json"))
+			if err != nil || string(data) != tc.record {
+				t.Errorf("damaged file = %q, %v; want it left as it was", data, err)
+			}
+		})
+	}
+}
+
+// denyAccess removes every permission of path for the rest of the test.
+func denyAccess(t *testing.T, path string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files whatever their mode")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, info.Mode().Perm()) })
+}
+
+func TestUnreadableAgentFileAffectsOnlyThatAgent(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+	writeAgent(t, a, "broken-77", "{}")
+	denyAccess(t, filepath.Join(a.Root, "agents", "broken-77.json"))
+	out, warning, err := execStreams(t, a, "", "agents", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list := listAgents(t, out).Agents; len(list) != 1 || list[0].ID != "sub-4123" {
+		t.Errorf("agents = %+v, want sub-4123 only", list)
+	}
+	if !strings.Contains(warning, "broken-77.json") || !strings.Contains(warning, "permission denied") {
+		t.Errorf("stderr = %q", warning)
+	}
+}
+
+func TestUnreadableAgentDirectoryStaysAnError(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	a.Machines = remoteTestRegistry(t)
+	registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "sub-4123")
+	denyAccess(t, filepath.Join(a.Root, "agents"))
+	t.Setenv("RECADO_ADDR", "asker")
+	for _, args := range [][]string{{"agents"}, {"send", "sb", "hello"}, {"relay", "rpi"}} {
+		if _, err := exec(t, a, "", args...); !errors.Is(err, os.ErrPermission) || exitCode(err) != 1 {
+			t.Errorf("recado %v: error = %v, exit = %d", args, err, exitCode(err))
+		}
 	}
 }
