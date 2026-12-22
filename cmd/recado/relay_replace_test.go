@@ -740,6 +740,40 @@ func TestSetupDoesNotRestartRelayThatExits(t *testing.T) {
 	}
 }
 
+// Two setups must not freeze one Relay: the SIGCONT of one could thaw it
+// between the other's check and kill.
+func TestSetupWaitsForAnotherSetupToLetGo(t *testing.T) {
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	old := b.startRelay(b.oldBin)
+	b.stopSetupRelays()
+	// The hold another setup has while it is at a Relay.
+	other, err := os.Open(filepath.Dir(b.lockPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	setup := b.startSetup()
+	// Left to itself, setup replaces an idle relay well within this.
+	time.Sleep(time.Second)
+	if wasFrozen(old.Process.Pid) || commandLine(old.Process.Pid) != b.oldBin+" relay rpi" {
+		t.Error("setup froze a relay that another setup has hold of")
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := setup()
+
+	b.replacedRelay(old.Process.Pid)
+	if !strings.Contains(out, "replaced") || strings.Contains(out, "warning") {
+		t.Errorf("setup output:\n%s", out)
+	}
+}
+
 // Another Relay, started by another setup or by a send, may take over while
 // setup is at work: the switch is then done.
 func TestSetupLeavesSuccessorToRun(t *testing.T) {
