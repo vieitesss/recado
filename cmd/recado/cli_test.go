@@ -1178,7 +1178,7 @@ func TestInboxAsAmbiguousNameFails(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := st.Append(tc.query, env); err != nil {
+			if _, err := st.Append(tc.query, env, false); err != nil {
 				t.Fatal(err)
 			}
 			t.Run("with a mailbox of that name", fails)
