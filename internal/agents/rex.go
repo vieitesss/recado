@@ -16,21 +16,23 @@ const (
 )
 
 // Rex runs the rex command and returns what it printed. The nil Rex runs the
-// one on PATH. A rex that is missing or fails leaves the Rex fields empty.
+// one on PATH; a custom one must be safe for concurrent use. When rex is missing
+// or fails, the Rex label and a Rex session that would come from the block stay
+// empty, while a recorded Rex session and the block stay set.
 type Rex func(args ...string) ([]byte, error)
 
-type session struct {
+type rexSession struct {
 	ID    string `json:"session_id"`
 	Label string `json:"label"`
 }
 
-func (r Rex) sessions(list []store.Agent) map[string]session {
-	out := map[string]session{}
+func (r Rex) rexSessions(list []store.Agent) map[string]rexSession {
+	out := map[string]rexSession{}
 	var recorded, blocks []store.Agent
 	for _, ag := range list {
 		switch {
 		case ag.RexSession != "":
-			out[ag.ID] = session{ID: ag.RexSession}
+			out[ag.ID] = rexSession{ID: ag.RexSession}
 			recorded = append(recorded, ag)
 		case ag.RexBlock != "" && ag.Live():
 			blocks = append(blocks, ag)
@@ -39,7 +41,7 @@ func (r Rex) sessions(list []store.Agent) map[string]session {
 	if len(recorded) > 0 {
 		if labels := r.labels(); labels != nil {
 			for _, ag := range recorded {
-				out[ag.ID] = session{ID: ag.RexSession, Label: labels[ag.RexSession]}
+				out[ag.ID] = rexSession{ID: ag.RexSession, Label: labels[ag.RexSession]}
 			}
 		}
 	}
@@ -58,7 +60,7 @@ func (r Rex) labels() map[string]string {
 		return nil
 	}
 	var doc struct {
-		Sessions []session `json:"sessions"`
+		Sessions []rexSession `json:"sessions"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil
@@ -72,11 +74,11 @@ func (r Rex) labels() map[string]string {
 	return labels
 }
 
-func (r Rex) blockSessions(list []store.Agent) map[string]session {
+func (r Rex) blockSessions(list []store.Agent) map[string]rexSession {
 	var (
 		mu  sync.Mutex
 		wg  sync.WaitGroup
-		out = map[string]session{}
+		out = map[string]rexSession{}
 	)
 	seen := map[string]bool{}
 	for _, ag := range list {
@@ -109,14 +111,14 @@ func (r Rex) Record(ag *store.Agent) {
 
 // blockSession is the Rex session containing block, through
 // `rex session inspect`, which accepts a block wherever a session goes.
-func (r Rex) blockSession(block string) (session, bool) {
+func (r Rex) blockSession(block string) (rexSession, bool) {
 	data, err := r.run("session", "inspect", block, "--json")
 	if err != nil {
-		return session{}, false
+		return rexSession{}, false
 	}
-	var s session
+	var s rexSession
 	if json.Unmarshal(data, &s) != nil || s.ID == "" {
-		return session{}, false
+		return rexSession{}, false
 	}
 	return s, true
 }

@@ -81,13 +81,13 @@ func (l Lister) local(withGone bool) ([]Agent, []error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	sessions := l.Rex.sessions(entries)
+	rexSessions := l.Rex.rexSessions(entries)
 	list := make([]Agent, 0, len(entries))
 	for _, e := range entries {
 		list = append(list, Agent{
 			ID: e.ID, Address: addr.Local(e.ID).String(), Name: e.Display, Harness: e.Harness,
 			PID: e.PID, Live: e.Live(), State: string(e.State), CWD: e.CWD,
-			RexSession: sessions[e.ID].ID, RexBlock: e.RexBlock, RexLabel: sessions[e.ID].Label,
+			RexSession: rexSessions[e.ID].ID, RexBlock: e.RexBlock, RexLabel: rexSessions[e.ID].Label,
 		})
 	}
 	return list, damaged, nil
