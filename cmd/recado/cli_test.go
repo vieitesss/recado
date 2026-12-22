@@ -1430,3 +1430,34 @@ func TestAgentEntryThatIsNotAFileAffectsOnlyThatAgent(t *testing.T) {
 		})
 	}
 }
+
+// A dangling symlink is listed by the directory and gone when read, like an
+// entry removed while the registry is being listed.
+func TestAgentsSkipsAnEntryThatDisappears(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	registerNamed(t, a, "sub-4123", "sb", "/work/recado")
+	if err := os.Symlink(filepath.Join(a.Root, "nowhere"), filepath.Join(a.Root, "agents", "left-1.json")); err != nil {
+		t.Fatal(err)
+	}
+	out, warning, err := execStreams(t, a, "", "agents", "--json")
+	if err != nil || warning != "" {
+		t.Fatalf("agents: %v, stderr %q", err, warning)
+	}
+	if list := listAgents(t, out).Agents; len(list) != 1 || list[0].ID != "sub-4123" {
+		t.Errorf("agents = %+v, want sub-4123 only", list)
+	}
+}
+
+// The mailbox of an agent whose entry is damaged is not read as that of an
+// unregistered id.
+func TestInboxAsADamagedAgentFails(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "manager")
+	registerNamed(t, a, "broken-77", "sb", "/work/recado")
+	mustExec(t, a, "", "send", "broken-77", "hi")
+	writeAgent(t, a, "broken-77", "{")
+	out, err := exec(t, a, "", "inbox", "--peek", "--as", "broken-77")
+	if exitCode(err) != 1 || !strings.Contains(err.Error(), "agents/broken-77.json") {
+		t.Errorf("inbox --as broken-77: exit %d, output %q: %v", exitCode(err), out, err)
+	}
+}
