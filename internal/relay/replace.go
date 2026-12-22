@@ -114,7 +114,7 @@ func (r Relay) replace(machine string) (bool, error) {
 func (r Relay) Forget(machine string) error {
 	base, err := paths(r.Delivery.Store.Root(), machine)
 	if err != nil {
-		return err
+		return Unreachable(machine, err)
 	}
 	lockPath := base + ".lock"
 	cursor, id := base+".cursor", base+".outbox-id"
@@ -133,6 +133,13 @@ func (r Relay) Forget(machine string) error {
 		return fmt.Errorf("it was added again meanwhile and its relay did not start: %w. The next send starts one", err)
 	}
 	return nil
+}
+
+// Unreachable is what Forget returns, and what its caller reports without a
+// Relay to ask, when what a removed Machine's Relay saved cannot be looked at.
+func Unreachable(machine string, err error) error {
+	file := "relay/" + machine
+	return fmt.Errorf("its relay state could not be reached: %w. Make the state directory usable, then stop the process that holds %s.lock in it, if any (lsof shows it), and delete %s.cursor and %s.outbox-id there", err, file, file, file)
 }
 
 // removeFile is replaced by a test that looks at the lock during a removal.

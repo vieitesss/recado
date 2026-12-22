@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/relay"
 )
 
 func (a *app) machineRegistry() (*machine.Registry, error) {
@@ -48,7 +49,9 @@ func (a *app) newMachineCmd() *cobra.Command {
 			}
 			// The machine is removed whatever becomes of its relay state.
 			rl, err := a.relay()
-			if err == nil {
+			if err != nil {
+				err = relay.Unreachable(args[0], err)
+			} else {
 				err = rl.Forget(args[0])
 			}
 			if err != nil {
