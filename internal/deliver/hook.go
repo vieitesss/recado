@@ -61,6 +61,9 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		if err := s.retirePrior(agent); err != nil {
 			return err
 		}
+		// Keeps gone agents out of later listings. What fails or is in use now is
+		// left for a later start.
+		_ = s.Store.ArchiveGone(agent.ID)
 		if plan.KeepSession {
 			break
 		}

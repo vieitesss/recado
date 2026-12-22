@@ -2,6 +2,8 @@ package deliver
 
 import (
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,5 +111,56 @@ func TestSessionStartHandsOverQueuedMessagesOfAnotherProcess(t *testing.T) {
 				t.Errorf("first = %s after the turn, want read", got)
 			}
 		})
+	}
+}
+
+// A release that fails leaves the entry naming the earlier process, so the next
+// start sees the replacement again and releases what was queued for it.
+func TestSessionStartKeepsTheOldEntryWhenReleasingQueuedFails(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentIdle)
+	queued := f.env(t, "asker", "worker", envelope.KindMessage, "first", nil)
+	if _, err := f.svc.Deliver(queued); err != nil {
+		t.Fatal(err)
+	}
+	old, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := filepath.Join(f.st.Root(), "mail", "worker", "receipts.jsonl")
+	good, err := os.ReadFile(receipts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(receipts, append(slices.Clone(good), "{broken\n"...), store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	next := store.Agent{ID: "worker", Harness: "fake", Endpoint: "/tmp/next.sock", PID: os.Getppid(), Started: time.Now().UTC()}
+	plan := harness.HookPlan{Event: "session-start"}
+	var out strings.Builder
+	if err := f.svc.Hook(next, plan, &out, false, writeStored); err == nil || !strings.Contains(err.Error(), "receipts line") {
+		t.Fatalf("session start over corrupt receipts = %v, want the receipts error", err)
+	}
+	if got, err := f.st.Lookup("worker"); err != nil || got != old {
+		t.Errorf("entry = %+v, %v; want the old one %+v", got, err, old)
+	}
+
+	if err := os.WriteFile(receipts, good, store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+	before, err := f.fake.Texts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Hook(next, plan, &out, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	texts, err := f.fake.Texts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := texts[len(before):]; len(got) != 1 || !strings.Contains(got[0], "first") {
+		t.Errorf("next session start handed over %q, want the message queued for the earlier process", got)
 	}
 }

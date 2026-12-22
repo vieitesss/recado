@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -27,8 +28,8 @@ const (
 // Valid reports whether s is a state a harness reports.
 func (s AgentState) Valid() bool { return s == AgentBusy || s == AgentIdle }
 
-// Agent is one registry entry: agents/<id>.json. The id is the file name, so
-// it is never duplicated inside the file.
+// Agent is one registry entry: agents/<id>.json, or agents/gone/<id>.json once
+// archived. The id is the file name, so it is never duplicated inside the file.
 type Agent struct {
 	ID         string     `json:"-"`
 	Harness    string     `json:"harness"`
@@ -98,13 +99,14 @@ func (s *Store) Register(a Agent) error {
 }
 
 // Rewrite replaces an entry with a changed copy of what was read from it,
-// atomically. The process is not looked at again: the pid may be another's by
-// now, and the entry would adopt it.
+// atomically, and makes it active again if it was archived. The process is not
+// looked at again: the pid may be another's by now, and the entry would adopt
+// it.
 func (s *Store) Rewrite(a Agent) error {
 	if !addr.ValidID(a.ID) {
 		return fmt.Errorf("bad agent id %q", a.ID)
 	}
-	dir := filepath.Join(s.root, "agents")
+	dir := filepath.Join(s.root, activeDir)
 	if err := ensureDir(dir); err != nil {
 		return err
 	}
@@ -129,10 +131,19 @@ func (s *Store) Rewrite(a Agent) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, a.ID+".json")); err != nil {
+	release, err := s.lockRegistry(syscall.LOCK_SH)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := os.Rename(tmp.Name(), s.entryPath(activeDir, a.ID)); err != nil {
 		return err
 	}
 	tmp = nil
+	// The active copy wins, so stopping here leaves only a stale file behind.
+	if err := os.Remove(s.entryPath(archiveDir, a.ID)); err != nil && !errors.Is(err, os.ErrNotExist) && !s.noArchive(err) {
+		return err
+	}
 	return nil
 }
 
@@ -146,7 +157,7 @@ func (s *Store) RetireOthers(pid int, harnessName, keepID string) error {
 	if pid <= 0 {
 		return nil
 	}
-	agents, _, err := s.List()
+	agents, _, err := s.List(nil)
 	if err != nil {
 		return err
 	}
@@ -170,15 +181,50 @@ func (e *DamagedError) Error() string { return e.Err.Error() }
 
 func (e *DamagedError) Unwrap() error { return e.Err }
 
-// Lookup returns the registry entry for id.
+// Lookup returns the registry entry for id, active or archived.
 func (s *Store) Lookup(id string) (Agent, error) {
 	if !addr.ValidID(id) {
 		return Agent{}, fmt.Errorf("%w: %q", ErrUnknownAgent, id)
 	}
-	path := filepath.Join(s.root, "agents", id+".json")
-	data, err := os.ReadFile(path)
+	a, err := s.readEither(id, activeDir, archiveDir)
+	if !errors.Is(err, os.ErrNotExist) {
+		return a, err
+	}
+	// The entry may have moved between the two reads. With archiving held off it
+	// can only become active, and it is written there before the archived copy
+	// goes, so this order cannot miss it.
+	release, err := s.lockRegistry(syscall.LOCK_SH)
+	if err == nil {
+		defer release()
+		a, err = s.readEither(id, archiveDir, activeDir)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return Agent{}, fmt.Errorf("%w: %s", ErrUnknownAgent, id)
+	}
+	return a, err
+}
+
+// readEither reads id's entry from first, or from second if first has none.
+func (s *Store) readEither(id, first, second string) (Agent, error) {
+	a, err := s.readEntry(first, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return s.readEntry(second, id)
+	}
+	return a, err
+}
+
+// readEntry reads id's entry in dir. A missing file is os.ErrNotExist.
+func (s *Store) readEntry(dir, id string) (Agent, error) {
+	path := s.entryPath(dir, id)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Agent{}, err
+	}
+	if dir == archiveDir && s.noArchive(err) {
+		return Agent{}, os.ErrNotExist
+	}
+	if s.entryRead != nil {
+		s.entryRead(path)
 	}
 	if err != nil {
 		if damagedEntry(path, err) {
@@ -188,10 +234,20 @@ func (s *Store) Lookup(id string) (Agent, error) {
 	}
 	var a Agent
 	if err := json.Unmarshal(data, &a); err != nil {
-		return Agent{}, &DamagedError{fmt.Errorf("agents/%s.json: %w", id, err)}
+		return Agent{}, &DamagedError{fmt.Errorf("%s/%s.json: %w", dir, id, err)}
 	}
 	a.ID = id
 	return a, nil
+}
+
+// noArchive reports whether err, from reaching into the archive, comes from
+// what sits at its path not being a directory. That holds no entries.
+func (s *Store) noArchive(err error) bool {
+	if !errors.Is(err, syscall.ENOTDIR) {
+		return false
+	}
+	info, serr := os.Stat(filepath.Join(s.root, filepath.FromSlash(archiveDir)))
+	return serr != nil || !info.IsDir()
 }
 
 // damagedEntry reports whether err, from reading the registry entry at path,
@@ -214,23 +270,21 @@ func damagedEntry(path string, err error) bool {
 	return serr == nil
 }
 
-// List returns every registered agent, sorted by id, live or gone. An agent
-// whose entry is damaged is left out and its *DamagedError is in damaged.
-func (s *Store) List() (agents []Agent, damaged []error, err error) {
-	entries, err := os.ReadDir(filepath.Join(s.root, "agents"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
-	}
+// Every accepts every archived entry, for List.
+func Every(string) bool { return true }
+
+// List returns the registered agents, sorted by id, live or gone: every active
+// one, and the archived ones whose id archived accepts. A nil archived reads
+// none. An agent whose entry is damaged is left out and its *DamagedError is in
+// damaged.
+func (s *Store) List(archived func(id string) bool) (agents []Agent, damaged []error, err error) {
+	ids, err := s.entryIDs(archived)
 	if err != nil {
 		return nil, nil, err
 	}
-	agents = make([]Agent, 0, len(entries))
-	for _, e := range entries {
-		name, ok := strings.CutSuffix(e.Name(), ".json")
-		if !ok || !addr.ValidID(name) {
-			continue
-		}
-		a, err := s.Lookup(name)
+	agents = make([]Agent, 0, len(ids))
+	for _, id := range ids {
+		a, err := s.Lookup(id)
 		var bad *DamagedError
 		switch {
 		case errors.As(err, &bad):
@@ -245,6 +299,52 @@ func (s *Store) List() (agents []Agent, damaged []error, err error) {
 	sort.Slice(agents, func(i, j int) bool { return agents[i].ID < agents[j].ID })
 	nameAgents(agents)
 	return agents, damaged, nil
+}
+
+// entryIDs are the ids List reads, in file name order. A registry that is not
+// there has none.
+func (s *Store) entryIDs(archived func(id string) bool) ([]string, error) {
+	var files []string
+	collect := func(dir string, accept func(string) bool) error {
+		entries, err := os.ReadDir(filepath.Join(s.root, filepath.FromSlash(dir)))
+		if errors.Is(err, os.ErrNotExist) || dir == archiveDir && s.noArchive(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			id, ok := strings.CutSuffix(e.Name(), ".json")
+			if ok && addr.ValidID(id) && accept(id) {
+				files = append(files, e.Name())
+			}
+		}
+		return nil
+	}
+	if archived != nil {
+		// The archive first, with archiving held off: an entry on its way back is
+		// still there, or already active.
+		release, err := s.lockRegistry(syscall.LOCK_SH)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if err := collect(archiveDir, archived); err != nil {
+			return nil, err
+		}
+	}
+	if err := collect(activeDir, Every); err != nil {
+		return nil, err
+	}
+	slices.Sort(files)
+	files = slices.Compact(files)
+	for i := range files {
+		files[i] = strings.TrimSuffix(files[i], ".json")
+	}
+	return files, nil
 }
 
 // SetState records whether the agent's harness is busy or idle, atomically.

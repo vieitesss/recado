@@ -61,6 +61,8 @@ type Store struct {
 	write func(f *os.File, data []byte) (int, error)
 	// parsed, when set, is told each mailbox file as it is read and parsed.
 	parsed func(path string)
+	// entryRead, when set, is told each registry entry file as it is read.
+	entryRead func(path string)
 }
 
 // DefaultRoot is ${RECADO_STATE_DIR}, else
@@ -479,11 +481,15 @@ func (s *Store) lockMailbox(id string, how int) (*os.File, error) {
 // recipient's state, claiming its stored messages and pushing them, so a turn
 // boundary cannot interleave with a delivery. The caller must call release.
 func (s *Store) LockDelivery(id string) (release func(), err error) {
+	return s.lockDelivery(id, syscall.LOCK_EX)
+}
+
+func (s *Store) lockDelivery(id string, how int) (release func(), err error) {
 	dir, err := s.mailboxDir(id)
 	if err != nil {
 		return nil, err
 	}
-	f, err := LockFile(filepath.Join(dir, "delivery.lock"), os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	f, err := LockFile(filepath.Join(dir, "delivery.lock"), os.O_RDWR|os.O_CREATE, how)
 	if err != nil {
 		return nil, err
 	}
