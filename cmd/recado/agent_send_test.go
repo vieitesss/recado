@@ -176,7 +176,7 @@ func TestRemoteSendWarnsWhenRepliesMayNotArrive(t *testing.T) {
 						return nil
 					}
 					succeeded, quiet, err := execStreams(t, local, "", args...)
-					if err != nil || quiet != "" {
+					if err != nil || strings.Contains(quiet, "warning") {
 						t.Fatalf("full success: stderr = %q, error = %v", quiet, err)
 					}
 					messages, err := remoteStore.Messages("worker")

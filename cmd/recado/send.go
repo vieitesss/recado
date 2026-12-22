@@ -10,7 +10,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/relay"
 )
 
 func (a *app) newSendCmd() *cobra.Command {
@@ -82,10 +84,7 @@ copies its meta. Always name the message: never "the last question".`,
 				return err
 			}
 			res, err := r.Reply(from, args[0], body)
-			if err != nil {
-				return err
-			}
-			return printSent(cmd, view(res))
+			return printDelivered(cmd, res, err)
 		}),
 	}
 }
@@ -108,7 +107,19 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 		return usage(err)
 	}
 	res, err := r.Send(env)
-	if err != nil {
+	return printDelivered(cmd, res, err)
+}
+
+// printDelivered prints what Relay.Send or Relay.Reply returned. A message that
+// was delivered is reported as sent even when enrollment then failed: an error
+// would invite a retry that stores a second copy.
+func printDelivered(cmd *cobra.Command, res deliver.Result, err error) error {
+	var enrollment *relay.EnrollError
+	if errors.As(err, &enrollment) {
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", enrollment); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	return printSent(cmd, view(res))
