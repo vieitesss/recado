@@ -24,14 +24,19 @@ type outboxFrame struct {
 // ErrOutboxCursorRefused reports that the frames written refuse the cursor.
 var ErrOutboxCursorRefused = errors.New("outbox cursor refused")
 
+// ErrOutboxReset reports that Consume reset the cursor to the start.
+var ErrOutboxReset = errors.New("outbox does not match the saved cursor")
+
 // WriteOutboxBatch emits the complete records for host after the given offset.
 // A watermark, when requested, covers all complete lines, including other hosts.
-// Non-JSON output contains envelopes only, without watermarks.
+// It is written when the position moves past after, and otherwise only when
+// heartbeat asks for one. Non-JSON output contains envelopes only, without
+// watermarks.
 //
 // JSON output with watermarks is what a relay follows: each frame names the
 // outbox, and a cursor past the end or off a line boundary is answered with a
 // frame and ErrOutboxCursorRefused.
-func (s *Store) WriteOutboxBatch(w io.Writer, after int64, host string, jsonOutput, watermark bool) (int64, error) {
+func (s *Store) WriteOutboxBatch(w io.Writer, after int64, host string, jsonOutput, watermark, heartbeat bool) (int64, error) {
 	follow := jsonOutput && watermark
 	records, end, id, err := s.ReadOutbox(after, host)
 	enc := json.NewEncoder(w)
@@ -61,7 +66,7 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, host string, jsonOutp
 			return after, err
 		}
 	}
-	if follow {
+	if follow && (heartbeat || end != after) {
 		if err := enc.Encode(outboxFrame{Offset: end, CaughtUp: true, OutboxID: id}); err != nil {
 			return after, err
 		}
@@ -159,5 +164,5 @@ func (c OutboxConsumer) reset(id string) (saved bool, err error) {
 			return false, err
 		}
 	}
-	return true, fmt.Errorf("outbox does not match the saved cursor %d: reading it again from the start", was)
+	return true, fmt.Errorf("%w %d: reading it again from the start", ErrOutboxReset, was)
 }

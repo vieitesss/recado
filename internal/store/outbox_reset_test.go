@@ -66,7 +66,7 @@ func TestOutboxConsumerSurvivesACrashAtAnyWrite(t *testing.T) {
 					// A new process knows only what was saved.
 					memory := cursor
 					var wire bytes.Buffer
-					_, err := st.WriteOutboxBatch(&wire, memory, "host", true, true)
+					_, err := st.WriteOutboxBatch(&wire, memory, "host", true, true, true)
 					if err != nil && !errors.Is(err, store.ErrOutboxCursorRefused) {
 						t.Fatal(err)
 					}
@@ -119,7 +119,7 @@ func TestOutboxConsumerReportsProgressOnlyForAResetItSaved(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var wire bytes.Buffer
-			if _, err := st.WriteOutboxBatch(&wire, 0, "host", true, true); err != nil {
+			if _, err := st.WriteOutboxBatch(&wire, 0, "host", true, true, true); err != nil {
 				t.Fatal(err)
 			}
 			cursor := int64(10)

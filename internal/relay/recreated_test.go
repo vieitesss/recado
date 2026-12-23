@@ -350,7 +350,7 @@ func TestOlderRelayAcceptsNewFramesAndRefusesAnInvalidCursor(t *testing.T) {
 	appendStreamMessage(t, remote, "host", "one")
 	appendStreamMessage(t, remote, "host", "two")
 	var wire bytes.Buffer
-	size, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true)
+	size, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestOlderRelayAcceptsNewFramesAndRefusesAnInvalidCursor(t *testing.T) {
 
 	for _, after := range []int64{size + 1, 1} {
 		wire.Reset()
-		if _, err := remote.WriteOutboxBatch(&wire, after, "host", true, true); !errors.Is(err, store.ErrOutboxCursorRefused) {
+		if _, err := remote.WriteOutboxBatch(&wire, after, "host", true, true, true); !errors.Is(err, store.ErrOutboxCursorRefused) {
 			t.Fatalf("after %d: %v", after, err)
 		}
 		frame := wire.String()
