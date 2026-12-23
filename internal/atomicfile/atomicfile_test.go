@@ -3,10 +3,12 @@ package atomicfile_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -93,6 +95,30 @@ func TestPrepareLeavesTheOldFileUntilCommit(t *testing.T) {
 	wantContent(t, path, "new")
 	if got := names(t, dir); !slices.Equal(got, []string{"f"}) {
 		t.Errorf("directory holds %q, want only the file", got)
+	}
+}
+
+// A temporary name holds more than the name it stands in for, which may already
+// be nearly as long as a file system allows.
+func TestPrepareTakesANameNearTheLimit(t *testing.T) {
+	// Each shift puts a cut at another place in the three-byte runes.
+	for _, shift := range []string{"", "a", "aa"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, shift+strings.Repeat("€", 83))
+
+		pending, err := atomicfile.Prepare(path, []byte("new"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Hidden, ending in the random digits, and UTF-8 as macOS demands.
+		got := names(t, dir)
+		if len(got) != 1 || !utf8.ValidString(got[0]) || !regexp.MustCompile(`^\..*\.[0-9]+$`).MatchString(got[0]) {
+			t.Errorf("directory holds %q, want one temporary file", got)
+		}
+		if err := pending.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		wantContent(t, path, "new")
 	}
 }
 

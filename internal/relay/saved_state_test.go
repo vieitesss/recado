@@ -3,6 +3,7 @@ package relay
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,5 +40,26 @@ func TestSavedRelayStateIsPrivate(t *testing.T) {
 		if got := info.Mode().Perm(); got != store.FileMode {
 			t.Errorf("%s has mode %v, want %v", filepath.Base(path), got, store.FileMode)
 		}
+	}
+}
+
+// A state file is named after its Machine, so a long name leaves little room for
+// the temporary file that replaces it.
+func TestRelaySavesTheStateOfALongMachineName(t *testing.T) {
+	base := filepath.Join(t.TempDir(), strings.Repeat("m", 235))
+	now := time.Now()
+	failures, err := openFailureStore(base+".undeliverable-state", nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := failures.since("id", now); err != nil {
+		t.Errorf("save the first failure: %v", err)
+	} else if saved, _, err := readFailures(base + ".undeliverable-state"); err != nil || !saved["id"].Equal(now) {
+		t.Errorf("saved first failures = %v, %v; want id at %v", saved, err, now)
+	}
+	if err := writeOutboxID(base, "box"); err != nil {
+		t.Errorf("save the outbox id: %v", err)
+	} else if id, err := readOutboxID(base); err != nil || id != "box" {
+		t.Errorf("saved outbox id = %q, %v; want box", id, err)
 	}
 }
