@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/vieitesss/recado/internal/atomicfile"
 )
 
 // Hooks is the hook configuration recado installs in a harness's JSON settings
@@ -485,58 +486,14 @@ func isSymlink(path string) bool {
 	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
-// linkTarget follows path's symlinks to the file they finally name, which need
-// not exist. No path here is cleaned: the kernel has to resolve a ".." that
-// follows a linked directory.
-func linkTarget(path string) string {
-	for range 40 { // the kernel's own limit on a chain
-		target, err := os.Readlink(path)
-		if err != nil {
-			break
-		}
-		if !filepath.IsAbs(target) {
-			dir, _ := filepath.Split(path)
-			target = dir + target
-		}
-		path = target
-	}
-	return path
-}
-
 func writeFile(path string, data []byte) error {
-	path = linkTarget(path)
-	dir, base := filepath.Split(path)
-	// A bare name is in the working directory; CreateTemp takes "" for /tmp.
-	dir = cmp.Or(dir, "."+string(filepath.Separator))
+	path = atomicfile.FollowLinks(path)
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(atomicfile.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+base+".*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if tmp != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	tmp = nil
-	return nil
+	return atomicfile.Write(path, data, mode)
 }

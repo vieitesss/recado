@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
@@ -115,31 +116,20 @@ func (s *Store) Rewrite(a Agent) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(dir, "."+a.ID+".*")
+	// The slow part, the sync, stays outside the lock.
+	pending, err := atomicfile.Prepare(s.entryPath(activeDir, a.ID), data, FileMode)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if tmp != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
+	defer pending.Discard()
 	release, err := s.lockRegistry(syscall.LOCK_SH)
 	if err != nil {
 		return err
 	}
 	defer release()
-	if err := os.Rename(tmp.Name(), s.entryPath(activeDir, a.ID)); err != nil {
+	if err := pending.Commit(); err != nil {
 		return err
 	}
-	tmp = nil
 	// The active copy wins, so stopping here leaves only a stale file behind.
 	if err := os.Remove(s.entryPath(archiveDir, a.ID)); err != nil && !errors.Is(err, os.ErrNotExist) && !s.noArchive(err) {
 		return err
