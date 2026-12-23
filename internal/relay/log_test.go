@@ -3,12 +3,15 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -254,5 +257,92 @@ echo '{"offset":1,"caught_up":true}'`)
 	}
 	if err := rig.run(t); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// start runs the Relay in the background until stop, or the end of the test.
+func (rig *logRig) start(t *testing.T) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- rig.relay.Run(ctx, "rpi") }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
+// eventually waits for what the transport or the Relay is about to do.
+func eventually(t *testing.T, within time.Duration, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(within); !done(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s after %v", what, within)
+		}
+	}
+}
+
+// printed waits for the script to create the file name in its directory.
+func (rig *logRig) printed(t *testing.T, name string) {
+	t.Helper()
+	eventually(t, 5*time.Second, name+" from the transport", func() bool {
+		_, err := os.Stat(filepath.Join(rig.dir, name))
+		return err == nil
+	})
+}
+
+// logs waits for the log to hold want.
+func (rig *logRig) logs(t *testing.T, want string) {
+	t.Helper()
+	// The promise is about 2s; the rest is for a loaded machine.
+	eventually(t, 3*time.Second, fmt.Sprintf("%.60q in the log", want), func() bool {
+		data, _ := os.ReadFile(rig.base + ".log")
+		return strings.Contains(string(data), want)
+	})
+}
+
+func TestRelayLogsWhatAStuckConnectionPrinted(t *testing.T) {
+	rig := newLogRig(t, `echo 'visit: https://login.example.test/a' >&2
+: > "$dir/first"
+sleep 1.8
+echo 'touch your security key' >&2
+: > "$dir/second"
+exec sleep 30`)
+	stop := rig.start(t)
+	rig.printed(t, "first")
+	rig.logs(t, "visit: https://login.example.test/a\n")
+	rig.printed(t, "second")
+	rig.logs(t, "touch your security key\n")
+	stop()
+	want := "visit: https://login.example.test/a\ntouch your security key\n"
+	if got := rig.read(t); got != want {
+		t.Errorf("log =\n%swant\n%s", got, want)
+	}
+}
+
+func TestRelayLogRemembersOnlyWhatItWrote(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rpi.log")
+	log := openRelayLog(path, time.Now)
+	other, err := store.LockFile(path, os.O_RDWR, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	say := func() {
+		log.failed("", errors.New("refused"))
+		log.noted("a note\n")
+	}
+	say()
+	store.Unlock(other)
+	say()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := timestamp.ReplaceAllString(string(data), ""), "refused\na note\n"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
 	}
 }
