@@ -118,6 +118,16 @@ func TestDeliverAcceptsOnlyItsOwnLocalDelivery(t *testing.T) {
 			want:    `machine "rpi": invalid deliver response`,
 		},
 		{
+			name:    "two results",
+			payload: `{"delivered":[{"id":"01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7","short":"v6t7","to":"recado://local/worker"},{"id":"01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7","short":"v6t7","to":"recado://local/worker"}]}`,
+			want:    `machine "rpi": invalid deliver response`,
+		},
+		{
+			name:    "empty short id",
+			payload: `{"delivered":[{"id":"01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7","short":"","to":"recado://local/worker"}]}`,
+			want:    `machine "rpi": invalid deliver response`,
+		},
+		{
 			name:    "other id",
 			payload: `{"delivered":[{"id":"01JB7Q4W2Z6ZC9M1Z3X4Y5V6T8","short":"v6t8","to":"recado://local/worker"}]}`,
 			want:    `machine "rpi": invalid deliver response`,

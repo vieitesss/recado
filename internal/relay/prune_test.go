@@ -254,3 +254,47 @@ func TestRelayThatStartsToExitFreesItsLockBeforePruning(t *testing.T) {
 		t.Errorf("senders = %q, want the file replaced", got)
 	}
 }
+
+// Exiting must free the instance lock, or a Sender that enrolls before the
+// process ends finds a Relay and starts none.
+func TestRelayExitsBeforeAPullOnlyWhenEverySenderIsGone(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		senders []string
+		exit    bool
+	}{
+		{"none recorded", nil, false},
+		{"one live", []string{"gone", "live"}, false},
+		{"all gone", []string{"gone"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newLogRig(t, "")
+			registerPID(t, rig.st, "live", os.Getpid())
+			registerPID(t, rig.st, "gone", deadPID)
+			rig.enroll(t, tc.senders...)
+			if err := os.MkdirAll(filepath.Dir(rig.base), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := store.LockFile(rig.base+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX|syscall.LOCK_NB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			instance := &relayInstance{relay: rig.relay, base: rig.base, lock: lock, log: openRelayLog(rig.base+".log", time.Now)}
+			defer instance.releaseInstanceLock()
+			exit, err := instance.mayExitBeforePull()
+			if err != nil || exit != tc.exit {
+				t.Fatalf("mayExitBeforePull = %v, %v; want %v", exit, err, tc.exit)
+			}
+			successor, err := tryInstanceLock(rig.base + ".lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if successor != nil {
+				store.Unlock(successor)
+			}
+			if free := successor != nil; free != tc.exit {
+				t.Errorf("instance lock free = %v, want %v", free, tc.exit)
+			}
+		})
+	}
+}

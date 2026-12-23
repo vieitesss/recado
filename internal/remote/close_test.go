@@ -3,6 +3,8 @@ package remote_test
 import (
 	"bufio"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,5 +49,34 @@ func TestClosingAStreamDoesNotWaitForAChildThatKeepsStderr(t *testing.T) {
 	}
 	if got := stderr.String(); got != "ssh: the reason\n" {
 		t.Fatalf("stderr = %q", got)
+	}
+}
+
+func TestCancellingTheContextKillsABlockedStream(t *testing.T) {
+	registry := fakeRegistry(t, `echo ready; exec sleep 30`)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := (remote.Client{Machines: registry}).OutboxStream(ctx, "rpi", []string{"host"}, 0, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	stdout := bufio.NewReader(stream.Stdout)
+	if line, err := stdout.ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("stdout = %q, %v", line, err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := stdout.ReadString('\n')
+		ended <- err
+	}()
+	cancel()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("read after cancel = %v, want EOF", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelling the context left the remote command running")
 	}
 }
