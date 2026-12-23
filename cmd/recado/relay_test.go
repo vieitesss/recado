@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -206,18 +205,14 @@ func TestRelaySingleInstanceAndIdleExit(t *testing.T) {
 	cmd.SetArgs([]string{"relay", "rpi"})
 	done := make(chan error, 1)
 	go func() { done <- cmd.ExecuteContext(ctx) }()
+	// The record the Relay writes once it holds its instance lock. Probing the
+	// lock itself could make the Relay find it taken.
+	record := strconv.Itoa(os.Getpid()) + " "
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		f, err := os.OpenFile(filepath.Join(local.Root, "relay", "rpi.lock"), os.O_RDWR, 0600)
-		if err == nil {
-			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-			if err == nil {
-				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			}
-			_ = f.Close()
-			if err != nil {
-				break
-			}
+		data, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.lock"))
+		if err == nil && strings.HasPrefix(string(data), record) {
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("first relay did not acquire lock")
