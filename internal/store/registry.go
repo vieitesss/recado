@@ -194,6 +194,20 @@ func (s *Store) Lookup(id string) (Agent, error) {
 	return a, err
 }
 
+// Registered reports whether id has an entry outside the archive, damaged or
+// not. An agent without one is unknown or archived.
+func (s *Store) Registered(id string) (bool, error) {
+	_, err := s.readEntry(activeDir, id)
+	var damaged *DamagedError
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case errors.As(err, &damaged):
+		return true, nil
+	}
+	return err == nil, err
+}
+
 // readEither reads id's entry from first, or from second if first has none.
 func (s *Store) readEither(id, first, second string) (Agent, error) {
 	a, err := s.readEntry(first, id)

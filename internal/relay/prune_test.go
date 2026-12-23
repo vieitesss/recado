@@ -1,0 +1,158 @@
+package relay
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/vieitesss/recado/internal/store"
+)
+
+// registerPID writes an Agent whose process is pid: os.Getpid() for a live one.
+func registerPID(t *testing.T, st *store.Store, id string, pid int) {
+	t.Helper()
+	if err := st.Register(store.Agent{ID: id, PID: pid}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// deadPID is beyond any process id the kernel gives out.
+const deadPID = 1 << 30
+
+func archiveEntry(t *testing.T, st *store.Store, id string) {
+	t.Helper()
+	agents := filepath.Join(st.Root(), "agents")
+	if err := os.MkdirAll(filepath.Join(agents, "gone"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(agents, id+".json"), filepath.Join(agents, "gone", id+".json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (rig *logRig) senders(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(rig.base + ".senders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (rig *logRig) enroll(t *testing.T, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if err := rig.relay.Enroll("rpi", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRelayPrunesUnknownAndArchivedSendersWhenItStarts(t *testing.T) {
+	rig := newLogRig(t, `rm "$root/agents/live.json"; echo '{"offset":0,"caught_up":true}'`)
+	registerPID(t, rig.st, "live", os.Getpid())
+	registerPID(t, rig.st, "gone", deadPID)
+	registerPID(t, rig.st, "archived", deadPID)
+	archiveEntry(t, rig.st, "archived")
+	if err := os.WriteFile(filepath.Join(rig.st.Root(), "agents", "damaged.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rig.enroll(t, "unknown", "gone", "archived", "damaged", "live")
+	if err := rig.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rig.senders(t), "gone\ndamaged\nlive\n"; got != want {
+		t.Fatalf("senders = %q, want %q", got, want)
+	}
+	info, err := os.Stat(rig.base + ".senders")
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("senders file mode: %v, %v", info.Mode(), err)
+	}
+}
+
+// The Senders that are pruned still count as having been recorded.
+func TestRelayWithOnlyPrunedSendersExitsBeforeItPulls(t *testing.T) {
+	rig := newLogRig(t, `echo '{"offset":0,"caught_up":true}'`)
+	registerPID(t, rig.st, "archived", deadPID)
+	archiveEntry(t, rig.st, "archived")
+	rig.enroll(t, "unknown", "archived")
+	if err := rig.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(rig.dir, "tries")); !os.IsNotExist(err) {
+		t.Fatalf("the relay pulled: %v", err)
+	}
+	if got := rig.senders(t); got != "" {
+		t.Fatalf("senders = %q", got)
+	}
+}
+
+// Pruning replaces the senders file: an Enroll that was waiting for the old
+// one's lock must not write its Sender there.
+func TestEnrollWaitingOnAReplacedSendersFileWritesTheNewOne(t *testing.T) {
+	rig := newLogRig(t, "")
+	path := rig.base + ".senders"
+	old, err := store.LockFile(path, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrolled := make(chan error, 1)
+	go func() { enrolled <- rig.relay.Enroll("rpi", "late") }()
+	time.Sleep(200 * time.Millisecond) // Enroll now waits for the lock
+	if err := replaceFile(path, "kept"); err != nil {
+		t.Fatal(err)
+	}
+	store.Unlock(old)
+	if err := <-enrolled; err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rig.senders(t), "kept\nlate\n"; got != want {
+		t.Fatalf("senders = %q, want %q", got, want)
+	}
+}
+
+func TestPruningLosesNoSenderEnrolledMeanwhile(t *testing.T) {
+	rig := newLogRig(t, "")
+	const n = 100
+	for i := range n {
+		registerPID(t, rig.st, fmt.Sprintf("live-%d", i), os.Getpid())
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range n {
+			if err := rig.relay.Enroll("rpi", fmt.Sprintf("live-%d", i)); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range n {
+			// An unknown Sender, so that every start has something to prune.
+			if err := rig.relay.Enroll("rpi", fmt.Sprintf("unknown-%d", i)); err != nil {
+				t.Error(err)
+			}
+			instance := &relayInstance{relay: rig.relay, base: rig.base}
+			if _, err := instance.mayExitAtStart(); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	wg.Wait()
+	lines := "\n" + rig.senders(t)
+	for i := range n {
+		if id := fmt.Sprintf("\nlive-%d\n", i); !strings.Contains(lines, id) {
+			t.Errorf("lost %q", strings.TrimSpace(id))
+		}
+	}
+	if strings.Contains(lines, "unknown-") {
+		t.Errorf("unknown Senders left: %q", lines)
+	}
+}

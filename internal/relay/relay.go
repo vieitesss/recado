@@ -63,7 +63,7 @@ func (r Relay) Enroll(machine, id string) error {
 	if err != nil {
 		return err
 	}
-	f, err := store.LockFile(base+".senders", os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
+	f, err := lockSenders(base + ".senders")
 	if err != nil {
 		return err
 	}
@@ -205,6 +205,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		}
 	}()
 	log := openRelayLog(base+".log", now)
+	instance.log = log
 	defer func() {
 		if resultErr != nil {
 			log.failed("", resultErr)
@@ -232,6 +233,9 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 			log.worked()
 		}
 		return exit, err
+	}
+	if exit, err := instance.mayExitAtStart(); err != nil || exit {
+		return err
 	}
 	for {
 		exit, err := instance.mayExitBeforePull()
@@ -274,6 +278,34 @@ type relayInstance struct {
 	relay Relay
 	base  string
 	lock  *os.File
+	log   *relayLog
+}
+
+// mayExitAtStart is mayExitBeforePull for a Relay that starts, which also
+// prunes the senders file. The answer comes from the file as it was, so that
+// pruned Senders still count as recorded.
+func (r *relayInstance) mayExitAtStart() (bool, error) {
+	path := r.base + ".senders"
+	f, err := lockSenders(path)
+	if err != nil {
+		return false, err
+	}
+	defer store.Unlock(f)
+	enrolled, live, err := liveSenders(f, r.relay.Delivery.Store)
+	if err != nil {
+		return false, err
+	}
+	exit := enrolled && !live
+	if exit {
+		// Before the file is replaced: an Enroll can lock the new one at once,
+		// and must then find no Relay.
+		r.releaseInstanceLock()
+	}
+	// A senders file left unpruned does not stop deliveries.
+	if err := pruneSenders(f, path, r.relay.Delivery.Store); err != nil && r.log != nil {
+		r.log.noted(r.log.entry("", fmt.Errorf("prune senders: %w", err)))
+	}
+	return exit, nil
 }
 
 // mayExitBeforePull reports whether the Relay may exit before reading the
@@ -292,7 +324,7 @@ func (r *relayInstance) mayExitAtWatermark() (bool, error) {
 // releases the instance lock while still holding the senders lock, so an
 // enrollment that arrives after this check starts a new Relay.
 func (r *relayInstance) mayExit(shouldExit func(enrolled, live bool) bool) (bool, error) {
-	f, err := r.lockSenders()
+	f, err := lockSenders(r.base + ".senders")
 	if err != nil {
 		return false, err
 	}
@@ -306,10 +338,6 @@ func (r *relayInstance) mayExit(shouldExit func(enrolled, live bool) bool) (bool
 	}
 	r.releaseInstanceLock()
 	return true, nil
-}
-
-func (r *relayInstance) lockSenders() (*os.File, error) {
-	return store.LockFile(r.base+".senders", os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
 }
 
 func (r *relayInstance) releaseInstanceLock() {
