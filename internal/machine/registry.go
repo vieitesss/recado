@@ -300,8 +300,13 @@ func (r *Registry) lock() (*os.File, error) {
 // write replaces the file the path finally names, so that a link to it stays.
 func (r *Registry) write(data []byte) error {
 	path := atomicfile.Target(r.Path)
-	if err := os.MkdirAll(atomicfile.Dir(path), 0o700); err != nil {
-		return err
+	err := os.MkdirAll(atomicfile.Dir(path), 0o700)
+	if err == nil {
+		err = atomicfile.Write(path, data, store.FileMode)
 	}
-	return atomicfile.Write(path, data, store.FileMode)
+	// The error would otherwise name only the temporary file or the linked one.
+	if err != nil {
+		return fmt.Errorf("%s: %w", r.Path, err)
+	}
+	return nil
 }
