@@ -368,11 +368,17 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 		OutboxID:     outboxID,
 		SaveOutboxID: func(id string) error { return writeOutboxID(base, id) },
 		Deliver: func(env envelope.Envelope) error {
-			seen, err := dealt.has(svc.Store, base+".undeliverable", env.ID, log, now())
+			file, err := dealt.holder(svc.Store, base+".undeliverable", env.ID, log, now())
 			if err != nil {
 				return err
 			}
-			if seen {
+			if file != "" {
+				// The cursor passes the message once this returns nil, so it has
+				// to be on disk. A file removed since it was read holds nothing
+				// to wait for.
+				if err := svc.Store.SyncStored(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
 				return failures.clear(env.ID)
 			}
 			err = deliverOutbox(svc, machine, host, env, dealt)
@@ -411,7 +417,7 @@ func deliverOutbox(svc *deliver.Service, machine, host string, env envelope.Enve
 	env.To = addr.Local(agent.ID)
 	_, err = svc.Deliver(env)
 	if err == nil || svc.Store.MailboxHolds(agent.ID, env.ID) {
-		dealt.add(env.ID)
+		dealt.add(env.ID, svc.Store.MailboxPath(agent.ID))
 	}
 	return err
 }

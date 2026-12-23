@@ -122,11 +122,11 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, hos
 		Reason:   cause.Error(),
 		Time:     envelope.FormatTime(now),
 	}
-	appended, err := appendUndeliverable(base+".undeliverable", rec)
+	appended, err := appendUndeliverable(svc.Store, base+".undeliverable", rec)
 	if err != nil {
 		return fmt.Errorf("record undeliverable %s: %w", env.ID, err)
 	}
-	dealt.add(env.ID)
+	dealt.add(env.ID, base+".undeliverable")
 	if appended && env.Kind != envelope.KindUndeliverable {
 		notice, err := undeliverableNotice(env, machine, cause, now)
 		if err == nil {
@@ -155,7 +155,7 @@ func undeliverableNotice(env envelope.Envelope, machine string, cause error, now
 	return notice, nil
 }
 
-func appendUndeliverable(path string, rec undeliverableRecord) (bool, error) {
+func appendUndeliverable(st *store.Store, path string, rec undeliverableRecord) (bool, error) {
 	f, err := store.LockFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
 	if err != nil {
 		return false, err
@@ -172,14 +172,14 @@ func appendUndeliverable(path string, rec undeliverableRecord) (bool, error) {
 			return false, err
 		}
 		if existing.Envelope.ID == rec.Envelope.ID {
-			return false, nil
+			return false, st.SyncStored(path)
 		}
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return false, err
 	}
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	if err := st.AppendLines(f, append(line, '\n'), store.Synced); err != nil {
 		return false, err
 	}
 	return true, nil

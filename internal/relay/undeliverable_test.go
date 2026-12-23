@@ -90,7 +90,7 @@ func TestHandleUnresolvedDoesNotRepeatNoticeWhenAlreadyRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := undeliverableRecord{Envelope: env, Reason: store.ErrUnknownAgent.Error(), Time: envelope.FormatTime(t0)}
-	if appended, err := appendUndeliverable(base+".undeliverable", rec); err != nil {
+	if appended, err := appendUndeliverable(st, base+".undeliverable", rec); err != nil {
 		t.Fatal(err)
 	} else if !appended {
 		t.Fatal("expected new record to be appended")

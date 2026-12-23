@@ -18,5 +18,10 @@ func OnEntryRead(s *Store, saw func()) {
 
 // FailReceiptWrites makes every later receipt write fail.
 func FailReceiptWrites(s *Store) {
-	s.write = func(*os.File, []byte) (int, error) { return 0, errors.New("disk full") }
+	s.write = func(f *os.File, data []byte) (int, error) {
+		if filepath.Base(f.Name()) != "receipts.jsonl" {
+			return f.Write(data)
+		}
+		return 0, errors.New("disk full")
+	}
 }
