@@ -84,11 +84,13 @@ func (f File) Install() error {
 	if state == Foreign {
 		return fmt.Errorf("%s was not installed by recado; remove it first", f.Path)
 	}
-	if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
-		return err
+	path := atomicfile.FollowLinks(f.Path)
+	err = os.MkdirAll(atomicfile.Dir(path), 0o755)
+	if err == nil {
+		err = atomicfile.Write(path, f.Content, f.Mode)
 	}
-	// The error would otherwise name only the temporary file.
-	if err := atomicfile.Write(atomicfile.FollowLinks(f.Path), f.Content, f.Mode); err != nil {
+	// The error would otherwise name only the temporary file or the linked one.
+	if err != nil {
 		return fmt.Errorf("%s: %w", f.Path, err)
 	}
 	return nil
