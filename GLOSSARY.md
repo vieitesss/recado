@@ -27,7 +27,9 @@ _Avoid_: agent
 
 **Live / Gone**:
 Whether an agent's session is still running. A gone agent keeps its address
-and mailbox, and its messages wait until a new session takes it up.
+and mailbox, and its messages wait until a new session takes it up. Only the
+agent's own machine can tell; while that machine can't be reached, it is
+unknown.
 _Avoid_: dead, offline, active
 
 **State**:
@@ -51,6 +53,12 @@ _Avoid_: plugin, extension, hook (each is only one harness's form of a shim)
 Any place recado runs, named by the side that reaches it. The machine you are
 on is `local`.
 _Avoid_: host, server, node
+
+**Peer**:
+A **Machine** that has exchanged trusted keys with this one, so each can
+deliver messages directly to the other. A machine reached only through the
+**Relay** is not a peer.
+_Avoid_: node, client, server
 
 **Address**:
 The name of an agent on a machine, `recado://<machine>/<agent-id>`.
