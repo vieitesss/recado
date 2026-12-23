@@ -53,7 +53,7 @@ func pruneSenders(f *os.File, path string, st *store.Store) error {
 		id, whole := strings.CutSuffix(line, "\n")
 		id = strings.TrimSuffix(id, "\r")
 		if whole && addr.ValidID(id) {
-			if registered, err := st.Registered(id); err == nil && !registered {
+			if unarchived, err := st.Unarchived(id); err == nil && !unarchived {
 				continue
 			}
 		}

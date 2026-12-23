@@ -194,9 +194,9 @@ func (s *Store) Lookup(id string) (Agent, error) {
 	return a, err
 }
 
-// Registered reports whether id has an entry outside the archive, damaged or
+// Unarchived reports whether id has an entry outside the archive, damaged or
 // not. An agent without one is unknown or archived.
-func (s *Store) Registered(id string) (bool, error) {
+func (s *Store) Unarchived(id string) (bool, error) {
 	_, err := s.readEntry(activeDir, id)
 	var damaged *DamagedError
 	switch {
