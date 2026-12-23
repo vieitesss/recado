@@ -224,7 +224,7 @@ func stripOursFlat(events object, prefix string) (object, []HookEntry, error) {
 			}
 		}
 		if len(theirs) > 0 {
-			kept = kept.set(event, marshal(hookListOf(theirs)))
+			kept = kept.set(event, hookListOf(theirs))
 		}
 	}
 	return kept, removed, nil
@@ -238,10 +238,7 @@ func addEntryFlat(events object, entry HookEntry) (object, error) {
 			return object{}, fmt.Errorf("%s: %w", entry.Event, err)
 		}
 	}
-	handler := marshal(newObject().
-		set("type", marshal("command")).
-		set("command", marshal(entry.Command)))
-	return events.set(entry.Event, marshal(hookListOf(append(list, handler)))), nil
+	return events.set(entry.Event, hookListOf(append(list, commandHook(entry.Command)))), nil
 }
 
 func stripOurs(events object, prefix string) (object, []HookEntry, error) {
@@ -274,7 +271,7 @@ func stripOurs(events object, prefix string) (object, []HookEntry, error) {
 			case len(mine) == 0:
 				groups = append(groups, raw)
 			case len(theirs) > 0:
-				raw, err := group.set("hooks", marshal(hookListOf(theirs))).MarshalJSON()
+				raw, err := group.set("hooks", hookListOf(theirs)).MarshalJSON()
 				if err != nil {
 					return object{}, nil, err
 				}
@@ -282,7 +279,7 @@ func stripOurs(events object, prefix string) (object, []HookEntry, error) {
 			}
 		}
 		if len(groups) > 0 {
-			kept = kept.set(event, marshal(hookListOf(groups)))
+			kept = kept.set(event, hookListOf(groups))
 		}
 	}
 	return kept, removed, nil
@@ -296,16 +293,12 @@ func addEntry(events object, entry HookEntry) (object, error) {
 			return object{}, fmt.Errorf("%s: %w", entry.Event, err)
 		}
 	}
-	group := newObject().set("hooks", marshal(hookListOf([]json.RawMessage{
-		marshal(newObject().
-			set("type", marshal("command")).
-			set("command", marshal(entry.Command))),
-	})))
+	group := newObject().set("hooks", hookListOf([]json.RawMessage{commandHook(entry.Command)}))
 	raw, err := group.MarshalJSON()
 	if err != nil {
 		return object{}, err
 	}
-	return events.set(entry.Event, marshal(hookListOf(append(list, raw)))), nil
+	return events.set(entry.Event, hookListOf(append(list, raw))), nil
 }
 
 func hookList(raw json.RawMessage) ([]json.RawMessage, error) {
@@ -342,11 +335,21 @@ func hookCommand(raw json.RawMessage) string {
 	return hook.Command
 }
 
+// hookListOf joins list as it is spelled: encoding it again would, since Go
+// 1.27, rewrite a line separator the user wrote.
 func hookListOf(list []json.RawMessage) json.RawMessage {
-	if list == nil {
-		list = []json.RawMessage{}
+	out := []byte{'['}
+	for i, hook := range list {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, hook...)
 	}
-	return marshal(list)
+	return append(out, ']')
+}
+
+func commandHook(command string) json.RawMessage {
+	return slices.Concat([]byte(`{"type":"command","command":`), quote(command), []byte("}"))
 }
 
 func compareEntries(a, b HookEntry) int {
@@ -356,13 +359,13 @@ func compareEntries(a, b HookEntry) int {
 	return cmp.Compare(a.Command, b.Command)
 }
 
-// marshal is json.Marshal without the escaping of &, < and >, which would
-// rewrite the user's text.
-func marshal(v any) json.RawMessage {
+// quote is s as a JSON string, without the escaping of &, < and >, which nobody
+// would write by hand.
+func quote(s string) json.RawMessage {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
+	if err := enc.Encode(s); err != nil {
 		panic(err)
 	}
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
@@ -432,7 +435,7 @@ func (o object) MarshalJSON() ([]byte, error) {
 		}
 		name, ok := o.names[key]
 		if !ok {
-			name = marshal(key)
+			name = quote(key)
 		}
 		b.Write(name)
 		b.WriteByte(':')
