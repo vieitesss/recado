@@ -399,6 +399,33 @@ esac`)
 	}
 }
 
+// say is a connection printing text and staying quiet long enough for it to be
+// logged.
+func say(c *connStderr, text string) {
+	fmt.Fprint(c, text)
+	c.flush()
+}
+
+func TestRelayLogsWholeALineThatStartsLikeTheLastOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rpi.log")
+	log := openRelayLog(path, time.Now)
+	first := &connStderr{log: log}
+	say(first, "To sign in, open https://login.example/AAA\n")
+	first.settle()
+	second := &connStderr{log: log}
+	say(second, "To sign in, open ")
+	say(second, "https://login.example/BBB\n")
+	second.settle()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "To sign in, open https://login.example/AAA\nTo sign in, open https://login.example/BBB\n"
+	if got := string(data); got != want {
+		t.Errorf("log =\n%swant\n%s", got, want)
+	}
+}
+
 func TestRelayLogsNothingOfAConnectionThatCatchesUp(t *testing.T) {
 	rig := newLogRig(t, `echo 'a banner' >&2
 echo '{"offset":1,"caught_up":true}'
