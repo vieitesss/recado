@@ -11,10 +11,10 @@ import (
 
 // A follow looks for new messages every outboxPoll, and while there are none it
 // writes a watermark every outboxHeartbeat.
-const (
-	outboxPoll      = 200 * time.Millisecond
-	outboxHeartbeat = 2 * time.Second
-)
+const outboxPoll = 200 * time.Millisecond
+
+// A variable so that a test can put the heartbeat out of reach.
+var outboxHeartbeat = 2 * time.Second
 
 func (a *app) newOutboxCmd() *cobra.Command {
 	var host string

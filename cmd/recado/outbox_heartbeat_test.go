@@ -62,26 +62,39 @@ func nextFrame(t *testing.T, frames <-chan followedFrame, within time.Duration) 
 
 func TestOutboxFollowWritesFewWatermarksWhileIdle(t *testing.T) {
 	a, _ := newTestApp(t, false)
+	start := time.Now()
 	frames := followLive(t, a)
-	got := 0
-	for end := time.After(2600 * time.Millisecond); ; {
-		select {
-		case <-frames:
-			got++
-			continue
-		case <-end:
+	// One on the first poll, then one every 2s. Each wait counts from the frame
+	// before, so a slow start takes nothing from the next one, and the times
+	// count from before the stream, so a late reader does not fail them.
+	nextFrame(t, frames, 2600*time.Millisecond)
+	nextFrame(t, frames, 2600*time.Millisecond)
+	if took := time.Since(start); took < outboxHeartbeat {
+		t.Errorf("an idle stream wrote its second watermark within %v, want one every %v", took, outboxHeartbeat)
+	}
+	select {
+	case <-frames:
+		if took := time.Since(start); took < 2*outboxHeartbeat {
+			t.Errorf("an idle stream wrote its third watermark within %v, want one every %v", took, outboxHeartbeat)
 		}
-		break
+	case <-time.After(500 * time.Millisecond):
 	}
-	// One on the first poll, then one every 2s.
-	if got != 2 {
-		t.Errorf("an idle stream wrote %d watermarks in 2.6s, want 2", got)
-	}
+}
+
+// noHeartbeat leaves an idle stream only its first watermark, so that every later
+// frame is there because of a message however slow the machine is. Call it before
+// followLive: the heartbeat is restored once the stream has ended.
+func noHeartbeat(t *testing.T) {
+	t.Helper()
+	usual := outboxHeartbeat
+	outboxHeartbeat = time.Hour
+	t.Cleanup(func() { outboxHeartbeat = usual })
 }
 
 func TestOutboxFollowSendsANewMessageWellBeforeTheHeartbeat(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "worker")
 	a, _ := newTestApp(t, false)
+	noHeartbeat(t)
 	frames := followLive(t, a)
 	nextFrame(t, frames, time.Second)
 	time.Sleep(500 * time.Millisecond)
@@ -95,6 +108,7 @@ func TestOutboxFollowSendsANewMessageWellBeforeTheHeartbeat(t *testing.T) {
 func TestOutboxFollowWritesAWatermarkPastAnotherHostsMessage(t *testing.T) {
 	t.Setenv("RECADO_ADDR", "worker")
 	a, _ := newTestApp(t, false)
+	noHeartbeat(t)
 	frames := followLive(t, a)
 	first := nextFrame(t, frames, time.Second)
 	time.Sleep(500 * time.Millisecond)
