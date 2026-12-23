@@ -65,18 +65,22 @@ func TestFileInstallGivesTheFileItsMode(t *testing.T) {
 
 func TestFileInstallWritesThroughASymlink(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		stale bool // the link already points to an outdated copy
+		name        string
+		stale       bool // the link already points to an outdated copy
+		noDirectory bool
 	}{
-		{"to an outdated copy", true},
-		{"dangling", false},
+		{name: "to an outdated copy", stale: true},
+		{name: "dangling"},
+		{name: "dangling into no directory yet", noDirectory: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path, final := filepath.Join(dir, "home", "recado.ts"), filepath.Join(dir, "dotfiles", "recado.ts")
 			link(t, "../dotfiles/recado.ts", path)
-			if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
-				t.Fatal(err)
+			if !tc.noDirectory {
+				if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.stale {
 				if err := os.WriteFile(final, []byte("// "+MarkerShim+" \"0\"\n"), 0o644); err != nil {
