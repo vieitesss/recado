@@ -63,10 +63,11 @@ func TestSelfIDReadsAHandEditedTable(t *testing.T) {
 func TestSelfIDRejectsBrokenTables(t *testing.T) {
 	for name, content := range map[string]string{
 		"bad id":        "[self]\nid = 'no/slash'\n",
-		"unknown key":   "[self]\nname = 'x'\n",
+		"not a string":  "[self]\nid = 5\n",
+		"empty id":      "[self]\nid = ''\n",
+		"array table":   "[[self]]\nid = 'a'\n",
 		"duplicate key": "[self]\nid = 'a'\nid = 'b'\n",
 		"duplicate":     "[self]\nid = 'a'\n[self]\nid = 'a'\n",
-		"empty table":   "[self]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRegistry(t)
@@ -79,6 +80,36 @@ func TestSelfIDRejectsBrokenTables(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A newer recado may add keys to self, so they stop nothing but the generation
+// of an id, which would have to define [self] a second time.
+func TestSelfWithoutAnIDIsLeftAlone(t *testing.T) {
+	for name, content := range map[string]string{
+		"empty table":  "[self]\n",
+		"unknown key":  "[self]\nname = 'x'\n",
+		"dotted key":   "self.name = 'x'\n",
+		"inline table": "self = { name = 'x' }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRegistry(t)
+			writeFile(t, r, content)
+			assertList(t, r, []Machine{})
+			if id, err := r.SelfID(); err == nil {
+				t.Fatalf("SelfID = %q, want an error", id)
+			}
+			assertFile(t, r, content)
+		})
+	}
+}
+
+func TestSelfIDAmongUnknownContent(t *testing.T) {
+	r := newRegistry(t)
+	writeFile(t, r, newer)
+	if id, err := r.SelfID(); err != nil || id != "01ABC" {
+		t.Fatalf("SelfID = %q, %v", id, err)
+	}
+	assertFile(t, r, newer)
 }
 
 func TestAddAndRemoveKeepSelf(t *testing.T) {

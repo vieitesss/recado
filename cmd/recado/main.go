@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/agents"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
@@ -92,7 +93,8 @@ type app struct {
 	hostname   func() (string, error) // defaults to os.Hostname; tests inject one
 	execCmd    func(*osexec.Cmd) error
 	executable func() (string, error)
-	rex        func(...string) ([]byte, error)
+	rex        agents.Rex
+	stopWait   time.Duration // relay.Relay.StopWait
 }
 
 func newApp() *app { return &app{Harnesses: harness.Default()} }
@@ -212,7 +214,7 @@ func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
 	}
 	ag.Endpoint = endpoint
 	ag.Token = token
-	_ = st.Register(ag)
+	_ = st.Rewrite(ag)
 }
 
 func canRefreshEndpoint(ag store.Agent, harnessName, endpoint, token string) bool {
@@ -249,18 +251,6 @@ func (a *app) whoami() (addr.Address, error) {
 	return self, nil
 }
 
-func envAddr() (addr.Address, bool, error) {
-	v := os.Getenv("RECADO_ADDR")
-	if v == "" {
-		return addr.Address{}, false, nil
-	}
-	self, err := addr.Parse(v)
-	if err != nil {
-		return addr.Address{}, false, usagef("RECADO_ADDR: %v", err)
-	}
-	return self, true, nil
-}
-
 func (a *app) target(as string) (addr.Address, error) {
 	if as == "" {
 		return a.whoami()
@@ -277,18 +267,34 @@ func (a *app) target(as string) (addr.Address, error) {
 		return addr.Address{}, err
 	}
 	ag, err := st.ResolveRecipient(t.Agent)
-	switch {
-	case errors.Is(err, store.ErrUnknownAgent):
-		return t, nil
-	case err != nil:
+	if err == nil {
+		return addr.Local(ag.ID), nil
+	}
+	if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	return addr.Local(ag.ID), nil
+	// The caller's own mailbox is always readable. Otherwise an ambiguous name
+	// stays an error, and an unknown id is read only if its mailbox exists: a
+	// mistyped one creates nothing.
+	if self, selfErr := a.whoami(); selfErr == nil && self == t {
+		return t, nil
+	}
+	if errors.Is(err, store.ErrAmbiguousName) {
+		return addr.Address{}, err
+	}
+	found, statErr := st.HasMailbox(t.Agent)
+	if statErr != nil {
+		return addr.Address{}, statErr
+	}
+	if found {
+		return t, nil
+	}
+	return addr.Address{}, err
 }
 
 func (a *app) registry(h harness.Harness, id string) store.Agent {
 	cwd, _ := os.Getwd()
-	ag := store.Agent{
+	return store.Agent{
 		ID:         id,
 		Harness:    h.Name(),
 		PID:        agentPID(),
@@ -299,12 +305,6 @@ func (a *app) registry(h harness.Harness, id string) store.Agent {
 		Name:       store.DeriveName(cwd),
 		Started:    time.Now().UTC(),
 	}
-	if ag.RexSession == "" && ag.RexBlock != "" {
-		if s, ok := a.rexBlockSession(ag.RexBlock); ok {
-			ag.RexSession = s.ID
-		}
-	}
-	return ag
 }
 
 func agentPID() int {
@@ -370,26 +370,16 @@ func printJSON(w io.Writer, v any) error {
 	return err
 }
 
-type sent struct {
-	ID     string `json:"id"`
-	Short  string `json:"short"`
-	To     string `json:"to"`
-	Pushed bool   `json:"pushed"`
-	Gone   bool   `json:"gone,omitempty"`
+func view(res deliver.Result) remote.Delivered {
+	return remote.Delivered{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), Pushed: res.Pushed, Gone: res.Gone}
 }
 
-func view(res deliver.Result) sent {
-	return sent{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), Pushed: res.Pushed, Gone: res.Gone}
-}
-
-func printSent(cmd *cobra.Command, r sent) error {
+func printSent(cmd *cobra.Command, r remote.Delivered) error {
 	if jsonFlag(cmd) {
 		return printJSON(cmd.OutOrStdout(), r)
 	}
 	if r.Gone {
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is gone; the message waits for a new session\n", r.To); err != nil {
-			return err
-		}
+		remark(cmd, "note: %s is gone; the message waits for a new session\n", r.To)
 	}
 	_, err := fmt.Fprintln(cmd.OutOrStdout(), r.Short)
 	return err

@@ -14,7 +14,7 @@ import (
 func TestMailboxClaimsStoredOnce(t *testing.T) {
 	s, root := open(t)
 	for _, id := range []string{ulidA, ulidB, ulidC} {
-		if err := s.Append("sub-1", message(id, id)); err != nil {
+		if err := appendTo(s, "sub-1", message(id, id)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -72,7 +72,7 @@ func TestMailboxClaimsMatchingMessageAndRelease(t *testing.T) {
 		if id == ulidB {
 			env.Meta["item"] = "selected"
 		}
-		if err := s.Append("sub-1", env); err != nil {
+		if err := appendTo(s, "sub-1", env); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,11 +88,11 @@ func TestMailboxClaimsMatchingMessageAndRelease(t *testing.T) {
 	if again, err := s.Mailbox("sub-1", opts); err != nil || len(again) != 0 {
 		t.Fatalf("second claim = %+v, %v; want none, nil", again, err)
 	}
-	if err := s.Release("sub-1", "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T9"); !errors.Is(err, ErrUnknownID) {
+	if _, err := s.Release("sub-1", "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T9"); !errors.Is(err, ErrUnknownID) {
 		t.Fatalf("Release(unknown) = %v, want ErrUnknownID", err)
 	}
 
-	if err := s.Release("sub-1", ulidB); err != nil {
+	if _, err := s.Release("sub-1", ulidB); err != nil {
 		t.Fatal(err)
 	}
 	claimed, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
@@ -107,7 +107,7 @@ func TestMailboxClaimsMatchingMessageAndRelease(t *testing.T) {
 func TestMarkQueuedRead(t *testing.T) {
 	s, _ := open(t)
 	for _, id := range []string{ulidA, ulidB} {
-		if err := s.Append("sub-1", message(id, id)); err != nil {
+		if err := appendTo(s, "sub-1", message(id, id)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -131,7 +131,7 @@ func TestMarkQueuedRead(t *testing.T) {
 func TestReconcileQueuedReadsOnlyWhatThePromptCarries(t *testing.T) {
 	s, _ := open(t)
 	for _, id := range []string{ulidA, ulidB} {
-		if err := s.Append("sub-1", message(id, id)); err != nil {
+		if err := appendTo(s, "sub-1", message(id, id)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -165,7 +165,7 @@ func TestReconcileQueuedReadsOnlyWhatThePromptCarries(t *testing.T) {
 func TestMessagesCarryTheirMailboxShortID(t *testing.T) {
 	s, _ := open(t)
 	for _, id := range []string{ulidA, ulidB} {
-		if err := s.Append("sub-1", message(id, id)); err != nil {
+		if err := appendTo(s, "sub-1", message(id, id)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -180,7 +180,7 @@ func TestMessagesCarryTheirMailboxShortID(t *testing.T) {
 
 func TestAppendRepairsATornTrailingInboxRecord(t *testing.T) {
 	s, root := open(t)
-	if err := s.Append("sub-1", message(ulidA, "first")); err != nil {
+	if err := appendTo(s, "sub-1", message(ulidA, "first")); err != nil {
 		t.Fatal(err)
 	}
 	inbox := filepath.Join(root, "mail", "sub-1", "inbox.jsonl")
@@ -195,7 +195,7 @@ func TestAppendRepairsATornTrailingInboxRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.Append("sub-1", message(ulidB, "second")); err != nil {
+	if err := appendTo(s, "sub-1", message(ulidB, "second")); err != nil {
 		t.Fatal(err)
 	}
 	msgs, err := s.Messages("sub-1")
@@ -209,7 +209,7 @@ func TestAppendRepairsATornTrailingInboxRecord(t *testing.T) {
 
 func TestAppendReceiptRepairsATornTrailingRecord(t *testing.T) {
 	s, root := open(t)
-	if err := s.Append("sub-1", message(ulidA, "first")); err != nil {
+	if err := appendTo(s, "sub-1", message(ulidA, "first")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
@@ -227,7 +227,7 @@ func TestAppendReceiptRepairsATornTrailingRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.Release("sub-1", ulidA); err != nil {
+	if _, err := s.Release("sub-1", ulidA); err != nil {
 		t.Fatal(err)
 	}
 	msgs, err := s.Messages("sub-1")
@@ -244,6 +244,9 @@ func failAfterFileWrites(t *testing.T, s *Store, n int) (restore func()) {
 	written := 0
 	errDiskFull := errors.New("disk full")
 	s.write = func(f *os.File, data []byte) (int, error) {
+		if filepath.Base(f.Name()) != "receipts.jsonl" {
+			return f.Write(data)
+		}
 		room := n - written
 		if room <= 0 {
 			return 0, errDiskFull
@@ -282,4 +285,40 @@ func readReceipts(t *testing.T, s *Store, id string) []map[string]string {
 		out = append(out, r)
 	}
 	return out
+}
+
+// An id that has gone from the mailbox must not keep the others queued: the next
+// turn start would record them read, though they were never delivered.
+func TestReleaseMovesEveryMessageItFinds(t *testing.T) {
+	s, _ := open(t)
+	for _, id := range []string{ulidA, ulidB} {
+		if err := appendTo(s, "sub-1", message(id, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	s.write = func(f *os.File, data []byte) (int, error) {
+		writes++
+		return f.Write(data)
+	}
+
+	if _, err := s.Release("sub-1", ulidA, "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T9", ulidB); !errors.Is(err, ErrUnknownID) {
+		t.Errorf("Release = %v, want ErrUnknownID", err)
+	}
+
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range msgs {
+		if msg.State != StateStored {
+			t.Errorf("%s state = %q, want %q", msg.Envelope.ID, msg.State, StateStored)
+		}
+	}
+	if writes != 1 {
+		t.Errorf("receipt writes = %d, want 1", writes)
+	}
 }

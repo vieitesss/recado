@@ -39,6 +39,9 @@ func (e ForeignAgent) Error() string {
 // not speak for this hook. The delivery lock is not held while writing. On
 // output failure, release of unhanded claims is best-effort, as for KeepStored.
 func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
+	if plan.Ignore {
+		return nil
+	}
 	id := agent.ID
 	if err := s.refuseForeignAgent(agent); err != nil {
 		return err
@@ -52,15 +55,21 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 				return err
 			}
 		}
-		if err := s.Store.Register(agent); err != nil {
+		if err := s.register(agent, plan.KeepSession); err != nil {
 			return err
 		}
 		if err := s.retirePrior(agent); err != nil {
 			return err
 		}
+		// Keeps gone agents out of later listings. What fails or is in use now is
+		// left for a later start.
+		_ = s.Store.ArchiveGone(agent.ID)
+		if plan.KeepSession {
+			break
+		}
 		drained, err = s.drain(id)
 		if err == nil && plan.KeepStored && len(drained.Stored) > 0 {
-			_ = s.release(id, drained.Stored)
+			_, _ = s.release(id, drained.Stored)
 			drained.Stored = nil
 		}
 	case "turn-start":
@@ -74,12 +83,12 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		if err := s.ensureHookAgent(agent, plan.Configure); err != nil {
 			return err
 		}
-		switch {
-		case plan.StayBusy:
+		switch plan.TurnEnd {
+		case harness.TurnEndBusy:
 			err = s.markBusy(id)
-		case plan.SkipDrain:
+		case harness.TurnEndIdle:
 			err = s.markIdle(id)
-		case plan.HoldTurn:
+		case harness.TurnEndHold:
 			drained, err = s.hold(id)
 		default:
 			drained, err = s.turnEnd(id)
@@ -91,10 +100,10 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		return err
 	}
 	if err := writeHookResponse(plan, out, drained, json, standard); err != nil {
-		_ = s.release(id, drained.Stored)
+		_, _ = s.release(id, drained.Stored)
 		return err
 	}
-	if plan.HoldTurn && len(drained.Stored) > 0 {
+	if plan.TurnEnd == harness.TurnEndHold && len(drained.Stored) > 0 {
 		ids := make([]string, len(drained.Stored))
 		for i, msg := range drained.Stored {
 			ids[i] = msg.Envelope.ID
@@ -115,8 +124,13 @@ type hookDecision struct {
 // hand-over renders the queued messages once and builds the harness's
 // decision; a harness whose NonStop line is set prints it for hooks that are
 // not a Stop hand-over; everything else uses the standard shim report.
+//
+// A dialect with a NonStop line sets its decision word on every hook, so only a
+// held turn is a hand-over for it. One without sets it where --hold asked for a
+// decision, which includes a failed Claude Code turn: that one has nothing to
+// hand over and prints nothing.
 func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
-	if plan.HoldTurn && plan.Response.StopDecision != "" {
+	if plan.Response.StopDecision != "" && (plan.TurnEnd == harness.TurnEndHold || plan.Response.NonStop == "") {
 		return writeStopDecision(out, plan.Response, drained.Stored)
 	}
 	if plan.Response.NonStop != "" {
@@ -177,6 +191,37 @@ func (s *Service) retirePrior(agent store.Agent) error {
 	return s.Store.RetireOthers(agent.PID, agent.Harness, agent.ID)
 }
 
+// register records the session that just started. Messages still queued for an
+// earlier process return to stored first, so that a crash in between is
+// repaired by the next start. A session that goes on keeps the state it had
+// recorded.
+func (s *Service) register(agent store.Agent, goesOn bool) error {
+	release, err := s.Store.LockDelivery(agent.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	old, err := s.Store.Lookup(agent.ID)
+	switch {
+	case err == nil:
+		if goesOn {
+			agent.State, agent.StateTS = old.State, old.StateTS
+		}
+		if old.ReplacedBy(agent.PID) {
+			if err := s.Store.ReleaseQueued(agent.ID); err != nil {
+				return err
+			}
+		}
+	case !errors.Is(err, store.ErrUnknownAgent):
+		return err
+	}
+	return s.Store.Register(agent)
+}
+
+// ensureHookAgent registers the agent a turn hook names when no session start
+// did. Configure is slow (it runs rex), so it runs before the delivery lock is
+// taken; a record made in the meantime is kept, and checked as Hook checked the
+// one it found.
 func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent) error) error {
 	_, err := s.Store.Lookup(agent.ID)
 	if err == nil {
@@ -190,5 +235,17 @@ func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent
 			return err
 		}
 	}
-	return s.Store.Register(agent)
+	release, err := s.Store.LockDelivery(agent.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = s.Store.Lookup(agent.ID)
+	if errors.Is(err, store.ErrUnknownAgent) {
+		return s.Store.Register(agent)
+	}
+	if err != nil {
+		return err
+	}
+	return s.refuseForeignAgent(agent)
 }

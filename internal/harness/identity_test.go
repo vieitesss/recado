@@ -209,13 +209,20 @@ func TestIdentityHookAgent(t *testing.T) {
 			want:     identityConvID,
 		},
 		{
-			name: "own marker keeps the address over its native session",
+			name: "own marker pair is inherited, so agy uses its native session",
 			h:    agy,
 			env: []string{
 				"RECADO_HARNESS=agy", "RECADO_ADDR=subagent-1",
 				"ANTIGRAVITY_CONVERSATION_ID=" + identityConv,
 			},
-			want: "subagent-1",
+			want: identityConvID,
+		},
+		{
+			name:     "own marker pair is inherited, so claude uses the payload",
+			h:        claude,
+			env:      []string{"RECADO_HARNESS=claude", "RECADO_ADDR=parent"},
+			fallback: "abcd1234",
+			want:     "abcd1234",
 		},
 		{
 			name: "launcher address overrides the native session without a marker",
@@ -243,12 +250,18 @@ func TestIdentityHookAgent(t *testing.T) {
 			want: identityCodexID,
 		},
 		{
-			name: "own marker address beats the codex thread",
+			name: "own marker pair is inherited, so codex uses its thread",
 			h:    codex,
 			env: []string{
 				"RECADO_HARNESS=codex", "RECADO_ADDR=worker",
 				"CODEX_THREAD_ID=" + identityCodex,
 			},
+			want: identityCodexID,
+		},
+		{
+			name: "launcher address overrides the codex thread without a marker",
+			h:    codex,
+			env:  []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
 			want: "worker",
 		},
 		{

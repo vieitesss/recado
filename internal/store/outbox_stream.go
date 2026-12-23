@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -14,18 +15,46 @@ type outboxFrame struct {
 	Envelope json.RawMessage `json:"envelope,omitempty"`
 	CaughtUp bool            `json:"caught_up,omitempty"`
 	Others   map[string]int  `json:"others,omitempty"`
+	OutboxID string          `json:"outbox_id,omitempty"`
+	// InvalidCursor refuses the reader's cursor. Such a frame stays at offset 0
+	// with no envelope and no watermark, which a reader that does not know the
+	// field rejects.
+	InvalidCursor bool `json:"invalid_cursor,omitempty"`
 }
+
+// ErrOutboxCursorRefused reports that the frames written refuse the cursor.
+var ErrOutboxCursorRefused = errors.New("outbox cursor refused")
+
+// ErrOutboxReset reports that Consume reset the cursor to the start.
+var ErrOutboxReset = errors.New("outbox does not match the saved cursor")
 
 // WriteOutboxBatch emits the complete records for names after the given
 // offset. A watermark, when requested, covers all complete lines, including
 // those for other names. JSON frames name the records skipped before them in
-// others. Non-JSON output contains envelopes only, without watermarks.
-func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonOutput, watermark bool) (int64, error) {
+// others. The watermark is written when the position moves past after, and
+// otherwise only when heartbeat asks for one. Non-JSON output contains
+// envelopes only, without watermarks.
+//
+// JSON output with watermarks is what a relay follows: each frame names the
+// outbox, and a cursor past the end or off a line boundary is answered with a
+// frame and ErrOutboxCursorRefused.
+func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonOutput, watermark, heartbeat bool) (int64, error) {
+	follow := jsonOutput && watermark
 	batch, err := s.ReadOutbox(after, names)
+	end, id := batch.End, batch.ID
+	enc := json.NewEncoder(w)
+	if follow && after >= 0 && errors.Is(err, ErrInvalidOutboxOffset) {
+		if err := enc.Encode(outboxFrame{OutboxID: id, InvalidCursor: true}); err != nil {
+			return after, err
+		}
+		return after, ErrOutboxCursorRefused
+	}
 	if err != nil {
 		return after, err
 	}
-	enc := json.NewEncoder(w)
+	if !follow {
+		id = ""
+	}
 	for _, record := range batch.Records {
 		if !jsonOutput {
 			err = enc.Encode(record.Envelope)
@@ -33,19 +62,19 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonO
 			var raw []byte
 			raw, err = json.Marshal(record.Envelope)
 			if err == nil {
-				err = enc.Encode(outboxFrame{Offset: record.Offset, Envelope: raw, Others: record.Others})
+				err = enc.Encode(outboxFrame{Offset: record.Offset, Envelope: raw, Others: record.Others, OutboxID: id})
 			}
 		}
 		if err != nil {
 			return after, err
 		}
 	}
-	if jsonOutput && watermark {
-		if err := enc.Encode(outboxFrame{Offset: batch.End, CaughtUp: true, Others: batch.Others}); err != nil {
+	if follow && (heartbeat || end != after) {
+		if err := enc.Encode(outboxFrame{Offset: end, CaughtUp: true, Others: batch.Others, OutboxID: id}); err != nil {
 			return after, err
 		}
 	}
-	return batch.End, nil
+	return end, nil
 }
 
 // OutboxConsumer delivers a stream and persists its cursor only after delivery.
@@ -58,10 +87,20 @@ type OutboxConsumer struct {
 	SaveCursor func(int64) error
 	CaughtUp   func() (bool, error)
 	Others     func(map[string]int) error
+
+	// OutboxID names the outbox the cursor belongs to, empty when none is saved.
+	OutboxID string
+	// SaveOutboxID saves that name, or forgets it when empty. Without it the
+	// name is not tracked.
+	SaveOutboxID func(string) error
 }
 
 // Consume reads complete frames until CaughtUp requests a stop or an error occurs.
 // Progress reports whether at least one cursor update was saved.
+//
+// A frame that refuses the cursor, or that names another outbox than the saved
+// one, resets the cursor to 0 and ends consumption with an error: the next
+// stream reads from the start.
 func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) {
 	reader := bufio.NewReader(r)
 	for {
@@ -72,6 +111,16 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 		var f outboxFrame
 		if err = json.Unmarshal(line, &f); err != nil {
 			return false, progressed, fmt.Errorf("outbox frame: %w", err)
+		}
+		if f.InvalidCursor || (f.OutboxID != "" && c.OutboxID != "" && f.OutboxID != c.OutboxID) {
+			saved, err := c.reset(f.OutboxID)
+			return false, progressed || saved, err
+		}
+		if f.OutboxID != "" && c.OutboxID == "" && c.SaveOutboxID != nil {
+			if err = c.SaveOutboxID(f.OutboxID); err != nil {
+				return false, progressed, err
+			}
+			c.OutboxID = f.OutboxID
 		}
 		if f.Offset < *c.Cursor {
 			return false, progressed, fmt.Errorf("outbox offset moved backwards")
@@ -109,4 +158,22 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 			}
 		}
 	}
+}
+
+// reset moves the cursor to the start of the outbox named id and reports why.
+// The cursor is saved before the name: dying in between repeats the reset,
+// while the other order would keep a cursor of the earlier outbox under the new
+// name. saved reports that both were, and err is then the reason for the reset.
+func (c OutboxConsumer) reset(id string) (saved bool, err error) {
+	was := *c.Cursor
+	if err := c.SaveCursor(0); err != nil {
+		return false, err
+	}
+	*c.Cursor = 0
+	if c.SaveOutboxID != nil && id != c.OutboxID {
+		if err := c.SaveOutboxID(id); err != nil {
+			return false, err
+		}
+	}
+	return true, fmt.Errorf("%w %d: reading it again from the start", ErrOutboxReset, was)
 }

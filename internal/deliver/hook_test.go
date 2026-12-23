@@ -139,7 +139,7 @@ func TestHookDoesNotHoldDeliveryLockDuringResponse(t *testing.T) {
 	}
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
 	started, resume := make(chan struct{}), make(chan struct{})
-	plan := harness.HookPlan{Event: "turn-end", HoldTurn: true}
+	plan := harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndHold}
 	blocking := func(io.Writer, []store.Message, []store.Message, bool) error {
 		close(started)
 		<-resume
@@ -274,12 +274,12 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
 	waiting := f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)
-	if err := f.st.Append("worker", waiting); err != nil {
+	if _, err := f.st.Append("worker", waiting, false); err != nil {
 		t.Fatal(err)
 	}
 
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
-	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", StayBusy: true}, io.Discard, false, writeStored); err != nil {
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndBusy}, io.Discard, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	registered, err := f.st.Lookup("worker")
@@ -305,7 +305,7 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", HoldTurn: true}, &out, false, writeStored); err != nil {
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndHold}, &out, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); got != "waiting\nafter the interrupt\n" {
@@ -315,6 +315,61 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 		if got := f.state(t, "worker", id); got != store.StateRead {
 			t.Errorf("%s state after hold = %q, want %q", id, got, store.StateRead)
 		}
+	}
+}
+
+func TestHookEveryTurnEndValue(t *testing.T) {
+	standard := func(w io.Writer, pushed, stored []store.Message, _ bool) error {
+		_, err := fmt.Fprintf(w, "pushed=%d stored=%d\n", len(pushed), len(stored))
+		return err
+	}
+	block := harness.HookResponse{StopDecision: "block"}
+	for _, tc := range []struct {
+		name     string
+		turnEnd  harness.TurnEnd
+		response harness.HookResponse
+		from     store.AgentState
+		state    store.AgentState
+		message  store.MessageState
+		pushes   int
+		out      string
+	}{
+		{name: "drain and push", turnEnd: harness.TurnEndDrain, from: store.AgentBusy, state: store.AgentIdle, message: store.StateQueued, pushes: 1, out: "pushed=1 stored=0\n"},
+		{name: "hold", turnEnd: harness.TurnEndHold, from: store.AgentBusy, state: store.AgentBusy, message: store.StateRead, out: "pushed=0 stored=1\n"},
+		{name: "stay busy", turnEnd: harness.TurnEndBusy, from: store.AgentIdle, state: store.AgentBusy, message: store.StateStored, out: "pushed=0 stored=0\n"},
+		{name: "idle without draining", turnEnd: harness.TurnEndIdle, from: store.AgentBusy, state: store.AgentIdle, message: store.StateStored, out: "pushed=0 stored=0\n"},
+		// Claude Code's failed turn: --hold asked for a decision, and nothing
+		// is handed over.
+		{name: "idle with a stop decision", turnEnd: harness.TurnEndIdle, response: block, from: store.AgentBusy, state: store.AgentIdle, message: store.StateStored},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, false)
+			f.register(t, "worker", os.Getpid(), tc.from)
+			waiting := f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)
+			if _, err := f.st.Append("worker", waiting, false); err != nil {
+				t.Fatal(err)
+			}
+
+			agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+			plan := harness.HookPlan{Event: "turn-end", TurnEnd: tc.turnEnd, Response: tc.response}
+			var out bytes.Buffer
+			if err := f.svc.Hook(agent, plan, &out, true, standard); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); got != tc.out {
+				t.Errorf("output = %q, want %q", got, tc.out)
+			}
+			registered, err := f.st.Lookup("worker")
+			if err != nil || registered.State != tc.state {
+				t.Errorf("agent = %+v, %v; want %s", registered, err, tc.state)
+			}
+			if got := f.state(t, "worker", waiting.ID); got != tc.message {
+				t.Errorf("message = %q, want %q", got, tc.message)
+			}
+			if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != tc.pushes {
+				t.Errorf("pushes = %+v, %v; want %d", pushes, err, tc.pushes)
+			}
+		})
 	}
 }
 
@@ -599,4 +654,150 @@ func TestHookRefuseForeignAgent(t *testing.T) {
 			t.Fatalf("Hook with empty agent harness = %v, want nil", err)
 		}
 	})
+}
+
+// A hook or send that changes the state holds the delivery lock, so a
+// compaction that rewrites the entry has to read the state under it.
+func TestHookCompactionKeepsAStateChangedAtTheSameMoment(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentBusy)
+	release, err := f.st.LockDelivery("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid(), State: store.AgentBusy}
+	plan := harness.HookPlan{Event: "session-start", KeepSession: true}
+	compacted := make(chan error, 1)
+	go func() { compacted <- f.svc.Hook(agent, plan, io.Discard, false, writeStored) }()
+	select {
+	case err := <-compacted:
+		release()
+		t.Fatalf("compaction did not wait for the delivery lock (err %v)", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	err = f.st.SetState("worker", store.AgentIdle)
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-compacted; err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != store.AgentIdle {
+		t.Errorf("state = %s, want the idle recorded while the compaction waited", got.State)
+	}
+}
+
+// A turn hook looks the agent's session up in Configure, which takes a while: a
+// record made in the meantime is newer than what that hook knows.
+func TestHookTurnKeepsARecordMadeWhileItRegisters(t *testing.T) {
+	turnStart := func(f *fixture, meanwhile func() error) error {
+		plan := harness.HookPlan{Event: "turn-start", Configure: func(*store.Agent) error { return meanwhile() }}
+		return f.svc.Hook(store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}, plan, io.Discard, false, writeStored)
+	}
+
+	t.Run("by its session start", func(t *testing.T) {
+		f := setup(t, false)
+		err := turnStart(f, func() error {
+			agent := store.Agent{ID: "worker", Harness: "fake", Endpoint: "/tmp/worker.sock", PID: os.Getpid()}
+			return f.svc.Hook(agent, harness.HookPlan{Event: "session-start"}, io.Discard, false, writeStored)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.st.Lookup("worker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Endpoint != "/tmp/worker.sock" || got.State != store.AgentBusy {
+			t.Errorf("entry = %+v, want the session start's endpoint, and busy", got)
+		}
+	})
+
+	t.Run("by another harness", func(t *testing.T) {
+		f := setup(t, false)
+		err := turnStart(f, func() error {
+			return f.st.Register(store.Agent{ID: "worker", Harness: "other", PID: os.Getpid()})
+		})
+		var foreign ForeignAgent
+		if !errors.As(err, &foreign) {
+			t.Errorf("Hook = %v, want ForeignAgent", err)
+		}
+		got, err := f.st.Lookup("worker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Harness != "other" || got.State != "" {
+			t.Errorf("entry = %+v, want the other harness's, untouched", got)
+		}
+	})
+}
+
+// sessionStart runs id's session-start hook and returns what it wrote.
+func (f *fixture) sessionStart(t *testing.T, id string, pid int, plan harness.HookPlan) string {
+	t.Helper()
+	plan.Event = "session-start"
+	var out bytes.Buffer
+	if err := f.svc.Hook(store.Agent{ID: id, Harness: "fake", PID: pid}, plan, &out, false, writeStored); err != nil {
+		t.Fatalf("session-start of %s: %v", id, err)
+	}
+	return out.String()
+}
+
+func (f *fixture) archived(t *testing.T, id string) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(f.st.Root(), "agents", "gone", id+".json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+func TestHookSessionStartHandsOverMailWhenArchivingFails(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, store.AgentBusy)
+	if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)); err != nil {
+		t.Fatal(err)
+	}
+	f.register(t, "stuck", deadPID, "")
+	// A file where the mailbox goes keeps the delivery lock from being taken.
+	if err := os.WriteFile(filepath.Join(f.st.Root(), "mail", "stuck"), nil, store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	if out := f.sessionStart(t, "worker", deadPID, harness.HookPlan{}); out != "waiting\n" {
+		t.Fatalf("session-start output = %q, want the waiting message", out)
+	}
+}
+
+func TestHookSessionStartKeepsItsOwnEntryActive(t *testing.T) {
+	f := setup(t, false)
+	f.sessionStart(t, "new", deadPID, harness.HookPlan{})
+	if f.archived(t, "new") {
+		t.Error("the session that started was archived by its own start")
+	}
+}
+
+func TestHookSessionStartOfAContinuedSessionArchives(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "old", deadPID, "")
+	f.sessionStart(t, "new", os.Getpid(), harness.HookPlan{KeepSession: true})
+	if !f.archived(t, "old") {
+		t.Error("the gone agent was not archived")
+	}
+}
+
+func TestHookSessionStartArchivesTheIDsItRetires(t *testing.T) {
+	f := setup(t, false)
+	f.fake.Single = true
+	f.sessionStart(t, "old", os.Getpid(), harness.HookPlan{})
+	f.sessionStart(t, "new", os.Getpid(), harness.HookPlan{})
+	if !f.archived(t, "old") {
+		t.Error("the id retired by this start was not archived by it")
+	}
 }

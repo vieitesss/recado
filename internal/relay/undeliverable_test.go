@@ -18,7 +18,7 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-func TestHandleUnknownClearsFirstFailureAfterParking(t *testing.T) {
+func TestHandleUnresolvedClearsFirstFailureAfterParking(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -38,10 +38,10 @@ func TestHandleUnknownClearsFirstFailureAfterParking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := handleUnknown(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0); err == nil {
+	if err := handleUnresolved(svc, fs, "rpi", base, env, store.ErrUnknownAgent, t0, new(dealtWith)); err == nil {
 		t.Fatal("expected grace error at t0")
 	}
-	if err := handleUnknown(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0.Add(2*time.Minute)); err != nil {
+	if err := handleUnresolved(svc, fs, "rpi", base, env, store.ErrUnknownAgent, t0.Add(2*time.Minute), new(dealtWith)); err != nil {
 		t.Fatalf("expected nil after grace, got %v", err)
 	}
 	raw, err := os.ReadFile(base + ".undeliverable-state")
@@ -57,7 +57,7 @@ func TestHandleUnknownClearsFirstFailureAfterParking(t *testing.T) {
 	}
 }
 
-func TestHandleUnknownDoesNotRepeatNoticeWhenAlreadyRecorded(t *testing.T) {
+func TestHandleUnresolvedDoesNotRepeatNoticeWhenAlreadyRecorded(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -90,15 +90,15 @@ func TestHandleUnknownDoesNotRepeatNoticeWhenAlreadyRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := undeliverableRecord{Envelope: env, Reason: store.ErrUnknownAgent.Error(), Time: envelope.FormatTime(t0)}
-	if appended, err := appendUndeliverable(base+".undeliverable", rec); err != nil {
+	if appended, err := appendUndeliverable(st, base+".undeliverable", rec); err != nil {
 		t.Fatal(err)
 	} else if !appended {
 		t.Fatal("expected new record to be appended")
 	}
-	if err := handleUnknown(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0); err == nil {
+	if err := handleUnresolved(svc, fs, "rpi", base, env, store.ErrUnknownAgent, t0, new(dealtWith)); err == nil {
 		t.Fatal("expected grace error at t0")
 	}
-	if err := handleUnknown(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0.Add(2*time.Minute)); err != nil {
+	if err := handleUnresolved(svc, fs, "rpi", base, env, store.ErrUnknownAgent, t0.Add(2*time.Minute), new(dealtWith)); err != nil {
 		t.Fatalf("expected nil after grace, got %v", err)
 	}
 	raw, err := os.ReadFile(noticeLog)

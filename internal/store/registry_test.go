@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -50,7 +51,7 @@ func TestRegisterLookupList(t *testing.T) {
 		t.Error("agent with this process's pid reported gone")
 	}
 
-	agents, err := s.List()
+	agents, _, err := s.List(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,5 +245,46 @@ func TestRegisterRejectsBadID(t *testing.T) {
 	s, _ := open(t)
 	if err := s.Register(Agent{ID: "../escape", Harness: "fake"}); err == nil {
 		t.Fatal("Register accepted an id with path separators")
+	}
+}
+
+// A read that may work later must not look like a damaged entry: a Relay would
+// take a live Sender for gone.
+func TestLookupTooManyOpenFilesIsNotDamage(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "sub-1", os.Getpid())
+
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Max: limit.Max}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Lookup("sub-1")
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatal(err)
+	}
+
+	var damaged *DamagedError
+	if !errors.Is(err, syscall.EMFILE) || errors.As(err, &damaged) {
+		t.Errorf("Lookup error = %#v, want too many open files and no DamagedError", err)
+	}
+}
+
+// A looping registry directory concerns every agent, not the one looked up.
+func TestLookupInALoopingDirectoryIsNotDamage(t *testing.T) {
+	s, root := open(t)
+	agents := filepath.Join(root, "agents")
+	if err := os.RemoveAll(agents); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(agents, agents); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Lookup("sub-1")
+	var damaged *DamagedError
+	if !errors.Is(err, syscall.ELOOP) || errors.As(err, &damaged) {
+		t.Errorf("Lookup error = %#v, want a symlink loop and no DamagedError", err)
 	}
 }

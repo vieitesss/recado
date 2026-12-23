@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/remote"
@@ -29,6 +30,7 @@ type Relay struct {
 	Start    func(machine string) error
 	Now      func() time.Time       // defaults to time.Now; tests inject a clock
 	Hostname func() (string, error) // defaults to os.Hostname; tests inject one
+	StopWait time.Duration          // limit of Replace's waits; zero means the default
 }
 
 func (r Relay) now() time.Time {
@@ -63,7 +65,7 @@ func (r Relay) Enroll(machine, id string) error {
 	if err != nil {
 		return err
 	}
-	f, err := store.LockFile(base+".senders", os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
+	f, err := lockSenders(base + ".senders")
 	if err != nil {
 		return err
 	}
@@ -87,15 +89,22 @@ func (r Relay) Enroll(machine, id string) error {
 			return err
 		}
 	}
-	lock, err := store.LockFile(base+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX|syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-		return nil
-	}
-	if err != nil {
+	lock, err := tryInstanceLock(base + ".lock")
+	if lock == nil {
 		return err
 	}
 	store.Unlock(lock)
 	return r.startRelay(machine)
+}
+
+// tryInstanceLock takes the instance lock at path if it is free. It returns
+// neither a lock nor an error if another process holds it.
+func tryInstanceLock(path string) (*os.File, error) {
+	lock, err := store.LockFile(path, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, nil
+	}
+	return lock, err
 }
 
 // EnrollConfigured records id as a Sender for every configured Machine and
@@ -147,21 +156,33 @@ func readCursor(base string) (int64, error) {
 	return n, nil
 }
 func writeCursor(base string, n int64) error {
-	f, err := os.CreateTemp(filepath.Dir(base), ".cursor-*")
-	if err != nil {
+	return replaceFile(base+".cursor", strconv.FormatInt(n, 10))
+}
+
+// The outbox id has a file of its own, so that the cursor file stays one
+// integer an older recado can read.
+func readOutboxID(base string) (string, error) {
+	b, err := os.ReadFile(base + ".outbox-id")
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return strings.TrimSpace(string(b)), err
+}
+
+// writeOutboxID saves id, or removes the saved one when id is empty.
+func writeOutboxID(base, id string) error {
+	if id != "" {
+		return replaceFile(base+".outbox-id", id)
+	}
+	if err := os.Remove(base + ".outbox-id"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	defer os.Remove(f.Name())
-	if _, err = fmt.Fprintf(f, "%d\n", n); err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), base+".cursor")
+	return nil
+}
+
+// replaceFile atomically replaces the file at path with one line.
+func replaceFile(path, line string) error {
+	return atomicfile.Write(path, []byte(line+"\n"), store.FileMode)
 }
 
 // Run holds the instance lock and reconnects until the outbox is caught up and
@@ -179,36 +200,42 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	if err != nil {
 		return fmt.Errorf("relay %s already running: %w", machine, err)
 	}
-	instance := &relayInstance{relay: r, base: base, lock: lock}
+	log := openRelayLog(base+".log", now)
+	instance := &relayInstance{relay: r, base: base, lock: lock, log: log}
 	defer func() {
 		if instance.lock != nil {
 			store.Unlock(instance.lock)
 		}
 	}()
-	log, err := os.OpenFile(base+".log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, store.FileMode)
-	if err != nil {
-		return err
-	}
-	defer log.Close()
 	defer func() {
 		if resultErr != nil {
-			_, _ = fmt.Fprintf(log, "%s: %v\n", now().UTC().Format(time.RFC3339), resultErr)
+			log.failed("", resultErr)
 		}
 	}()
-	if err := log.Chmod(store.FileMode); err != nil {
-		return err
-	}
 	id, err := r.Delivery.Machines.SelfID()
 	if err != nil {
 		return fmt.Errorf("installation id: %w", err)
 	}
 	names := &upstreamNames{id: id, machine: machine, hostname: r.Hostname, log: log, now: now}
-	names.refresh()
 	cursor, err := readCursor(base)
 	if err != nil {
 		return err
 	}
+	if err := writeRecord(lock); err != nil {
+		return err
+	}
 	delay := 200 * time.Millisecond
+	dealt := &dealtWith{}
+	caughtUp := func() (bool, error) {
+		exit, err := instance.mayExitAtWatermark()
+		if err == nil {
+			log.worked()
+		}
+		return exit, err
+	}
+	if exit, err := instance.mayExitAtStart(); err != nil || exit {
+		return err
+	}
 	for {
 		exit, err := instance.mayExitBeforePull()
 		if err != nil {
@@ -217,12 +244,23 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		if exit {
 			return nil
 		}
-		done, progressed, err := pull(ctx, r.Delivery, machine, names, base, &cursor, log, instance.mayExitAtWatermark, now)
+		// A Relay that never failed leaves its log empty: stderr is logged if the
+		// try fails, or while it is slow to catch up.
+		stderr := &connStderr{log: log}
+		done, progressed, err := pull(ctx, r.Delivery, machine, names, base, &cursor, dealt, log, stderr, func() (bool, error) {
+			stderr.settle()
+			return caughtUp()
+		}, now)
+		stderr.settle()
 		if done || ctx.Err() != nil {
 			return nil
 		}
-		if err != nil {
-			_, _ = fmt.Fprintf(log, "%s: %v\n", now().UTC().Format(time.RFC3339), err)
+		switch {
+		case errors.Is(err, store.ErrOutboxReset):
+			// The Relay goes on from the start: it has not failed.
+			stderr.noted(err)
+		case err != nil:
+			stderr.failed(err)
 		}
 		if progressed {
 			delay = 200 * time.Millisecond
@@ -243,13 +281,45 @@ type relayInstance struct {
 	relay Relay
 	base  string
 	lock  *os.File
+	log   *relayLog
+}
+
+// mayExitAtStart is mayExitBeforePull for a Relay that starts, which also
+// prunes the senders file. The answer comes from the file as it was, so that
+// pruned Senders still count as recorded.
+func (r *relayInstance) mayExitAtStart() (bool, error) {
+	path := r.base + ".senders"
+	f, err := lockSenders(path)
+	if err != nil {
+		return false, err
+	}
+	defer store.Unlock(f)
+	enrolled, live, err := liveSenders(f, r.relay.Delivery.Store)
+	if err != nil {
+		return false, err
+	}
+	exit := exitsBeforePull(enrolled, live)
+	if exit {
+		// Before the file is replaced: an Enroll can lock the new one at once,
+		// and must then find no Relay.
+		r.releaseInstanceLock()
+	}
+	// A senders file left unpruned does not stop deliveries.
+	if err := pruneSenders(f, path, r.relay.Delivery.Store); err != nil {
+		r.log.noted(r.log.entry("", fmt.Errorf("prune senders: %w", err)))
+	}
+	return exit, nil
 }
 
 // mayExitBeforePull reports whether the Relay may exit before reading the
-// outbox: at least one Sender was recorded for this Machine and none is live.
+// outbox.
 func (r *relayInstance) mayExitBeforePull() (bool, error) {
-	return r.mayExit(func(enrolled, live bool) bool { return enrolled && !live })
+	return r.mayExit(exitsBeforePull)
 }
+
+// exitsBeforePull: at least one Sender was recorded for this Machine and none
+// is live.
+func exitsBeforePull(enrolled, live bool) bool { return enrolled && !live }
 
 // mayExitAtWatermark reports whether the Relay may exit once the outbox is
 // caught up: no recorded Sender is live.
@@ -261,7 +331,7 @@ func (r *relayInstance) mayExitAtWatermark() (bool, error) {
 // releases the instance lock while still holding the senders lock, so an
 // enrollment that arrives after this check starts a new Relay.
 func (r *relayInstance) mayExit(shouldExit func(enrolled, live bool) bool) (bool, error) {
-	f, err := r.lockSenders()
+	f, err := lockSenders(r.base + ".senders")
 	if err != nil {
 		return false, err
 	}
@@ -275,10 +345,6 @@ func (r *relayInstance) mayExit(shouldExit func(enrolled, live bool) bool) (bool
 	}
 	r.releaseInstanceLock()
 	return true, nil
-}
-
-func (r *relayInstance) lockSenders() (*os.File, error) {
-	return store.LockFile(r.base+".senders", os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
 }
 
 func (r *relayInstance) releaseInstanceLock() {
@@ -308,7 +374,9 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 		}
 		enrolled = true
 		a, err := st.Lookup(id)
-		if errors.Is(err, store.ErrUnknownAgent) {
+		// A Sender with no entry or a damaged one is not live.
+		var damaged *store.DamagedError
+		if errors.Is(err, store.ErrUnknownAgent) || errors.As(err, &damaged) {
 			continue
 		}
 		if err != nil {
@@ -320,13 +388,13 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	}
 }
 
-func pull(ctx context.Context, svc *deliver.Service, machine string, names *upstreamNames, base string, cursor *int64, log *os.File, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
+func pull(ctx context.Context, svc *deliver.Service, machine string, names *upstreamNames, base string, cursor *int64, dealt *dealtWith, log, stderr io.Writer, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
 	if now == nil {
 		now = time.Now
 	}
 	names.refresh()
 	accepted := names.list()
-	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, accepted, *cursor, log)
+	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, accepted, *cursor, stderr)
 	if err != nil {
 		return false, false, err
 	}
@@ -335,20 +403,39 @@ func pull(ctx context.Context, svc *deliver.Service, machine string, names *upst
 	if err != nil {
 		return false, false, err
 	}
+	outboxID, err := readOutboxID(base)
+	if err != nil {
+		return false, false, err
+	}
 	consumer := store.OutboxConsumer{
-		Cursor: cursor,
+		Cursor:       cursor,
+		OutboxID:     outboxID,
+		SaveOutboxID: func(id string) error { return writeOutboxID(base, id) },
 		Deliver: func(env envelope.Envelope) error {
-			err := deliverOutbox(svc, machine, accepted, env)
+			file, err := dealt.holder(svc.Store, base+".undeliverable", env.ID, log, now())
+			if err != nil {
+				return err
+			}
+			if file != "" {
+				// The cursor passes the message once this returns nil, so it has
+				// to be on disk. A file removed since it was read holds nothing
+				// to wait for.
+				if err := svc.Store.SyncStored(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				return failures.clear(env.ID)
+			}
+			err = deliverOutbox(svc, machine, accepted, env, dealt)
 			if err == nil {
 				if err := failures.clear(env.ID); err != nil {
 					return err
 				}
 				return nil
 			}
-			if !errors.Is(err, store.ErrUnknownAgent) {
+			if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 				return err
 			}
-			return handleUnknown(svc, failures, machine, env.To.Machine, base, env, err, now())
+			return handleUnresolved(svc, failures, machine, base, env, err, now(), dealt)
 		},
 		SaveCursor: func(n int64) error { return writeCursor(base, n) },
 		CaughtUp:   mayExit,
@@ -357,7 +444,9 @@ func pull(ctx context.Context, svc *deliver.Service, machine string, names *upst
 	return consumer.Consume(stream.Stdout)
 }
 
-func deliverOutbox(svc *deliver.Service, machine string, names []string, env envelope.Envelope) error {
+// deliverOutbox delivers a pulled envelope to its local recipient and adds it to
+// dealt once that mailbox has it, even if the delivery then failed.
+func deliverOutbox(svc *deliver.Service, machine string, names []string, env envelope.Envelope, dealt *dealtWith) error {
 	if !env.From.IsLocal() {
 		return fmt.Errorf("invalid remote sender %q", env.From)
 	}
@@ -365,7 +454,15 @@ func deliverOutbox(svc *deliver.Service, machine string, names []string, env env
 		return fmt.Errorf("invalid upstream recipient %q", env.To)
 	}
 	env.From = addr.Address{Machine: machine, Agent: env.From.Agent}
-	env.To = addr.Local(env.To.Agent)
-	_, err := svc.Deliver(env)
+	// Resolved here, to know whose mailbox to look in when the delivery fails.
+	agent, err := svc.Store.ResolveRecipient(env.To.Agent)
+	if err != nil {
+		return err
+	}
+	env.To = addr.Local(agent.ID)
+	_, err = svc.Deliver(env)
+	if err == nil || svc.Store.MailboxHolds(agent.ID, env.ID) {
+		dealt.add(env.ID, svc.Store.MailboxPath(agent.ID))
+	}
 	return err
 }

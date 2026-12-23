@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-const openCodeRunner = `
+const openCodeRunner = dialJS + `
 import { pathToFileURL } from "node:url";
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 
@@ -20,6 +21,7 @@ const tools = {};
 const shells = {};
 const events = [];
 const failures = [];
+const held = new Map();
 const logError = console.error;
 console.error = (...args) => { failures.push(args.join(" ")); logError(...args); };
 
@@ -27,6 +29,8 @@ const ctx = {
 	session: {
 		async prompt({ sessionID, text, delivery }) {
 			if (refused.has(sessionID)) throw new Error("session " + sessionID + " is busy");
+			const wait = held.get(sessionID);
+			if (wait) await wait();
 			prompts.push({ sessionID, text, delivery });
 		},
 	},
@@ -52,15 +56,44 @@ const stop = await plugin.setup(ctx);
 const emit = (type, sessionID) => new Promise((done) =>
 	events.push({ value: { type, data: { sessionID } }, done }));
 
-function push(frame) {
-	return new Promise((resolve) => {
-		const sock = net.createConnection(process.env.RECADO_STATE_DIR + "/run/opencode-" + process.pid + "-1.sock", () =>
-			sock.write(JSON.stringify(frame) + "\n"));
-		let buf = "";
-		sock.setTimeout(4000, () => sock.destroy());
-		sock.on("data", (chunk) => { buf += chunk.toString("utf8"); });
-		sock.on("close", () => resolve(buf.trim()));
+const sockPath = process.env.RECADO_STATE_DIR + "/run/opencode-" + process.pid + "-1.sock";
+const push = (frame) => dial(sockPath, frameLine(frame)).reply;
+const forB = { agent: "ses_b", id: "ID-B", text: "for B" };
+const promptsForB = () => prompts.filter((p) => p.sessionID === "ses_b").length;
+const twoSessions = async () => {
+	await emit("session.created", "ses_a");
+	await emit("session.created", "ses_b");
+};
+
+// hold makes the session's next prompt wait until the scenario settles it.
+function hold(sessionID) {
+	let enter, release, refuse;
+	const entered = new Promise((resolve) => { enter = resolve; });
+	const outcome = new Promise((resolve, reject) => {
+		release = resolve;
+		refuse = () => reject(new Error("session " + sessionID + " is busy"));
 	});
+	held.set(sessionID, () => { held.delete(sessionID); enter(); return outcome; });
+	return { entered, release, refuse };
+}
+
+// occupy puts a prompt for ses_a in front of the queue, so what follows waits.
+async function occupy() {
+	const gate = hold("ses_a");
+	push({ agent: "ses_a", text: "for A" });
+	await gate.entered;
+	return gate;
+}
+
+const recado = (...args) => new Promise((resolve, reject) =>
+	execFile("recado", args, { encoding: "utf8", env: { ...process.env, RECADO_ADDR: "sender", RECADO_HARNESS: "opencode" } },
+		(err, stdout, stderr) => err ? reject(new Error(stderr)) : resolve(stdout)));
+
+// retried has recado drain the message to B again, and reports how it ended.
+async function retried(sent) {
+	await emit("session.execution.succeeded", "ses_b");
+	await settle();
+	result({ pushed: sent.pushed, b: promptsForB(), status: (await recado("status", sent.short)).trim() });
 }
 
 const cases = {
@@ -70,6 +103,100 @@ const cases = {
 		while (prompts.length === 0 && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		result({ prompts });
+	},
+
+	async unicode() {
+		await emit("session.created", "ses_a");
+		await dial(sockPath, ...splitInsideEuro({ agent: "ses_a", text: "split € here" })).reply;
+		await push({ agent: "ses_a", text: longText });
+		result({ split: prompts[0]?.text, long: prompts[1]?.text === longText });
+	},
+
+	async lateQueued() {
+		await twoSessions();
+		const a = await occupy();
+		const sent = JSON.parse(await recado("send", "ses_b", "for B", "--json"));
+		a.release();
+		await settle();
+		await retried(sent);
+	},
+
+	async lateSubmitting() {
+		await twoSessions();
+		const b = hold("ses_b");
+		const sent = JSON.parse(await recado("send", "ses_b", "for B", "--json"));
+		b.release();
+		await settle();
+		await retried(sent);
+	},
+
+	async latePending() {
+		await twoSessions();
+		const waiting = process.env.HOLD === "waiting";
+		const gate = waiting ? await occupy() : hold("ses_b");
+		const late = dial(sockPath, frameLine(forB));
+		await (waiting ? settle() : gate.entered);
+		late.hangUp();
+		await emit("session.execution.succeeded", "ses_b"); // pending lists ID-B
+		gate.release();
+		await settle();
+		await emit("session.execution.succeeded", "ses_b"); // and lists it again
+		await settle();
+		result({ b: promptsForB() });
+	},
+
+	async repeat() {
+		await twoSessions();
+		const waiting = process.env.HOLD === "waiting";
+		const gate = waiting ? await occupy() : hold("ses_b");
+		const first = push(forB);
+		await (waiting ? settle() : gate.entered);
+		const second = push(forB);
+		await settle();
+		gate.release();
+		result({ first: await first, second: await second, b: promptsForB() });
+	},
+
+	async refusedRepeat() {
+		await twoSessions();
+		const waiting = process.env.HOLD === "waiting";
+		const a = waiting ? await occupy() : undefined;
+		const b = hold("ses_b");
+		const first = push(forB);
+		await (waiting ? settle() : b.entered);
+		const second = push(forB);
+		await settle();
+		a?.release();
+		await b.entered;
+		b.refuse();
+		const replies = [await first, await second];
+		result({ replies, later: await push(forB), b: promptsForB() });
+	},
+
+	async senderGone() {
+		await twoSessions();
+		const a = await occupy();
+		const late = dial(sockPath, frameLine(forB));
+		await settle();
+		late.hangUp();
+		await settle();
+		a.release();
+		await settle();
+		result({ b: promptsForB() });
+	},
+
+	async refusedHandedOver() {
+		await twoSessions();
+		const b = hold("ses_b");
+		const late = dial(sockPath, frameLine(forB));
+		await b.entered;
+		late.hangUp();
+		await emit("session.execution.succeeded", "ses_b"); // pending lists ID-B
+		b.refuse();
+		await settle();
+		await emit("session.execution.started", "ses_b"); // the next event
+		await settle();
+		result({ b: promptsForB() });
 	},
 
 	async refusedBacklog() {
@@ -230,7 +357,27 @@ func TestOpenCodePluginRefusesAFrameForAnUnknownSession(t *testing.T) {
 	}
 }
 
-func TestOpenCodePluginIgnoresAForeignHarnessAddress(t *testing.T) {
+func TestNestedOpenCodeSessionLeavesItsParentAlone(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, run := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	parentUntouched := nestedParent(t, state, "opencode", run)
+
+	got := runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "backlog",
+		"RECADO_HARNESS":   "opencode",
+		"RECADO_ADDR":      "boss",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	if prompts, _ := got["prompts"].([]any); len(prompts) != 0 {
+		t.Errorf("the nested session received %v, want none of the parent's messages", prompts)
+	}
+	parentUntouched()
+}
+
+func TestOpenCodePluginIgnoresAnInheritedAddress(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		harness string
@@ -238,7 +385,7 @@ func TestOpenCodePluginIgnoresAForeignHarnessAddress(t *testing.T) {
 	}{
 		{"foreign harness", "pi", "ses_a"},
 		{"launcher without harness", "", "boss"},
-		{"launcher with opencode harness", "opencode", "boss"},
+		{"parent opencode session", "opencode", "ses_a"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := map[string]string{

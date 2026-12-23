@@ -1,6 +1,6 @@
 # recado
 
-Messages between coding agents, delivered as their next turn, across harnesses
+Messages between coding agents, delivered into their sessions, across harnesses
 and machines. No daemon.
 
 **Status:** usable, not stable. The CLI, the envelope format and the state
@@ -10,9 +10,9 @@ release notes.
 ## Why
 
 - **A message arrives as a turn.** recado hands it to the recipient's harness
-  through the harness's own API. Nothing is typed into a terminal, and nothing
-  lands in the middle of a running turn: a busy agent gets it when its turn
-  ends, an idle one is woken.
+  through the harness's own API. Nothing is typed into a terminal. An idle agent
+  is woken; a busy one gets it when its turn ends, except Pi, which gets it
+  inside the running turn.
 - **Send and forget.** `recado send` returning 0 means the message is stored
   and recado owns its delivery. The sender never polls or waits.
 - **Any machine you can reach.** An agent on your laptop can talk to one over
@@ -60,7 +60,11 @@ recado agents --state idle          # only live agents that are idle (or busy)
 
 `recado agents` also shows each agent's name: the repository or directory its
 session started in. You can send to a name instead of an id when it names one
-live agent; if several match, recado lists them and exits 2.
+live agent, or to the first or last 4 or more characters of an id. One live
+match wins over any number of gone ones; if several live agents match, or
+several gone ones and no live one, recado lists them and exits 2. If one agent's
+registry file cannot be read, `recado agents` warns about it and the other
+agents keep working.
 
 Agents use three commands:
 
@@ -71,7 +75,7 @@ recado reply 7k2q "Reuse the session helper."
 ```
 
 `ask` does not block: the asking agent ends its turn and the answer arrives as
-its next one. The recipient sees each message as a new turn:
+its next one. The recipient sees each message like this:
 
 ```
 [recado] from subagent-build-4188 · question (id 7k2q)
@@ -87,7 +91,7 @@ tells each one which `recado` line to report back with.
 
 | Harness | Receives | Sends | Notes |
 | --- | --- | --- | --- |
-| Claude Code ≥ 2.1.224 | yes | yes | woken only while idle; otherwise delivered when its turn ends |
+| Claude Code ≥ 2.1.224 | yes | yes | woken only while idle; otherwise delivered when its turn ends, except an interrupted or failed one; interrupts are seen on ≥ 2.1.335 (rerun `recado skill setup` after upgrading) |
 | Antigravity (`agy`) | yes | yes | woken while idle via `agentapi send-message`; otherwise delivered at `Stop` |
 | Pi ≥ 1.2.0 | yes | yes | queued after the running tool calls |
 | OpenCode ≥ 2.0.0 | yes | yes | queued while busy |
@@ -126,7 +130,9 @@ recado must be installed on both ends. Only your side runs commands, so it
 works into containers and behind NAT: replies from `rpi` are pulled back by a
 relay that starts for every configured machine when a local agent session
 starts (or when a machine is added during a live session), not only after a
-send, and runs while that local agent is alive. The registry is
+send, and runs while that local agent is alive. If a message is delivered but
+the relay cannot be set up, `send` and `reply` still succeed and warn that
+replies from that machine may not arrive by themselves. The registry is
 `${XDG_CONFIG_HOME:-~/.config}/recado/machines.toml`.
 
 Remote agents reply to `recado+upstream://<id>/<agent>`, where `<id>` is this
@@ -153,6 +159,9 @@ success, `1` failure, `2` usage error or unknown address.
   `recado send manager-4123 --kind complete --meta report=out.md "summary"`.
   A harness exports its own address to whatever it spawns; the child ignores it
   and keeps the session it runs in (see [docs/adr/0006](docs/adr/0006-inherited-identity-is-not-yours.md)).
+  A launcher that itself runs inside an agent's session has to unset
+  `RECADO_HARNESS` for the agent it starts, or `RECADO_ADDR` does not name that
+  agent.
 - `--kind` is free text (`message` by default; only `question` changes how the
   message is shown). `--meta k=v` attaches string metadata recado passes
   through untouched.
@@ -167,7 +176,9 @@ success, `1` failure, `2` usage error or unknown address.
 
 - `recado inbox [--peek] --as ID` lists an agent's mailbox and `recado status
   ID` prints a message's delivery state (`stored`, `queued`, `read`). Both are
-  for recovery and debugging; delivery never needs them.
+  for recovery and debugging; delivery never needs them. `inbox --as` takes a
+  registered agent, an existing mailbox or your own id; anything else is an
+  unknown address.
 
 `recado <command> --help` documents the rest. Design decisions and their
 reasons are in [docs/adr](docs/adr); the vocabulary is in
@@ -181,6 +192,11 @@ recado update --main   # build the main branch from source instead (needs Go)
 recado skill remove    # remove the skill, shims and hooks
 rm "$(command -v recado)"
 ```
+
+`recado skill setup` also restarts every running relay of its state directory
+with the new binary, after any push the relay has in progress, so no reply is
+lost in the switch. A relay it cannot stop is left running, with a warning that
+says how to stop it. Run it yourself after installing by hand.
 
 State lives in `${XDG_STATE_HOME:-~/.local/state}/recado` (override with
 `RECADO_STATE_DIR`); delete it to forget every agent and message.

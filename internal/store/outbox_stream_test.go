@@ -24,7 +24,7 @@ func TestOutboxConsumerHandsOffUnchangedEnvelopeBeforeSaving(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire bytes.Buffer
-	end, err := st.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true)
+	end, err := st.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}

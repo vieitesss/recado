@@ -23,32 +23,6 @@ func fakeRegistry(t *testing.T, script string) *machine.Registry {
 	return r
 }
 
-func TestAgentsListsMachineAndAddressesEntries(t *testing.T) {
-	r := fakeRegistry(t, `printf '{"agents":[{"id":"sub-1","name":"sb","harness":"fake","pid":7,"live":true,"state":"idle","cwd":"/work"}]}'`)
-
-	agents, err := remote.Client{Machines: r}.Agents("rpi", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(agents) != 1 || agents[0].ID != "sub-1" || agents[0].Address != "recado://rpi/sub-1" || agents[0].Name != "sb" || agents[0].Live != true || agents[0].State != "idle" || agents[0].CWD != "/work" {
-		t.Fatalf("agents = %+v", agents)
-	}
-}
-
-func TestAgentsRejectsAnInvalidResponse(t *testing.T) {
-	r := fakeRegistry(t, `printf '{"agents":[{"id":"../etc"}]}'`)
-	_, err := remote.Client{Machines: r}.Agents("rpi", false)
-	if want := `machine "rpi": invalid agents response: agent id "../etc"`; err == nil || err.Error() != want {
-		t.Fatalf("invalid id error = %v, want %q", err, want)
-	}
-
-	r = fakeRegistry(t, `printf 'not json'`)
-	_, err = remote.Client{Machines: r}.Agents("rpi", false)
-	if err == nil || !strings.HasPrefix(err.Error(), `machine "rpi": invalid agents response: `) {
-		t.Fatalf("bad JSON error = %v, want an invalid agents response", err)
-	}
-}
-
 func TestFailuresClassifyTransportErrors(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -80,7 +54,7 @@ func TestFailuresClassifyTransportErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := remote.Client{Machines: fakeRegistry(t, tc.script)}.Agents("rpi", false)
+			err := remote.Client{Machines: fakeRegistry(t, tc.script)}.Agents("rpi", false, &struct{}{})
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("error = %v, want %q", err, tc.want)
 			}
@@ -88,6 +62,25 @@ func TestFailuresClassifyTransportErrors(t *testing.T) {
 				t.Fatalf("ErrRemoteUsage = %v, want %v", errors.Is(err, remote.ErrRemoteUsage), tc.isUsage)
 			}
 		})
+	}
+}
+
+func TestAgentsAsksForGoneAgentsOnlyWhenTold(t *testing.T) {
+	// The transport answers with the command it was asked to run.
+	client := remote.Client{Machines: fakeRegistry(t, `printf '{"command":"%s %s"}' "$0" "$*"`)}
+	for withGone, want := range map[bool]string{
+		false: "recado agents --json",
+		true:  "recado agents --json --all",
+	} {
+		var got struct {
+			Command string `json:"command"`
+		}
+		if err := client.Agents("rpi", withGone, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Command != want {
+			t.Errorf("withGone=%v ran %q, want %q", withGone, got.Command, want)
+		}
 	}
 }
 

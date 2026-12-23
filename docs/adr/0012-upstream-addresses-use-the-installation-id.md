@@ -33,6 +33,9 @@ launchers. The hostname is only a display label.
 
 - Copying `machines.toml` to another machine copies its id; two installations
   with one id would pull each other's replies. Delete `[self]` from the copy.
-- A `machines.toml` managed elsewhere (for example a dotfiles symlink) should
-  carry `[self] id` in its source; otherwise recado replaces the file with a
-  copy when it adds the id, as `recado machine add` already does.
+- A symlinked `machines.toml` (for example from dotfiles) gets the id written
+  to the file it links to, so machines that share that file through dotfiles
+  would share the id too. One that recado cannot write has to carry `[self]
+  id` already; otherwise sends to other machines and relays fail.
+- A recado up to v0.8.0 refuses a file with `[self]`. Every recado that reads
+  the file has to ignore unknown tables before one that writes the id runs.
