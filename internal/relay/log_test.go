@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/machine"
@@ -119,12 +120,15 @@ working again; repeats left out: 0
 	}
 }
 
-func TestRelayDoesNotRepeatAnUndeliverableAsItAges(t *testing.T) {
+// envelopeFor writes to $dir/envelope what an Agent over there sends to the
+// Agent id here.
+func (rig *logRig) envelopeFor(t *testing.T, id string) {
+	t.Helper()
 	host, err := os.Hostname()
 	if err != nil {
 		t.Fatal(err)
 	}
-	to, err := addr.Parse("recado+upstream://" + host + "/ghost")
+	to, err := addr.Parse("recado+upstream://" + host + "/" + id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,11 +140,15 @@ func TestRelayDoesNotRepeatAnUndeliverableAsItAges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := newLogRig(t, `printf '{"offset":1,"envelope":%s}\n' "$(cat "$dir/envelope")"
-echo '{"offset":1,"caught_up":true}'`)
 	if err := os.WriteFile(filepath.Join(rig.dir, "envelope"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRelayDoesNotRepeatAnUndeliverableAsItAges(t *testing.T) {
+	rig := newLogRig(t, `printf '{"offset":1,"envelope":%s}\n' "$(cat "$dir/envelope")"
+echo '{"offset":1,"caught_up":true}'`)
+	rig.envelopeFor(t, "ghost")
 	// Each connection is 30s after the one before, as the Relay sees it.
 	start := time.Now()
 	rig.relay.Now = func() time.Time {
@@ -343,6 +351,172 @@ func TestRelayLogRemembersOnlyWhatItWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, want := timestamp.ReplaceAllString(string(data), ""), "refused\na note\n"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// enrollManager makes the live Agent "manager" a Sender: the Relay goes on until
+// a script removes $root/agents/manager.json.
+func (rig *logRig) enrollManager(t *testing.T) {
+	t.Helper()
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// holdLog locks the log, as another process would, until release or the end of
+// the test.
+func (rig *logRig) holdLog(t *testing.T) (release func()) {
+	t.Helper()
+	held, err := store.LockFile(rig.base+".log", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() { store.Unlock(held) })
+	t.Cleanup(release)
+	return release
+}
+
+func TestRelayLogsWhatItsNextTriesPrintOnce(t *testing.T) {
+	// The second try stays open past the time its stderr would be logged.
+	rig := newLogRig(t, `case $n in
+1) echo 'one' >&2
+	until grep -q one "$root/relay/rpi.log"; do sleep 0.05; done
+	echo 'two' >&2; exit 255 ;;
+2) echo 'one' >&2; sleep 1.8; echo 'two' >&2; exit 255 ;;
+*) rm "$root/agents/manager.json"; echo '{"offset":1,"caught_up":true}' ;;
+esac`)
+	rig.enrollManager(t)
+	if err := rig.run(t); err != nil {
+		t.Fatal(err)
+	}
+	want := "one\ntwo\noutbox connection: EOF\nworking again; repeats left out: 1\n"
+	if got := timestamp.ReplaceAllString(rig.read(t), ""); got != want {
+		t.Errorf("log =\n%swant\n%s", got, want)
+	}
+}
+
+func TestRelayLogsNothingOfAConnectionThatCatchesUp(t *testing.T) {
+	rig := newLogRig(t, `echo 'a banner' >&2
+echo '{"offset":1,"caught_up":true}'
+echo 'a later warning' >&2
+sleep 1.8
+rm "$root/agents/manager.json"
+echo '{"offset":2,"caught_up":true}'`)
+	rig.enrollManager(t)
+	if err := rig.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if log := rig.read(t); log != "" {
+		t.Errorf("log = %q, want it empty", log)
+	}
+}
+
+func TestRelayKeepsItsLogWithinTheBoundWhileAConnectionIsStuck(t *testing.T) {
+	rig := newLogRig(t, `head -c 3000000 /dev/zero | tr '\0' x >&2
+printf ' ssh: waiting\n' >&2
+exec sleep 30`)
+	if err := os.WriteFile(rig.base+".log", oldLog(logBound-40), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stop := rig.start(t)
+	rig.logs(t, "xxx ssh: waiting\n")
+	rig.checkLog(t)
+	stop()
+}
+
+func TestRelayLogsAStuckConnectionOnceItsLogIsFree(t *testing.T) {
+	rig := newLogRig(t, `echo 'ssh: waiting' >&2
+: > "$dir/first"
+exec sleep 30`)
+	release := rig.holdLog(t)
+	rig.start(t)
+	rig.printed(t, "first")
+	time.Sleep(stderrDelay + 200*time.Millisecond) // the first try to log it found the log held
+	release()
+	rig.logs(t, "ssh: waiting\n")
+}
+
+func TestRelayDeliversWhileItsLogIsHeld(t *testing.T) {
+	// The first try fails, so that there is something to log before delivering.
+	rig := newLogRig(t, `[ $n = 1 ] && { echo 'ssh: refused' >&2; exit 255; }
+printf '{"offset":1,"envelope":%s}\n' "$(cat "$dir/envelope")"
+echo '{"offset":1,"caught_up":true}'
+exec sleep 30`)
+	rig.envelopeFor(t, "manager")
+	rig.enrollManager(t)
+	release := rig.holdLog(t)
+	rig.start(t)
+	// Before the Relay is stopped: one waiting for the lock would never stop.
+	t.Cleanup(release)
+	eventually(t, 3*time.Second, "delivery", func() bool {
+		messages, err := rig.st.Messages("manager")
+		return err == nil && len(messages) == 1
+	})
+}
+
+func TestRelayLogRepeatsItselfAfterARecovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rpi.log")
+	log := openRelayLog(path, time.Now)
+	for range 2 {
+		log.noted("a note\n")
+		log.noted("a note\n")
+		for range 2 {
+			stderr := &connStderr{log: log}
+			fmt.Fprintln(stderr, "ssh: refused")
+			stderr.settle()
+			stderr.failed(errors.New("EOF"))
+		}
+		log.worked()
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("a note\nssh: refused\nEOF\nworking again; repeats left out: 1\n", 2)
+	if got := timestamp.ReplaceAllString(string(data), ""); got != want {
+		t.Errorf("log =\n%swant\n%s", got, want)
+	}
+}
+
+func TestRelayLogSeesOneFailureBehindTemporaryFileNames(t *testing.T) {
+	dir := t.TempDir()
+	log := openRelayLog(filepath.Join(dir, "rpi.log"), time.Now)
+	// A directory cannot be replaced, and the error names the temporary file.
+	target := filepath.Join(dir, "rpi.cursor")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first := atomicfile.Write(target, []byte("1\n"), store.FileMode)
+	second := atomicfile.Write(target, []byte("1\n"), store.FileMode)
+	if first == nil || second == nil || first.Error() == second.Error() {
+		t.Fatalf("errors = %v and %v, want two that differ", first, second)
+	}
+	log.failed("", first)
+	log.failed("", second)
+	data, err := os.ReadFile(filepath.Join(dir, "rpi.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), "\n"); got != 1 {
+		t.Errorf("log = %q, want one line", data)
+	}
+}
+
+func TestRelayLogKeepsOnlyTheLastFailureToCompare(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rpi.log")
+	log := openRelayLog(path, time.Now)
+	for _, reason := range []string{"refused", "denied", "refused"} {
+		log.failed("", errors.New(reason))
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := timestamp.ReplaceAllString(string(data), ""), "refused\ndenied\nrefused\n"; got != want {
 		t.Errorf("log = %q, want %q", got, want)
 	}
 }

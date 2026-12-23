@@ -1,6 +1,8 @@
 package relay
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -169,5 +171,86 @@ func TestPruningLosesNoSenderEnrolledMeanwhile(t *testing.T) {
 	}
 	if strings.Contains(lines, "unknown-") {
 		t.Errorf("unknown Senders left: %q", lines)
+	}
+}
+
+// openFIFO opens the FIFO at path to write, once a reader has it.
+func openFIFO(t *testing.T, path string) *os.File {
+	t.Helper()
+	var f *os.File
+	eventually(t, 5*time.Second, "reader of "+path, func() bool {
+		var err error
+		f, err = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err != nil && !errors.Is(err, syscall.ENXIO) {
+			t.Fatal(err)
+		}
+		return err == nil
+	})
+	return f
+}
+
+// An Enroll can lock the new senders file at once, and must then find no Relay.
+// The entry of the Sender "slow" is a FIFO, which holds the Relay that starts at
+// each read of it: first to decide whether to exit, then to prune.
+func TestRelayThatStartsToExitFreesItsLockBeforePruning(t *testing.T) {
+	rig := newLogRig(t, "")
+	agents := filepath.Join(rig.st.Root(), "agents")
+	if err := os.MkdirAll(agents, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entry, next := filepath.Join(agents, "slow.json"), filepath.Join(agents, "next")
+	for _, path := range []string{entry, next} {
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone, err := json.Marshal(store.Agent{ID: "slow", PID: deadPID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The unknown Sender is what makes pruning replace the file.
+	rig.enroll(t, "slow", "unknown")
+	lock, err := store.LockFile(rig.base+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := &relayInstance{relay: rig.relay, base: rig.base, lock: lock, log: openRelayLog(rig.base+".log", time.Now)}
+	type answer struct {
+		exit bool
+		err  error
+	}
+	started := make(chan answer, 1)
+	go func() {
+		exit, err := instance.mayExitAtStart()
+		started <- answer{exit, err}
+	}()
+	answerWith := func(f *os.File) {
+		if _, err := f.Write(gone); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deciding := openFIFO(t, entry)
+	if err := os.Rename(next, entry); err != nil {
+		t.Fatal(err)
+	}
+	answerWith(deciding)
+	pruning := openFIFO(t, entry)
+	if got := rig.senders(t); got != "slow\nunknown\n" {
+		t.Errorf("senders = %q before pruning ends", got)
+	}
+	if successor, err := store.LockFile(rig.base+".lock", os.O_RDWR, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Errorf("instance lock held while pruning: %v", err)
+	} else {
+		store.Unlock(successor)
+	}
+	answerWith(pruning)
+	if got := <-started; got.err != nil || !got.exit {
+		t.Fatalf("mayExitAtStart = %v, %v; want it to exit", got.exit, got.err)
+	}
+	if got := rig.senders(t); got != "slow\n" {
+		t.Errorf("senders = %q, want the file replaced", got)
 	}
 }
