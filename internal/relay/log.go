@@ -258,7 +258,10 @@ func (c *connStderr) flush() {
 	defer c.log.mu.Unlock()
 	switch rest := c.rest(); {
 	case rest == "":
-		c.unlogged = 0
+		// A whole line like the last one logged is a repeat. One still open may
+		// yet go on differently.
+		open := len(c.tail.b) - bytes.LastIndexByte(c.tail.b, '\n') - 1
+		c.unlogged = min(c.unlogged, open)
 	case c.log.append(endLine(rest)):
 		c.wrote()
 	default:

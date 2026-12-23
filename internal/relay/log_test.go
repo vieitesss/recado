@@ -426,6 +426,25 @@ func TestRelayLogsWholeALineThatStartsLikeTheLastOne(t *testing.T) {
 	}
 }
 
+func TestRelayLeavesARepeatedLineOutOfWhatFollowsIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rpi.log")
+	log := openRelayLog(path, time.Now)
+	first := &connStderr{log: log}
+	say(first, "touch your key\ntimed out\n")
+	first.settle()
+	second := &connStderr{log: log}
+	say(second, "touch your key\ntimed ")
+	say(second, "in\n")
+	second.settle()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "touch your key\ntimed out\ntimed in\n"; got != want {
+		t.Errorf("log =\n%swant\n%s", got, want)
+	}
+}
+
 func TestRelayLogsNothingOfAConnectionThatCatchesUp(t *testing.T) {
 	rig := newLogRig(t, `echo 'a banner' >&2
 echo '{"offset":1,"caught_up":true}'
