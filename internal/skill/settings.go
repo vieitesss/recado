@@ -487,7 +487,7 @@ func isSymlink(path string) bool {
 }
 
 func writeFile(path string, data []byte) error {
-	path = atomicfile.Target(path)
+	path = atomicfile.FollowLinks(path)
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()

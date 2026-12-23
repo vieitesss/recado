@@ -14,7 +14,7 @@ import (
 const maxTempBase = 100
 
 // Write replaces the file at path, or creates it, with data and exactly mode.
-// Its directory must exist. A symlink at path is replaced: see Target.
+// Its directory must exist. A symlink at path is replaced: see FollowLinks.
 func Write(path string, data []byte, mode os.FileMode) error {
 	pending, err := Prepare(path, data, mode)
 	if err != nil {
@@ -63,10 +63,10 @@ func (p Pending) Commit() error { return os.Rename(p.tmp, p.path) }
 // Discard removes the temporary file, if Commit has not taken it.
 func (p Pending) Discard() { _ = os.Remove(p.tmp) }
 
-// Target follows path's symlinks to the file they finally name, which need not
+// FollowLinks follows path's symlinks to the file they finally name, which need not
 // exist. No path here is cleaned: the kernel has to resolve a ".." that follows
 // a linked directory.
-func Target(path string) string {
+func FollowLinks(path string) string {
 	for range 40 { // the kernel's own limit on a chain
 		target, err := os.Readlink(path)
 		if err != nil {

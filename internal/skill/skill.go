@@ -88,7 +88,7 @@ func (f File) Install() error {
 		return err
 	}
 	// The error would otherwise name only the temporary file.
-	if err := atomicfile.Write(atomicfile.Target(f.Path), f.Content, f.Mode); err != nil {
+	if err := atomicfile.Write(atomicfile.FollowLinks(f.Path), f.Content, f.Mode); err != nil {
 		return fmt.Errorf("%s: %w", f.Path, err)
 	}
 	return nil
