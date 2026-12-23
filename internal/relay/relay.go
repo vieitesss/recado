@@ -204,19 +204,12 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 			store.Unlock(instance.lock)
 		}
 	}()
-	log, err := os.OpenFile(base+".log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, store.FileMode)
-	if err != nil {
-		return err
-	}
-	defer log.Close()
+	log := openRelayLog(base+".log", now)
 	defer func() {
 		if resultErr != nil {
-			_, _ = fmt.Fprintf(log, "%s: %v\n", now().UTC().Format(time.RFC3339), resultErr)
+			log.failed("", resultErr)
 		}
 	}()
-	if err := log.Chmod(store.FileMode); err != nil {
-		return err
-	}
 	host, err := os.Hostname()
 	if err != nil {
 		return err
@@ -233,6 +226,13 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	}
 	delay := 200 * time.Millisecond
 	dealt := &dealtWith{}
+	caughtUp := func() (bool, error) {
+		exit, err := instance.mayExitAtWatermark()
+		if err == nil {
+			log.worked()
+		}
+		return exit, err
+	}
 	for {
 		exit, err := instance.mayExitBeforePull()
 		if err != nil {
@@ -241,12 +241,19 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		if exit {
 			return nil
 		}
-		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, dealt, log, instance.mayExitAtWatermark, now)
+		// Logged only if the try fails: a Relay that never failed leaves its log
+		// empty.
+		stderr := &tail{}
+		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, dealt, log, stderr, caughtUp, now)
 		if done || ctx.Err() != nil {
 			return nil
 		}
-		if err != nil {
-			_, _ = fmt.Fprintf(log, "%s: %v\n", now().UTC().Format(time.RFC3339), err)
+		switch {
+		case errors.Is(err, store.ErrOutboxReset):
+			// The Relay goes on from the start: it has not failed.
+			log.noted(log.entry(stderr.String(), err))
+		case err != nil:
+			log.failed(stderr.String(), err)
 		}
 		if progressed {
 			delay = 200 * time.Millisecond
@@ -346,11 +353,11 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	}
 }
 
-func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, dealt *dealtWith, log *os.File, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
+func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, dealt *dealtWith, log, stderr io.Writer, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
 	if now == nil {
 		now = time.Now
 	}
-	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, host, *cursor, log)
+	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, host, *cursor, stderr)
 	if err != nil {
 		return false, false, err
 	}

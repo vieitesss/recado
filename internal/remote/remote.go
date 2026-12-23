@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -161,6 +162,11 @@ type Stream struct {
 	stop   func() bool
 }
 
+// How long Close waits, once the command is dead, for another process that
+// still holds its stderr: an ssh ControlMaster outlives the connection that
+// started it.
+const streamWaitDelay = 500 * time.Millisecond
+
 // Close kills the remote command and waits for it.
 func (s *Stream) Close() {
 	if s.stop != nil {
@@ -178,6 +184,7 @@ func (c Client) OutboxStream(ctx context.Context, machineName, host string, afte
 		return nil, err
 	}
 	cmd.Stderr = stderr
+	cmd.WaitDelay = streamWaitDelay
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

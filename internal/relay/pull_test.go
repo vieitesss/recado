@@ -83,7 +83,7 @@ func (rig *pullRig) pull(t *testing.T, at time.Time) (bool, error) {
 func (rig *pullRig) run(t *testing.T, at time.Time) (bool, error) {
 	t.Helper()
 	caughtUp := func() (bool, error) { return true, nil }
-	done, _, err := pull(context.Background(), rig.svc, "rpi", "host", rig.base, &rig.cursor, &rig.dealt, rig.log, caughtUp, func() time.Time { return at })
+	done, _, err := pull(context.Background(), rig.svc, "rpi", "host", rig.base, &rig.cursor, &rig.dealt, rig.log, rig.log, caughtUp, func() time.Time { return at })
 	return done, err
 }
 

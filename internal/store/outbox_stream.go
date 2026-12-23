@@ -24,6 +24,9 @@ type outboxFrame struct {
 // ErrOutboxCursorRefused reports that the frames written refuse the cursor.
 var ErrOutboxCursorRefused = errors.New("outbox cursor refused")
 
+// ErrOutboxReset reports that Consume reset the cursor to the start.
+var ErrOutboxReset = errors.New("outbox does not match the saved cursor")
+
 // WriteOutboxBatch emits the complete records for host after the given offset.
 // A watermark, when requested, covers all complete lines, including other hosts.
 // It is written when the position moves past after, and otherwise only when
@@ -161,5 +164,5 @@ func (c OutboxConsumer) reset(id string) (saved bool, err error) {
 			return false, err
 		}
 	}
-	return true, fmt.Errorf("outbox does not match the saved cursor %d: reading it again from the start", was)
+	return true, fmt.Errorf("%w %d: reading it again from the start", ErrOutboxReset, was)
 }
