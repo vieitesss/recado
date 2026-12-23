@@ -136,6 +136,7 @@ The caller's address is $RECADO_ADDR, else what the harness adapter detects.`,
 		a.newAgentsCmd(),
 		a.newWhoamiCmd(),
 		a.newHookCmd(),
+		newSubagentCmd(),
 	)
 	return root
 }
@@ -161,7 +162,7 @@ func skipEndpointCapture(cmd *cobra.Command) bool {
 	}
 	for c := cmd; c != nil && c.HasParent(); c = c.Parent() {
 		switch c.Name() {
-		case "hook", "help", "completion":
+		case "hook", "help", "completion", "subagent":
 			return true
 		}
 	}
