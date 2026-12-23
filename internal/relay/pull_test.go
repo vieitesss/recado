@@ -194,7 +194,7 @@ func TestPullKeepsRecordingAfterAnUndeliverableMessageOverOneMiB(t *testing.T) {
 func ambiguousReviewers(t *testing.T, st *store.Store) {
 	t.Helper()
 	for _, id := range []string{"reviewer-one", "reviewer-two"} {
-		if err := st.Register(store.Agent{ID: id, Name: "reviewer", PID: os.Getpid()}); err != nil {
+		if err := st.Register(store.Agent{ID: id, Name: "reviewer", CWD: "/work/" + id + "-dir", PID: os.Getpid()}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -236,6 +236,28 @@ func TestPullMovesPastAnAmbiguousRecipientAfterGrace(t *testing.T) {
 	n := notices[0]
 	if n.Kind != envelope.KindUndeliverable || n.To.String() != "recado://local/worker" || !strings.Contains(n.Body, stuck.ID) || !strings.Contains(n.Body, "ambiguous agent name") {
 		t.Fatalf("notice = %+v", n)
+	}
+	agents, _, err := rig.local.List(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := 0
+	for _, a := range agents {
+		if a.Name != "reviewer" {
+			continue
+		}
+		told++
+		if a.CWD == "" || !strings.Contains(records[0].Reason, a.CWD) {
+			t.Errorf("record = %q, want the directory %q of %s", records[0].Reason, a.CWD, a.ID)
+		}
+		for _, private := range []string{a.ID, a.CWD} {
+			if strings.Contains(n.Body, private) {
+				t.Errorf("notice tells the other machine %q: %s", private, n.Body)
+			}
+		}
+	}
+	if told != 2 {
+		t.Fatalf("%d agents named reviewer, want 2", told)
 	}
 }
 

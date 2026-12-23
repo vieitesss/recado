@@ -140,7 +140,13 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, bas
 }
 
 func undeliverableNotice(env envelope.Envelope, machine string, cause error, now time.Time) (envelope.Envelope, error) {
-	body := fmt.Sprintf("Message %s to %s is undeliverable: %v", env.ID, env.To, cause)
+	reason := cause.Error()
+	if errors.Is(cause, store.ErrAmbiguousName) {
+		// The cause lists local agents and their directories, which are not the
+		// other machine's to know. The Relay's own record keeps them.
+		reason = fmt.Sprintf("%v %q: it matches more than one agent; send to the agent's full id", store.ErrAmbiguousName, env.To.Agent)
+	}
+	body := fmt.Sprintf("Message %s to %s is undeliverable: %s", env.ID, env.To, reason)
 	notice, err := envelope.New(
 		addr.Local(env.To.Agent),
 		addr.Address{Machine: machine, Agent: env.From.Agent},
