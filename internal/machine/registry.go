@@ -2,7 +2,6 @@
 package machine
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -46,7 +46,7 @@ type Registry struct {
 	Kinds map[string]Kind
 }
 
-func DefaultPath() (string, error) {
+func defaultPath() (string, error) {
 	base := os.Getenv("XDG_CONFIG_HOME")
 	if base == "" {
 		home, err := os.UserHomeDir()
@@ -56,6 +56,16 @@ func DefaultPath() (string, error) {
 		base = filepath.Join(home, ".config")
 	}
 	return filepath.Join(base, "recado", "machines.toml"), nil
+}
+
+// Default is the registry of the machines this user configured, in
+// recado/machines.toml under XDG_CONFIG_HOME or ~/.config.
+func Default() (*Registry, error) {
+	path, err := defaultPath()
+	if err != nil {
+		return nil, err
+	}
+	return &Registry{Path: path, Kinds: DefaultKinds()}, nil
 }
 
 func (r *Registry) validate(m Machine) error {
@@ -74,31 +84,46 @@ func (r *Registry) validate(m Machine) error {
 	return nil
 }
 
-// List reads a small TOML subset: [machines.NAME] tables with quoted kind and target.
+// List reads the [machines.NAME] tables with their quoted kind and target. It
+// ignores other tables and keys, which a newer recado may have written.
 func (r *Registry) List() ([]Machine, error) {
-	f, err := os.Open(r.Path)
+	machines, _, err := r.read()
+	return machines, err
+}
+
+// read is List plus the keys set directly under [machines], whose names Add
+// cannot use for a table.
+func (r *Registry) read() ([]Machine, map[string]bool, error) {
+	data, err := os.ReadFile(r.Path)
 	if errors.Is(err, os.ErrNotExist) {
-		return []Machine{}, nil
+		return []Machine{}, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer f.Close()
 	var machines []Machine
 	seen := map[string]bool{}
 	keys := map[string]bool{}
+	settings := map[string]bool{}
 	line := 0
-	fail := func(err error) ([]Machine, error) { return nil, fmt.Errorf("%s:%d: %w", r.Path, line, err) }
+	fail := func(err error) ([]Machine, map[string]bool, error) {
+		return nil, nil, fmt.Errorf("%s:%d: %w", r.Path, line, err)
+	}
 	finish := func() error {
 		if len(machines) == 0 {
 			return nil
 		}
 		return r.validate(machines[len(machines)-1])
 	}
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line++
-		s := strings.TrimSpace(scanner.Text())
+	stmts, err := statements(string(data))
+	if err != nil {
+		line = stmts[len(stmts)-1].line
+		return fail(err)
+	}
+	top, inMachines, inMachine := true, false, false
+	for _, st := range stmts {
+		line = st.line
+		s := strings.TrimSpace(st.text)
 		if s == "" || strings.HasPrefix(s, "#") {
 			continue
 		}
@@ -106,14 +131,20 @@ func (r *Registry) List() ([]Machine, error) {
 			if err := finish(); err != nil {
 				return fail(err)
 			}
-			end := strings.IndexByte(s, ']')
-			if end < 0 || !commentOnly(s[end+1:]) || !strings.HasPrefix(s[:end], "[machines.") {
-				return fail(fmt.Errorf("invalid table %q", s))
-			}
-			name, err := tableName(s[:end])
+			path, array, err := header(s)
 			if err != nil {
 				return fail(err)
 			}
+			top = false
+			inMachines = len(path) == 1 && path[0] == "machines"
+			inMachine = len(path) == 2 && path[0] == "machines"
+			if array && (inMachines || inMachine) {
+				return fail(fmt.Errorf("invalid table %q", s))
+			}
+			if !inMachine {
+				continue
+			}
+			name := path[1]
 			if seen[name] {
 				return fail(fmt.Errorf("duplicate machine %q", name))
 			}
@@ -122,13 +153,30 @@ func (r *Registry) List() ([]Machine, error) {
 			keys = map[string]bool{}
 			continue
 		}
-		key, value, ok := strings.Cut(s, "=")
-		key = strings.TrimSpace(key)
-		if !ok || len(machines) == 0 || (key != "kind" && key != "target") || keys[key] {
+		path, value, err := cutKey(s)
+		if err != nil || !strings.HasPrefix(value, "=") {
+			return fail(fmt.Errorf("invalid line %q", s))
+		}
+		key := path[0]
+		// A machine written as a key would be lost if ignored: machines at the
+		// top level, or under [machines] an inline table or a dotted kind or target.
+		last := path[len(path)-1]
+		definesMachine := inMachines && (strings.HasPrefix(strings.TrimSpace(value[1:]), "{") ||
+			len(path) > 1 && (last == "kind" || last == "target"))
+		if top && key == "machines" || definesMachine {
+			return fail(fmt.Errorf("invalid key %q: write a [machines.NAME] table", key))
+		}
+		if inMachines {
+			settings[key] = true
+		}
+		if !inMachine || (key != "kind" && key != "target") {
+			continue
+		}
+		if len(path) > 1 || keys[key] {
 			return fail(fmt.Errorf("invalid or duplicate key %q", key))
 		}
 		keys[key] = true
-		v, err := parseString(strings.TrimSpace(value))
+		v, err := parseString(strings.TrimSpace(value[1:]))
 		if err != nil {
 			return fail(err)
 		}
@@ -139,9 +187,6 @@ func (r *Registry) List() ([]Machine, error) {
 			m.Target = v
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return fail(err)
-	}
 	if err := finish(); err != nil {
 		return fail(err)
 	}
@@ -149,46 +194,7 @@ func (r *Registry) List() ([]Machine, error) {
 	if machines == nil {
 		machines = []Machine{}
 	}
-	return machines, nil
-}
-
-func tableName(table string) (string, error) {
-	key := strings.TrimPrefix(table, "[machines.")
-	if strings.HasPrefix(key, "\"") || strings.HasPrefix(key, "'") {
-		return parseString(key)
-	}
-	if strings.Contains(key, ".") {
-		return "", fmt.Errorf("machine names containing dots must be quoted")
-	}
-	return key, nil
-}
-
-func commentOnly(s string) bool {
-	s = strings.TrimSpace(s)
-	return s == "" || strings.HasPrefix(s, "#")
-}
-
-func parseString(s string) (string, error) {
-	if len(s) < 2 || (s[0] != '\'' && s[0] != '"') {
-		return "", fmt.Errorf("expected quoted value")
-	}
-	quote := s[0]
-	for i := 1; i < len(s); i++ {
-		if quote == '"' && s[i] == '\\' {
-			i++
-			continue
-		}
-		if s[i] == quote {
-			if !commentOnly(s[i+1:]) {
-				return "", fmt.Errorf("trailing text after value")
-			}
-			if quote == '\'' {
-				return s[1:i], nil
-			}
-			return strconv.Unquote(s[:i+1])
-		}
-	}
-	return "", fmt.Errorf("unterminated value")
+	return machines, settings, nil
 }
 
 func (r *Registry) Lookup(name string) (Machine, error) {
@@ -220,9 +226,12 @@ func (r *Registry) Add(name, kind, target string) error {
 	if err := r.validate(m); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidMachine, err)
 	}
-	machines, err := r.List()
+	machines, settings, err := r.read()
 	if err != nil {
 		return err
+	}
+	if settings[name] {
+		return fmt.Errorf("%w: %q is already a key under [machines]", ErrInvalidMachine, name)
 	}
 	for _, existing := range machines {
 		if existing.Name == name {
@@ -257,22 +266,24 @@ func (r *Registry) Remove(name string) error {
 	if err != nil {
 		return err
 	}
+	stmts, err := statements(string(data))
+	if err != nil {
+		return err
+	}
 	var out strings.Builder
 	skip := false
-	for _, line := range strings.SplitAfter(string(data), "\n") {
-		s := strings.TrimSpace(line)
+	for _, st := range stmts {
+		s := strings.TrimSpace(st.text)
 		if strings.HasPrefix(s, "[") {
-			end := strings.IndexByte(s, ']')
-			if end >= 0 {
-				key, err := tableName(s[:end])
-				if err != nil {
-					return err
-				}
-				skip = key == name
+			path, _, err := header(s)
+			if err != nil {
+				return err
 			}
+			// Nested tables belong to their machine and go with it.
+			skip = len(path) > 1 && path[0] == "machines" && path[1] == name
 		}
 		if !skip || s == "" || strings.HasPrefix(s, "#") {
-			out.WriteString(line)
+			out.WriteString(st.text)
 		}
 	}
 	return r.write([]byte(out.String()))
@@ -286,22 +297,16 @@ func (r *Registry) lock() (*os.File, error) {
 	return store.LockFile(r.Path+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
 }
 
+// write replaces the file the path finally names, so that a link to it stays.
 func (r *Registry) write(data []byte) error {
-	dir := filepath.Dir(r.Path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	path := atomicfile.FollowLinks(r.Path)
+	err := os.MkdirAll(atomicfile.Dir(path), 0o700)
+	if err == nil {
+		err = atomicfile.Write(path, data, store.FileMode)
 	}
-	f, err := os.CreateTemp(dir, ".machines.*")
+	// The error would otherwise name only the temporary file or the linked one.
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", r.Path, err)
 	}
-	defer os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), r.Path)
+	return nil
 }

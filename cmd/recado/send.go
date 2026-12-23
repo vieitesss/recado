@@ -6,11 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/relay"
+	"github.com/vieitesss/recado/internal/remote"
 )
 
 func (a *app) newSendCmd() *cobra.Command {
@@ -82,10 +88,7 @@ copies its meta. Always name the message: never "the last question".`,
 				return err
 			}
 			res, err := r.Reply(from, args[0], body)
-			if err != nil {
-				return err
-			}
-			return printSent(cmd, view(res))
+			return printDelivered(cmd, res, err)
 		}),
 	}
 }
@@ -108,10 +111,31 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 		return usage(err)
 	}
 	res, err := r.Send(env)
-	if err != nil {
+	return printDelivered(cmd, res, err)
+}
+
+// printDelivered prints what Relay.Send or Relay.Reply returned. A message that
+// was delivered is reported as sent even when enrollment then failed: an error
+// would invite a retry that stores a second copy.
+func printDelivered(cmd *cobra.Command, res deliver.Result, err error) error {
+	var enrollment *relay.EnrollError
+	if errors.As(err, &enrollment) {
+		remark(cmd, "warning: %v\n", enrollment)
+	} else if err != nil {
 		return err
 	}
 	return printSent(cmd, view(res))
+}
+
+// remark writes to stderr about a message already delivered, so failing to
+// write it changes nothing.
+func remark(cmd *cobra.Command, format string, args ...any) {
+	// Unless someone listens for it, SIGPIPE from a write to stderr kills the
+	// process.
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	defer signal.Stop(pipe)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), format, args...)
 }
 
 func (a *app) newDeliverCmd() *cobra.Command {
@@ -129,7 +153,7 @@ This is the one entry point for remote sends, the relay and other software.`,
 				return err
 			}
 			in := bufio.NewReader(cmd.InOrStdin())
-			delivered := []sent{}
+			delivered := []remote.Delivered{}
 			for {
 				line, rerr := in.ReadBytes('\n')
 				if len(bytes.TrimSpace(line)) > 0 {
@@ -151,9 +175,7 @@ This is the one entry point for remote sends, the relay and other software.`,
 				}
 			}
 			if jsonFlag(cmd) {
-				return printJSON(cmd.OutOrStdout(), struct {
-					Delivered []sent `json:"delivered"`
-				}{delivered})
+				return printJSON(cmd.OutOrStdout(), remote.DeliverResponse{Delivered: delivered})
 			}
 			for _, r := range delivered {
 				if _, err := fmt.Fprintln(cmd.OutOrStdout(), r.Short); err != nil {

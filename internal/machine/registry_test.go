@@ -56,9 +56,8 @@ func TestListWithoutAFileIsEmpty(t *testing.T) {
 
 func TestListRejectsBrokenFiles(t *testing.T) {
 	cases := map[string]string{
-		"unknown section": "[other.rpi]\nkind = \"ssh\"\ntarget = \"rpi\"\n",
-		"unknown key":     "[machines.rpi]\nkind = \"ssh\"\ntarget = \"rpi\"\nport = \"22\"\n",
-		"key outside":     "kind = \"ssh\"\n",
+		"machines as key": "machines.rpi.kind = \"ssh\"\n",
+		"no equals":       "[machines.rpi]\nkind = \"ssh\"\ntarget = \"rpi\"\nnope\n",
 		"unquoted value":  "[machines.rpi]\nkind = ssh\ntarget = \"rpi\"\n",
 		"missing target":  "[machines.rpi]\nkind = \"ssh\"\n",
 		"missing kind":    "[machines.rpi]\ntarget = \"rpi\"\n",
@@ -287,13 +286,13 @@ func TestKindsAreCommandPrefixes(t *testing.T) {
 
 func TestDefaultPathFollowsXDG(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/xdg")
-	if got, err := DefaultPath(); err != nil || got != "/xdg/recado/machines.toml" {
-		t.Errorf("DefaultPath() = %q, %v", got, err)
+	if got, err := defaultPath(); err != nil || got != "/xdg/recado/machines.toml" {
+		t.Errorf("defaultPath() = %q, %v", got, err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "/home/u")
-	if got, err := DefaultPath(); err != nil || got != "/home/u/.config/recado/machines.toml" {
-		t.Errorf("DefaultPath() = %q, %v", got, err)
+	if got, err := defaultPath(); err != nil || got != "/home/u/.config/recado/machines.toml" {
+		t.Errorf("defaultPath() = %q, %v", got, err)
 	}
 }
 

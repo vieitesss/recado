@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -25,21 +26,6 @@ var ErrRemoteUsage = errors.New("remote recado rejected input")
 // Client runs recado operations on Machines from a machine registry.
 type Client struct {
 	Machines *machine.Registry
-}
-
-// Agent is one entry in a remote machine's agent listing.
-type Agent struct {
-	ID         string `json:"id"`
-	Address    string `json:"address"`
-	Name       string `json:"name,omitempty"`
-	Harness    string `json:"harness"`
-	PID        int    `json:"pid"`
-	Live       bool   `json:"live"`
-	State      string `json:"state,omitempty"`
-	CWD        string `json:"cwd,omitempty"`
-	RexSession string `json:"rex_session,omitempty"`
-	RexBlock   string `json:"rex_block,omitempty"`
-	RexLabel   string `json:"rex_label,omitempty"`
 }
 
 func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
@@ -90,18 +76,32 @@ func failure(machineName string, err error, stderr string) error {
 	return fmt.Errorf("machine %q transport failed: %w", machineName, err)
 }
 
+// InvalidResponse reports that what machine answered to operation is unusable
+// because of cause.
+func InvalidResponse(machineName, operation string, cause error) error {
+	return fmt.Errorf("machine %q: invalid %s response: %w", machineName, operation, cause)
+}
+
 func decode(machineName, operation string, data []byte, out any) error {
 	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("machine %q: invalid %s response: %w", machineName, operation, err)
+		return InvalidResponse(machineName, operation, err)
 	}
 	return nil
 }
 
-// Delivered is the remote machine's record of one delivered Envelope.
+// Delivered is one delivered Envelope as recado's --json output reports it. To
+// is the recipient as addressed on the machine that printed it.
 type Delivered struct {
-	Short  string
-	Pushed bool
-	Gone   bool
+	ID     string `json:"id"`
+	Short  string `json:"short"`
+	To     string `json:"to"`
+	Pushed bool   `json:"pushed"`
+	Gone   bool   `json:"gone,omitempty"`
+}
+
+// DeliverResponse is what `recado deliver --json` prints.
+type DeliverResponse struct {
+	Delivered []Delivered `json:"delivered"`
 }
 
 // Deliver sends env to machine as the local agent in from and checks the
@@ -131,15 +131,7 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 	if err != nil {
 		return Delivered{}, err
 	}
-	var response struct {
-		Delivered []struct {
-			ID     string `json:"id"`
-			Short  string `json:"short"`
-			To     string `json:"to"`
-			Pushed bool   `json:"pushed"`
-			Gone   bool   `json:"gone"`
-		} `json:"delivered"`
-	}
+	var response DeliverResponse
 	if err := decode(machineName, "deliver", out, &response); err != nil {
 		return Delivered{}, err
 	}
@@ -153,7 +145,7 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 	if delivered, err := addr.Parse(r.To); err != nil || !delivered.IsLocal() {
 		return Delivered{}, fmt.Errorf("machine %q: invalid deliver response", machineName)
 	}
-	return Delivered{Short: r.Short, Pushed: r.Pushed, Gone: r.Gone}, nil
+	return r, nil
 }
 
 // Validate reports whether machine is configured and its transport has a
@@ -169,6 +161,11 @@ type Stream struct {
 	cmd    *exec.Cmd
 	stop   func() bool
 }
+
+// How long Close waits, once the command is dead, for another process that
+// still holds its stderr: an ssh ControlMaster outlives the connection that
+// started it.
+const streamWaitDelay = 500 * time.Millisecond
 
 // Close kills the remote command and waits for it.
 func (s *Stream) Close() {
@@ -187,6 +184,7 @@ func (c Client) OutboxStream(ctx context.Context, machineName, host string, afte
 		return nil, err
 	}
 	cmd.Stderr = stderr
+	cmd.WaitDelay = streamWaitDelay
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -198,32 +196,20 @@ func (c Client) OutboxStream(ctx context.Context, machineName, host string, afte
 	return &Stream{Stdout: stdout, cmd: cmd, stop: stop}, nil
 }
 
-// Agents lists the agents registered on machine, including gone ones when
-// withGone is true.
-func (c Client) Agents(machineName string, withGone bool) ([]Agent, error) {
+// Agents runs `recado agents --json` on machine, with --all when withGone, and
+// decodes what it prints into out. The caller checks the values out then holds.
+func (c Client) Agents(machineName string, withGone bool, out any) error {
 	args := []string{"agents", "--json"}
 	if withGone {
 		args = append(args, "--all")
 	}
 	cmd, err := c.command(machineName, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out, err := run(machineName, cmd, nil)
+	data, err := run(machineName, cmd, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var response struct {
-		Agents []Agent `json:"agents"`
-	}
-	if err := decode(machineName, "agents", out, &response); err != nil {
-		return nil, err
-	}
-	for i := range response.Agents {
-		if id := response.Agents[i].ID; !addr.ValidID(id) {
-			return nil, fmt.Errorf("machine %q: invalid agents response: agent id %q", machineName, id)
-		}
-		response.Agents[i].Address = addr.Address{Machine: machineName, Agent: response.Agents[i].ID}.String()
-	}
-	return response.Agents, nil
+	return decode(machineName, "agents", data, out)
 }

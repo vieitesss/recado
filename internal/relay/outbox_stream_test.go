@@ -26,7 +26,12 @@ func streamStore(t *testing.T) *store.Store {
 
 func appendStreamMessage(t *testing.T, st *store.Store, host, body string) envelope.Envelope {
 	t.Helper()
-	to, err := addr.Parse("recado+upstream://" + host + "/manager")
+	return appendStreamMessageTo(t, st, host, "manager", body)
+}
+
+func appendStreamMessageTo(t *testing.T, st *store.Store, host, agent, body string) envelope.Envelope {
+	t.Helper()
+	to, err := addr.Parse("recado+upstream://" + host + "/" + agent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,13 +57,13 @@ func TestOutboxStreamWireFormat(t *testing.T) {
 		json, watermark bool
 		want            string
 	}{
-		{"follow", true, true, `{"offset":207,"envelope":` + encoded + "}\n" + `{"offset":207,"caught_up":true}` + "\n"},
+		{"follow", true, true, `{"offset":207,"envelope":` + encoded + `,"outbox_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}` + "\n" + `{"offset":207,"caught_up":true,"outbox_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}` + "\n"},
 		{"one-shot", true, false, `{"offset":207,"envelope":` + encoded + "}\n"},
 		{"plain", false, true, encoded + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var wire bytes.Buffer
-			end, err := remote.WriteOutboxBatch(&wire, 0, "host", tc.json, tc.watermark)
+			end, err := remote.WriteOutboxBatch(&wire, 0, "host", tc.json, tc.watermark, true)
 			if err != nil || end != 207 || wire.String() != tc.want {
 				t.Fatalf("end=%d wire=%q want=%q err=%v", end, wire.String(), tc.want, err)
 			}
@@ -75,7 +80,7 @@ func TestOutboxStreamSkipsOtherHostsAndAdvancesWatermark(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire bytes.Buffer
-	end, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true)
+	end, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +95,7 @@ func TestOutboxStreamSkipsOtherHostsAndAdvancesWatermark(t *testing.T) {
 	var cursor, saved int64
 	consumer := store.OutboxConsumer{
 		Cursor:     &cursor,
-		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(n int64) error { saved = n; return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
 	}
@@ -119,12 +124,12 @@ func TestOutboxStreamReplaysAfterSavedCursor(t *testing.T) {
 	var cursor, saved int64
 	consumer := store.OutboxConsumer{
 		Cursor:     &cursor,
-		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(n int64) error { saved = n; return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
 	}
 	var wire bytes.Buffer
-	firstEnd, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true)
+	firstEnd, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +138,8 @@ func TestOutboxStreamReplaysAfterSavedCursor(t *testing.T) {
 	}
 	second := appendStreamMessage(t, remote, "host", "second")
 	cursor = saved // Restart from the persisted cursor.
-	end, err := remote.WriteOutboxBatch(&wire, cursor, "host", true, true)
-	if err != nil || strings.Contains(wire.String(), first.ID) || !strings.Contains(wire.String(), second.ID) {
+	end, err := remote.WriteOutboxBatch(&wire, cursor, "host", true, true, true)
+	if err != nil || strings.Contains(wire.String(), `"id":"`+first.ID+`"`) || !strings.Contains(wire.String(), `"id":"`+second.ID+`"`) {
 		t.Fatalf("replay wire=%s err=%v", wire.String(), err)
 	}
 	idle, progressed, err := consumer.Consume(&wire)
@@ -164,7 +169,7 @@ func TestOutboxStreamDoesNotAdvancePastFailedDelivery(t *testing.T) {
 	}
 	appendStreamMessage(t, remote, "other", "skipped")
 	var wire bytes.Buffer
-	end, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true)
+	end, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +181,7 @@ func TestOutboxStreamDoesNotAdvancePastFailedDelivery(t *testing.T) {
 	var cursor, saved int64
 	consumer := store.OutboxConsumer{
 		Cursor:     &cursor,
-		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(n int64) error { saved = n; return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
 	}
@@ -192,7 +197,7 @@ func TestOutboxStreamDoesNotAdvancePastFailedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	wire.Reset()
-	if _, err := remote.WriteOutboxBatch(&wire, saved, "host", true, true); err != nil {
+	if _, err := remote.WriteOutboxBatch(&wire, saved, "host", true, true, true); err != nil {
 		t.Fatal(err)
 	}
 	idle, progressed, err = consumer.Consume(&wire)
@@ -215,7 +220,7 @@ func TestOutboxStreamRetriesAfterCursorSaveFailure(t *testing.T) {
 	failSave := true
 	consumer := store.OutboxConsumer{
 		Cursor:  &cursor,
-		Deliver: func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver: func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(n int64) error {
 			if failSave {
 				return saveErr
@@ -226,7 +231,7 @@ func TestOutboxStreamRetriesAfterCursorSaveFailure(t *testing.T) {
 		CaughtUp: func() (bool, error) { return true, nil },
 	}
 	var wire bytes.Buffer
-	end, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true)
+	end, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +241,7 @@ func TestOutboxStreamRetriesAfterCursorSaveFailure(t *testing.T) {
 	}
 	failSave = false
 	wire.Reset()
-	if _, err := remote.WriteOutboxBatch(&wire, saved, "host", true, true); err != nil {
+	if _, err := remote.WriteOutboxBatch(&wire, saved, "host", true, true, true); err != nil {
 		t.Fatal(err)
 	}
 	idle, progressed, err = consumer.Consume(&wire)
@@ -279,7 +284,7 @@ func TestOutboxStreamRejectsInvalidReturnRoutesWithoutAdvancing(t *testing.T) {
 			saved := false
 			consumer := store.OutboxConsumer{
 				Cursor:     &cursor,
-				Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+				Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 				SaveCursor: func(int64) error { saved = true; return nil },
 				CaughtUp:   func() (bool, error) { t.Error("unexpected watermark"); return true, nil },
 			}
@@ -314,7 +319,7 @@ func TestOutboxStreamIgnoresPartialTrailingLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire bytes.Buffer
-	end, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true)
+	end, err := remote.WriteOutboxBatch(&wire, 0, "host", true, true, true)
 	if err != nil || end != info.Size() || strings.Contains(wire.String(), "partial") {
 		t.Fatalf("end=%d complete=%d wire=%s err=%v", end, info.Size(), wire.String(), err)
 	}
@@ -326,7 +331,7 @@ func TestOutboxStreamIgnoresPartialTrailingLine(t *testing.T) {
 	var cursor int64
 	consumer := store.OutboxConsumer{
 		Cursor:     &cursor,
-		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env) },
+		Deliver:    func(env envelope.Envelope) error { return deliverOutbox(svc, "rpi", "host", env, new(dealtWith)) },
 		SaveCursor: func(int64) error { return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
 	}

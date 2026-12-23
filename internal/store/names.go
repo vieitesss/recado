@@ -10,7 +10,7 @@ import (
 	"github.com/vieitesss/recado/internal/addr"
 )
 
-// ErrAmbiguousName means a recipient name matches more than one live agent.
+// ErrAmbiguousName means a recipient matches more than one agent.
 var ErrAmbiguousName = errors.New("ambiguous agent name")
 
 // DeriveName is the readable name of an agent that registered in cwd: the base
@@ -112,7 +112,8 @@ func (s *Store) ResolveRecipient(query string) (Agent, error) {
 	if !errors.Is(err, ErrUnknownAgent) {
 		return Agent{}, err
 	}
-	agents, err := s.List()
+	// Only the active agents can be live, and only a live one has a name.
+	agents, _, err := s.List(nil)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -126,12 +127,17 @@ func (s *Store) ResolveRecipient(query string) (Agent, error) {
 		return matches[0], nil
 	}
 	if len(matches) > 1 {
-		return Agent{}, ambiguousError(query, matches)
+		return Agent{}, ambiguousError(query, "live", matches)
 	}
 	if len(query) >= 4 {
+		matching := func(id string) bool { return strings.HasPrefix(id, query) || strings.HasSuffix(id, query) }
+		agents, _, err := s.List(matching)
+		if err != nil {
+			return Agent{}, err
+		}
 		var live, gone []Agent
 		for _, a := range agents {
-			if strings.HasPrefix(a.ID, query) || strings.HasSuffix(a.ID, query) {
+			if matching(a.ID) {
 				if a.Live() {
 					live = append(live, a)
 				} else {
@@ -143,19 +149,22 @@ func (s *Store) ResolveRecipient(query string) (Agent, error) {
 			return live[0], nil
 		}
 		if len(live) > 1 {
-			return Agent{}, ambiguousError(query, live)
+			return Agent{}, ambiguousError(query, "live", live)
 		}
 		if len(gone) == 1 {
 			return gone[0], nil
+		}
+		if len(gone) > 1 {
+			return Agent{}, ambiguousError(query, "gone", gone)
 		}
 	}
 	return Agent{}, fmt.Errorf("%w: %s", ErrUnknownAgent, query)
 }
 
-func ambiguousError(query string, matches []Agent) error {
+func ambiguousError(query, session string, matches []Agent) error {
 	lines := make([]string, len(matches))
 	for i, a := range matches {
 		lines[i] = fmt.Sprintf("  %s %s %s", a.Display, a.ID, a.CWD)
 	}
-	return fmt.Errorf("%w %q: %d live agents match:\n%s", ErrAmbiguousName, query, len(matches), strings.Join(lines, "\n"))
+	return fmt.Errorf("%w %q: %d %s agents match:\n%s", ErrAmbiguousName, query, len(matches), session, strings.Join(lines, "\n"))
 }

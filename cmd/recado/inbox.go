@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vieitesss/recado/internal/addr"
-	"github.com/vieitesss/recado/internal/remote"
+	"github.com/vieitesss/recado/internal/agents"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -101,8 +101,6 @@ short id send printed belongs to the recipient's mailbox.`,
 	}
 }
 
-type agent = remote.Agent
-
 func (a *app) newAgentsCmd() *cobra.Command {
 	var (
 		machine    string
@@ -139,29 +137,32 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 			if state != "" && !store.AgentState(state).Valid() {
 				return usagef("unknown --state %q: want busy or idle", state)
 			}
-			list, err := a.listAgents(machine, all)
+			lister := agents.Lister{Root: a.Root, Machines: a.Machines, Rex: a.rex}
+			list, damaged, err := lister.List(machine, all)
 			if err != nil {
 				return err
 			}
-			agents := make([]agent, 0, len(list))
-			for _, ag := range list {
-				if !all && !ag.Live {
-					continue
+			for _, reason := range damaged {
+				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: agent not listed: %v\n", reason); err != nil {
+					return err
 				}
+			}
+			matching := make([]agents.Agent, 0, len(list))
+			for _, ag := range list {
 				if state != "" && ag.State != state {
 					continue
 				}
 				if rexSession != "" && ag.RexSession != rexSession && ag.RexLabel != rexSession {
 					continue
 				}
-				agents = append(agents, ag)
+				matching = append(matching, ag)
 			}
 			if jsonFlag(cmd) {
 				return printJSON(cmd.OutOrStdout(), struct {
-					Agents []agent `json:"agents"`
-				}{agents})
+					Agents []agents.Agent `json:"agents"`
+				}{matching})
 			}
-			return printAgents(cmd.OutOrStdout(), agents, machine == "" || machine == addr.LocalMachine)
+			return printAgents(cmd.OutOrStdout(), matching, machine == "" || machine == addr.LocalMachine)
 		}),
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "also list agents whose session is gone")
@@ -171,59 +172,12 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 	return cmd
 }
 
-func (a *app) listAgents(machine string, withGone bool) ([]agent, error) {
-	var (
-		list []agent
-		err  error
-	)
-	if machine == "" || machine == addr.LocalMachine {
-		list, err = a.localAgents()
-	} else {
-		list, err = a.remoteAgents(machine, withGone)
-	}
-	for i := range list {
-		if !list[i].Live {
-			list[i].State = ""
-		}
-	}
-	return list, err
-}
-
-func (a *app) localAgents() ([]agent, error) {
-	st, err := a.store()
-	if err != nil {
-		return nil, err
-	}
-	list, err := st.List()
-	if err != nil {
-		return nil, err
-	}
-	rex := a.rexSessions(list)
-	agents := make([]agent, 0, len(list))
-	for _, ag := range list {
-		agents = append(agents, agent{
-			ID: ag.ID, Address: addr.Local(ag.ID).String(), Name: ag.Display, Harness: ag.Harness,
-			PID: ag.PID, Live: ag.Live(), State: string(ag.State), CWD: ag.CWD,
-			RexSession: rex[ag.ID].ID, RexBlock: ag.RexBlock, RexLabel: rex[ag.ID].Label,
-		})
-	}
-	return agents, nil
-}
-
-func (a *app) remoteAgents(machine string, withGone bool) ([]agent, error) {
-	registry, err := a.machineRegistry()
-	if err != nil {
-		return nil, err
-	}
-	return remote.Client{Machines: registry}.Agents(machine, withGone)
-}
-
-func printAgents(w io.Writer, agents []agent, local bool) error {
-	if len(agents) == 0 {
+func printAgents(w io.Writer, list []agents.Agent, local bool) error {
+	if len(list) == 0 {
 		return nil
 	}
 	tw := newTable(w, "ID", "NAME", "HARNESS", "PID", "SESSION", "STATE", "REX", "CWD")
-	for _, ag := range agents {
+	for _, ag := range list {
 		cwd := ag.CWD
 		if local && cwd != "" {
 			cwd = shortenHome(cwd)

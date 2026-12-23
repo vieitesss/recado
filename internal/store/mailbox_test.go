@@ -44,10 +44,10 @@ func message(id, body string) envelope.Envelope {
 
 func TestAppendAndRead(t *testing.T) {
 	s, root := open(t)
-	if err := s.Append("sub-1", message(ulidA, "first")); err != nil {
+	if err := appendTo(s, "sub-1", message(ulidA, "first")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Append("sub-1", message(ulidB, "second")); err != nil {
+	if err := appendTo(s, "sub-1", message(ulidB, "second")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -75,7 +75,7 @@ func TestAppendIsIdempotentByID(t *testing.T) {
 	s, _ := open(t)
 	env := message(ulidA, "once")
 	for range 3 {
-		if err := s.Append("sub-1", env); err != nil {
+		if err := appendTo(s, "sub-1", env); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -100,7 +100,7 @@ func TestOpenEnforcesModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Append("sub-1", message(ulidA, "hi")); err != nil {
+	if err := appendTo(s, "sub-1", message(ulidA, "hi")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Register(Agent{ID: "sub-1", Harness: "fake", PID: os.Getpid()}); err != nil {
@@ -124,7 +124,7 @@ func TestConcurrentAppendsDoNotInterleave(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			env := message(envelope.NewID(), fmt.Sprintf("message %d", i))
-			if err := s.Append("sub-1", env); err != nil {
+			if err := appendTo(s, "sub-1", env); err != nil {
 				t.Errorf("Append: %v", err)
 			}
 		}()
@@ -150,47 +150,32 @@ func TestConcurrentAppendsDoNotInterleave(t *testing.T) {
 func TestShortIDIsShortestUniqueSuffix(t *testing.T) {
 	s, _ := open(t)
 	for _, id := range []string{ulidA, ulidB, ulidC} {
-		if err := s.Append("sub-1", message(id, id)); err != nil {
+		if err := appendTo(s, "sub-1", message(id, id)); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	for _, c := range []struct{ id, want string }{
-		{ulidA, "5v6t7"},
-		{ulidB, "4v6t7"},
-		{ulidC, "w6t7"},
-	} {
-		got, err := s.ShortID("sub-1", c.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != c.want {
-			t.Errorf("ShortID(%s) = %q, want %q", c.id, got, c.want)
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"5v6t7", "4v6t7", "w6t7"} {
+		if msgs[i].Short != want {
+			t.Errorf("short id of %s = %q, want %q", msgs[i].Envelope.ID, msgs[i].Short, want)
 		}
 	}
 }
 
-func TestShortIDRejectsAbsentMessage(t *testing.T) {
-	s, _ := open(t)
-	if err := s.Append("sub-1", message(ulidA, "stored")); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{ulidB, ulidC, ""} {
-		short, err := s.ShortID("sub-1", id)
-		if short != "" || !errors.Is(err, ErrUnknownID) {
-			t.Errorf("ShortID(%q) = %q, %v; want ErrUnknownID", id, short, err)
-		}
-	}
-	short, err := s.ShortID("empty", ulidA)
-	if short != "" || !errors.Is(err, ErrUnknownID) {
-		t.Errorf("ShortID(empty mailbox) = %q, %v; want ErrUnknownID", short, err)
-	}
+// appendTo stores env without claiming anything.
+func appendTo(s *Store, id string, env envelope.Envelope) error {
+	_, err := s.Append(id, env, false)
+	return err
 }
 
 func TestResolveAcceptsUniqueSuffixAndFullID(t *testing.T) {
 	s, _ := open(t)
 	for _, id := range []string{ulidA, ulidB, ulidC} {
-		if err := s.Append("sub-1", message(id, id)); err != nil {
+		if err := appendTo(s, "sub-1", message(id, id)); err != nil {
 			t.Fatal(err)
 		}
 	}
