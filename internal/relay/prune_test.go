@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -92,6 +93,19 @@ func TestRelayWithOnlyPrunedSendersExitsBeforeItPulls(t *testing.T) {
 	}
 }
 
+// enrollIsLocking reports whether an Enroll is in flock, and so has the senders
+// file open.
+func enrollIsLocking() bool {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	for _, goroutine := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(goroutine, "syscall.Flock(") && strings.Contains(goroutine, ".Relay.Enroll(") {
+			return true
+		}
+	}
+	return false
+}
+
 // Pruning replaces the senders file: an Enroll that was waiting for the old
 // one's lock must not write its Sender there.
 func TestEnrollWaitingOnAReplacedSendersFileWritesTheNewOne(t *testing.T) {
@@ -103,7 +117,7 @@ func TestEnrollWaitingOnAReplacedSendersFileWritesTheNewOne(t *testing.T) {
 	}
 	enrolled := make(chan error, 1)
 	go func() { enrolled <- rig.relay.Enroll("rpi", "late") }()
-	time.Sleep(200 * time.Millisecond) // Enroll now waits for the lock
+	eventually(t, 5*time.Second, "Enroll waiting for the lock", enrollIsLocking)
 	if err := replaceFile(path, "kept"); err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +136,7 @@ func TestPruningLosesNoSenderEnrolledMeanwhile(t *testing.T) {
 	for i := range n {
 		registerPID(t, rig.st, fmt.Sprintf("live-%d", i), os.Getpid())
 	}
+	log := openRelayLog(rig.base+".log", time.Now)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -139,7 +154,7 @@ func TestPruningLosesNoSenderEnrolledMeanwhile(t *testing.T) {
 			if err := rig.relay.Enroll("rpi", fmt.Sprintf("unknown-%d", i)); err != nil {
 				t.Error(err)
 			}
-			instance := &relayInstance{relay: rig.relay, base: rig.base}
+			instance := &relayInstance{relay: rig.relay, base: rig.base, log: log}
 			if _, err := instance.mayExitAtStart(); err != nil {
 				t.Error(err)
 			}

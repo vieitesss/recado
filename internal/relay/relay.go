@@ -198,14 +198,13 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	if err != nil {
 		return fmt.Errorf("relay %s already running: %w", machine, err)
 	}
-	instance := &relayInstance{relay: r, base: base, lock: lock}
+	log := openRelayLog(base+".log", now)
+	instance := &relayInstance{relay: r, base: base, lock: lock, log: log}
 	defer func() {
 		if instance.lock != nil {
 			store.Unlock(instance.lock)
 		}
 	}()
-	log := openRelayLog(base+".log", now)
-	instance.log = log
 	defer func() {
 		if resultErr != nil {
 			log.failed("", resultErr)
@@ -245,19 +244,23 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		if exit {
 			return nil
 		}
-		// Logged only if the try fails: a Relay that never failed leaves its log
-		// empty.
-		stderr := &tail{}
-		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, dealt, log, stderr, caughtUp, now)
+		// A Relay that never failed leaves its log empty: stderr is logged if the
+		// try fails, or while it is slow to catch up.
+		stderr := &connStderr{log: log}
+		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, dealt, log, stderr, func() (bool, error) {
+			stderr.settle()
+			return caughtUp()
+		}, now)
+		stderr.settle()
 		if done || ctx.Err() != nil {
 			return nil
 		}
 		switch {
 		case errors.Is(err, store.ErrOutboxReset):
 			// The Relay goes on from the start: it has not failed.
-			log.noted(log.entry(stderr.String(), err))
+			stderr.noted(err)
 		case err != nil:
-			log.failed(stderr.String(), err)
+			stderr.failed(err)
 		}
 		if progressed {
 			delay = 200 * time.Millisecond
@@ -295,24 +298,28 @@ func (r *relayInstance) mayExitAtStart() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	exit := enrolled && !live
+	exit := exitsBeforePull(enrolled, live)
 	if exit {
 		// Before the file is replaced: an Enroll can lock the new one at once,
 		// and must then find no Relay.
 		r.releaseInstanceLock()
 	}
 	// A senders file left unpruned does not stop deliveries.
-	if err := pruneSenders(f, path, r.relay.Delivery.Store); err != nil && r.log != nil {
+	if err := pruneSenders(f, path, r.relay.Delivery.Store); err != nil {
 		r.log.noted(r.log.entry("", fmt.Errorf("prune senders: %w", err)))
 	}
 	return exit, nil
 }
 
 // mayExitBeforePull reports whether the Relay may exit before reading the
-// outbox: at least one Sender was recorded for this Machine and none is live.
+// outbox.
 func (r *relayInstance) mayExitBeforePull() (bool, error) {
-	return r.mayExit(func(enrolled, live bool) bool { return enrolled && !live })
+	return r.mayExit(exitsBeforePull)
 }
+
+// exitsBeforePull: at least one Sender was recorded for this Machine and none
+// is live.
+func exitsBeforePull(enrolled, live bool) bool { return enrolled && !live }
 
 // mayExitAtWatermark reports whether the Relay may exit once the outbox is
 // caught up: no recorded Sender is live.
