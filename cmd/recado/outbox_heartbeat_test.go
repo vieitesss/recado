@@ -67,15 +67,17 @@ func TestOutboxFollowWritesFewWatermarksWhileIdle(t *testing.T) {
 	// One on the first poll, then one every 2s. Each wait counts from the frame
 	// before, so a slow start takes nothing from the next one, and the times
 	// count from before the stream, so a late reader does not fail them.
+	// Not outboxHeartbeat: this test is what guards its value.
+	const every = 2 * time.Second
 	nextFrame(t, frames, 2600*time.Millisecond)
 	nextFrame(t, frames, 2600*time.Millisecond)
-	if took := time.Since(start); took < outboxHeartbeat {
-		t.Errorf("an idle stream wrote its second watermark within %v, want one every %v", took, outboxHeartbeat)
+	if took := time.Since(start); took < every {
+		t.Errorf("an idle stream wrote its second watermark within %v, want one every %v", took, every)
 	}
 	select {
 	case <-frames:
-		if took := time.Since(start); took < 2*outboxHeartbeat {
-			t.Errorf("an idle stream wrote its third watermark within %v, want one every %v", took, outboxHeartbeat)
+		if took := time.Since(start); took < 2*every {
+			t.Errorf("an idle stream wrote its third watermark within %v, want one every %v", took, every)
 		}
 	case <-time.After(500 * time.Millisecond):
 	}
