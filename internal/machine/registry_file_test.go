@@ -1,9 +1,12 @@
 package machine
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -111,5 +114,34 @@ func TestChangesWriteThroughASymlink(t *testing.T) {
 				t.Errorf("a lock file beside the linked file: %v", err)
 			}
 		})
+	}
+}
+
+// A dotfile manager can link machines.toml into a directory nobody writes to.
+func TestAFailedWriteNamesTheRegistryFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	r := newRegistry(t)
+	dotfiles := t.TempDir()
+	final := filepath.Join(dotfiles, "machines.toml")
+	if err := os.WriteFile(final, []byte("[machines.rpi]\nkind = \"ssh\"\ntarget = \"pi\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(r.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(final, r.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dotfiles, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dotfiles, 0o700) })
+
+	for step, err := range map[string]error{"Add": r.Add("nas", "ssh", "nas"), "Remove": r.Remove("rpi")} {
+		if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), r.Path) {
+			t.Errorf("%s: %v, want a permission error naming %s", step, err, r.Path)
+		}
 	}
 }
