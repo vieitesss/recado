@@ -17,14 +17,19 @@ const outboxPoll = 200 * time.Millisecond
 var outboxHeartbeat = 2 * time.Second
 
 func (a *app) newOutboxCmd() *cobra.Command {
-	var host string
+	var hosts []string
 	var after int64
 	var follow bool
 	cmd := &cobra.Command{
-		Use: "outbox", Short: "Read upstream messages for a host", Args: cobra.NoArgs,
+		Use: "outbox", Short: "Read upstream messages for a machine's names", Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
-			if _, err := addr.Parse("recado+upstream://" + host + "/agent"); err != nil {
-				return usagef("invalid --host %q", host)
+			if len(hosts) == 0 {
+				return usagef("--host is required")
+			}
+			for _, host := range hosts {
+				if _, err := addr.Parse("recado+upstream://" + host + "/agent"); err != nil {
+					return usagef("invalid --host %q", host)
+				}
 			}
 			st, err := a.store()
 			if err != nil {
@@ -35,7 +40,7 @@ func (a *app) newOutboxCmd() *cobra.Command {
 			var sent time.Time
 			for {
 				due := time.Since(sent) >= outboxHeartbeat
-				end, err := st.WriteOutboxBatch(cmd.OutOrStdout(), after, host, jsonFlag(cmd), follow, due)
+				end, err := st.WriteOutboxBatch(cmd.OutOrStdout(), after, hosts, jsonFlag(cmd), follow, due)
 				// The reader has been told to start over: there is nothing to follow.
 				if errors.Is(err, store.ErrOutboxCursorRefused) {
 					return nil
@@ -60,7 +65,7 @@ func (a *app) newOutboxCmd() *cobra.Command {
 			}
 		}),
 	}
-	cmd.Flags().StringVar(&host, "host", "", "upstream host to read")
+	cmd.Flags().StringArrayVar(&hosts, "host", nil, "upstream machine name to read (repeatable)")
 	cmd.Flags().Int64Var(&after, "after", 0, "start after this byte offset")
 	cmd.Flags().BoolVar(&follow, "follow", false, "stream new outbox lines")
 	return cmd

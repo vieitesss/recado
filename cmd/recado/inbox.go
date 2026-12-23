@@ -209,25 +209,59 @@ func (t table) row(cells ...string) {
 }
 
 func (a *app) newWhoamiCmd() *cobra.Command {
-	return &cobra.Command{
+	var upstream bool
+	cmd := &cobra.Command{
 		Use:   "whoami",
 		Short: "Print the caller's address",
-		Args:  cobra.NoArgs,
+		Long: `Print the caller's address.
+
+--upstream prints the address an agent on a remote machine replies to, the
+caller's address on this installation's permanent id. Use it instead of
+building one from the hostname.`,
+		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			self, err := a.whoami()
 			if err != nil {
 				return err
 			}
+			if !upstream && !jsonFlag(cmd) {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), self.String())
+				return err
+			}
+			up, err := a.upstreamAddress(self)
+			if err != nil {
+				return err
+			}
 			if jsonFlag(cmd) {
 				return printJSON(cmd.OutOrStdout(), struct {
-					Address string `json:"address"`
-					Agent   string `json:"agent"`
-				}{self.String(), self.Agent})
+					Address  string `json:"address"`
+					Agent    string `json:"agent"`
+					Upstream string `json:"upstream"`
+				}{self.String(), self.Agent, up.String()})
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), self.String())
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), up.String())
 			return err
 		}),
 	}
+	cmd.Flags().BoolVar(&upstream, "upstream", false, "print the address remote agents reply to")
+	return cmd
+}
+
+// upstreamAddress is how remote machines address self: this installation's
+// permanent id as the Upstream machine.
+func (a *app) upstreamAddress(self addr.Address) (addr.Address, error) {
+	if !self.IsLocal() {
+		return addr.Address{}, usagef("%s is not an agent on this machine", self)
+	}
+	r, err := a.machineRegistry()
+	if err != nil {
+		return addr.Address{}, err
+	}
+	id, err := r.SelfID()
+	if err != nil {
+		return addr.Address{}, fmt.Errorf("installation id: %w", err)
+	}
+	return addr.Address{Machine: id, Agent: self.Agent, Upstream: true}, nil
 }
 
 func shortenHome(path string) string {

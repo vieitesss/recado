@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,8 +28,9 @@ import (
 type Relay struct {
 	Delivery *deliver.Service
 	Start    func(machine string) error
-	Now      func() time.Time // defaults to time.Now; tests inject a clock
-	StopWait time.Duration    // limit of Replace's waits; zero means the default
+	Now      func() time.Time       // defaults to time.Now; tests inject a clock
+	Hostname func() (string, error) // defaults to os.Hostname; tests inject one
+	StopWait time.Duration          // limit of Replace's waits; zero means the default
 }
 
 func (r Relay) now() time.Time {
@@ -210,13 +212,11 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 			log.failed("", resultErr)
 		}
 	}()
-	host, err := os.Hostname()
+	id, err := r.Delivery.Machines.SelfID()
 	if err != nil {
-		return err
+		return fmt.Errorf("installation id: %w", err)
 	}
-	if _, err = addr.Parse("recado+upstream://" + host + "/agent"); err != nil {
-		return fmt.Errorf("invalid hostname %q: %w", host, err)
-	}
+	names := &upstreamNames{id: id, machine: machine, hostname: r.Hostname, log: log, now: now}
 	cursor, err := readCursor(base)
 	if err != nil {
 		return err
@@ -247,7 +247,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		// A Relay that never failed leaves its log empty: stderr is logged if the
 		// try fails, or while it is slow to catch up.
 		stderr := &connStderr{log: log}
-		done, progressed, err := pull(ctx, r.Delivery, machine, host, base, &cursor, dealt, log, stderr, func() (bool, error) {
+		done, progressed, err := pull(ctx, r.Delivery, machine, names, base, &cursor, dealt, log, stderr, func() (bool, error) {
 			stderr.settle()
 			return caughtUp()
 		}, now)
@@ -388,11 +388,13 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	}
 }
 
-func pull(ctx context.Context, svc *deliver.Service, machine, host, base string, cursor *int64, dealt *dealtWith, log, stderr io.Writer, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
+func pull(ctx context.Context, svc *deliver.Service, machine string, names *upstreamNames, base string, cursor *int64, dealt *dealtWith, log, stderr io.Writer, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
 	if now == nil {
 		now = time.Now
 	}
-	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, host, *cursor, stderr)
+	names.refresh()
+	accepted := names.list()
+	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, accepted, *cursor, stderr)
 	if err != nil {
 		return false, false, err
 	}
@@ -423,7 +425,7 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 				}
 				return failures.clear(env.ID)
 			}
-			err = deliverOutbox(svc, machine, host, env, dealt)
+			err = deliverOutbox(svc, machine, accepted, env, dealt)
 			if err == nil {
 				if err := failures.clear(env.ID); err != nil {
 					return err
@@ -433,21 +435,22 @@ func pull(ctx context.Context, svc *deliver.Service, machine, host, base string,
 			if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 				return err
 			}
-			return handleUnresolved(svc, failures, machine, host, base, env, err, now(), dealt)
+			return handleUnresolved(svc, failures, machine, base, env, err, now(), dealt)
 		},
 		SaveCursor: func(n int64) error { return writeCursor(base, n) },
 		CaughtUp:   mayExit,
+		Others:     names.skipped,
 	}
 	return consumer.Consume(stream.Stdout)
 }
 
 // deliverOutbox delivers a pulled envelope to its local recipient and adds it to
 // dealt once that mailbox has it, even if the delivery then failed.
-func deliverOutbox(svc *deliver.Service, machine, host string, env envelope.Envelope, dealt *dealtWith) error {
+func deliverOutbox(svc *deliver.Service, machine string, names []string, env envelope.Envelope, dealt *dealtWith) error {
 	if !env.From.IsLocal() {
 		return fmt.Errorf("invalid remote sender %q", env.From)
 	}
-	if !env.To.Upstream || env.To.Machine != host {
+	if !env.To.Upstream || !slices.Contains(names, env.To.Machine) {
 		return fmt.Errorf("invalid upstream recipient %q", env.To)
 	}
 	env.From = addr.Address{Machine: machine, Agent: env.From.Agent}

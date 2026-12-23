@@ -150,7 +150,7 @@ func TestRemoteSendDeliversRewrittenEnvelope(t *testing.T) {
 		t.Fatalf("inbox = %+v", inbox)
 	}
 	env := inbox.Messages[0].Envelope
-	host, err := os.Hostname()
+	host, err := local.Machines.SelfID()
 	if err != nil {
 		t.Fatal(err)
 	}

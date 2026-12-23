@@ -135,6 +135,15 @@ the relay cannot be set up, `send` and `reply` still succeed and warn that
 replies from that machine may not arrive by themselves. The registry is
 `${XDG_CONFIG_HOME:-~/.config}/recado/machines.toml`.
 
+Remote agents reply to `recado+upstream://<id>/<agent>`, where `<id>` is this
+installation's permanent id, generated once into `machines.toml` as `[self]
+id`. A hostname change therefore loses no replies. `recado whoami --upstream`
+prints that address for the caller; hand it to an agent you start on another
+machine instead of building one from the hostname. The relay still accepts the
+hostname form from agents started with it, and writes a warning to
+`relay/<machine>.log` in the state directory when the remote outbox holds
+messages for a name that is not this installation's.
+
 For an ssh machine the remote must accept ssh from the machine that configured
 it (accept the host key once with `ssh rpi true`), have `recado` on the
 non-interactive `PATH` (`ssh rpi 'recado --version'` must work), and on macOS

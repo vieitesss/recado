@@ -38,10 +38,10 @@ func TestHandleUnresolvedClearsFirstFailureAfterParking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := handleUnresolved(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0, new(dealtWith)); err == nil {
+	if err := handleUnresolved(svc, fs, "rpi", base, env, store.ErrUnknownAgent, t0, new(dealtWith)); err == nil {
 		t.Fatal("expected grace error at t0")
 	}
-	if err := handleUnresolved(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0.Add(2*time.Minute), new(dealtWith)); err != nil {
+	if err := handleUnresolved(svc, fs, "rpi", base, env, store.ErrUnknownAgent, t0.Add(2*time.Minute), new(dealtWith)); err != nil {
 		t.Fatalf("expected nil after grace, got %v", err)
 	}
 	raw, err := os.ReadFile(base + ".undeliverable-state")
@@ -95,10 +95,10 @@ func TestHandleUnresolvedDoesNotRepeatNoticeWhenAlreadyRecorded(t *testing.T) {
 	} else if !appended {
 		t.Fatal("expected new record to be appended")
 	}
-	if err := handleUnresolved(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0, new(dealtWith)); err == nil {
+	if err := handleUnresolved(svc, fs, "rpi", base, env, store.ErrUnknownAgent, t0, new(dealtWith)); err == nil {
 		t.Fatal("expected grace error at t0")
 	}
-	if err := handleUnresolved(svc, fs, "rpi", "host", base, env, store.ErrUnknownAgent, t0.Add(2*time.Minute), new(dealtWith)); err != nil {
+	if err := handleUnresolved(svc, fs, "rpi", base, env, store.ErrUnknownAgent, t0.Add(2*time.Minute), new(dealtWith)); err != nil {
 		t.Fatalf("expected nil after grace, got %v", err)
 	}
 	raw, err := os.ReadFile(noticeLog)

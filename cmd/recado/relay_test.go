@@ -711,6 +711,10 @@ func TestRelaySendsUndeliverableNoticeToOriginalSender(t *testing.T) {
 	clock.Advance(2*time.Minute + time.Second)
 	deadline = time.Now().Add(4 * time.Second)
 	upstream := "recado+upstream://" + host + "/ghost"
+	id, err := local.Machines.SelfID()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for {
 		msgs, err := remoteStore.Messages("worker")
 		if err != nil {
@@ -721,8 +725,8 @@ func TestRelaySendsUndeliverableNoticeToOriginalSender(t *testing.T) {
 			if notice.Kind != envelope.KindUndeliverable {
 				t.Fatalf("notice kind = %q, want %q", notice.Kind, envelope.KindUndeliverable)
 			}
-			if notice.To.String() != "recado://local/worker" || notice.From.String() != upstream {
-				t.Fatalf("notice from %s to %s, want %s to recado://local/worker", notice.From, notice.To, upstream)
+			if want := "recado+upstream://" + id + "/ghost"; notice.To.String() != "recado://local/worker" || notice.From.String() != want {
+				t.Fatalf("notice from %s to %s, want %s to recado://local/worker", notice.From, notice.To, want)
 			}
 			if !strings.Contains(notice.Body, first.ID) || !strings.Contains(notice.Body, upstream) {
 				t.Fatalf("notice body = %q, want message id %s and recipient %s", notice.Body, first.ID, upstream)

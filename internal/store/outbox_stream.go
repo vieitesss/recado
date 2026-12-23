@@ -14,6 +14,7 @@ type outboxFrame struct {
 	Offset   int64           `json:"offset"`
 	Envelope json.RawMessage `json:"envelope,omitempty"`
 	CaughtUp bool            `json:"caught_up,omitempty"`
+	Others   map[string]int  `json:"others,omitempty"`
 	OutboxID string          `json:"outbox_id,omitempty"`
 	// InvalidCursor refuses the reader's cursor. Such a frame stays at offset 0
 	// with no envelope and no watermark, which a reader that does not know the
@@ -27,18 +28,20 @@ var ErrOutboxCursorRefused = errors.New("outbox cursor refused")
 // ErrOutboxReset reports that Consume reset the cursor to the start.
 var ErrOutboxReset = errors.New("outbox does not match the saved cursor")
 
-// WriteOutboxBatch emits the complete records for host after the given offset.
-// A watermark, when requested, covers all complete lines, including other hosts.
-// It is written when the position moves past after, and otherwise only when
-// heartbeat asks for one. Non-JSON output contains envelopes only, without
-// watermarks.
+// WriteOutboxBatch emits the complete records for names after the given
+// offset. A watermark, when requested, covers all complete lines, including
+// those for other names. JSON frames name the records skipped before them in
+// others. The watermark is written when the position moves past after, and
+// otherwise only when heartbeat asks for one. Non-JSON output contains
+// envelopes only, without watermarks.
 //
 // JSON output with watermarks is what a relay follows: each frame names the
 // outbox, and a cursor past the end or off a line boundary is answered with a
 // frame and ErrOutboxCursorRefused.
-func (s *Store) WriteOutboxBatch(w io.Writer, after int64, host string, jsonOutput, watermark, heartbeat bool) (int64, error) {
+func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonOutput, watermark, heartbeat bool) (int64, error) {
 	follow := jsonOutput && watermark
-	records, end, id, err := s.ReadOutbox(after, host)
+	batch, err := s.ReadOutbox(after, names)
+	end, id := batch.End, batch.ID
 	enc := json.NewEncoder(w)
 	if follow && after >= 0 && errors.Is(err, ErrInvalidOutboxOffset) {
 		if err := enc.Encode(outboxFrame{OutboxID: id, InvalidCursor: true}); err != nil {
@@ -52,14 +55,14 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, host string, jsonOutp
 	if !follow {
 		id = ""
 	}
-	for _, record := range records {
+	for _, record := range batch.Records {
 		if !jsonOutput {
 			err = enc.Encode(record.Envelope)
 		} else {
 			var raw []byte
 			raw, err = json.Marshal(record.Envelope)
 			if err == nil {
-				err = enc.Encode(outboxFrame{Offset: record.Offset, Envelope: raw, OutboxID: id})
+				err = enc.Encode(outboxFrame{Offset: record.Offset, Envelope: raw, Others: record.Others, OutboxID: id})
 			}
 		}
 		if err != nil {
@@ -67,7 +70,7 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, host string, jsonOutp
 		}
 	}
 	if follow && (heartbeat || end != after) {
-		if err := enc.Encode(outboxFrame{Offset: end, CaughtUp: true, OutboxID: id}); err != nil {
+		if err := enc.Encode(outboxFrame{Offset: end, CaughtUp: true, Others: batch.Others, OutboxID: id}); err != nil {
 			return after, err
 		}
 	}
@@ -76,11 +79,14 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, host string, jsonOutp
 
 // OutboxConsumer delivers a stream and persists its cursor only after delivery.
 // CaughtUp decides whether a watermark ends consumption; false keeps reading.
+// Others, when set, sees the records a frame skipped before it moves the
+// cursor past them; an error stops consumption without advancing.
 type OutboxConsumer struct {
 	Cursor     *int64
 	Deliver    func(envelope.Envelope) error
 	SaveCursor func(int64) error
 	CaughtUp   func() (bool, error)
+	Others     func(map[string]int) error
 
 	// OutboxID names the outbox the cursor belongs to, empty when none is saved.
 	OutboxID string
@@ -118,6 +124,11 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 		}
 		if f.Offset < *c.Cursor {
 			return false, progressed, fmt.Errorf("outbox offset moved backwards")
+		}
+		if len(f.Others) > 0 && c.Others != nil {
+			if err = c.Others(f.Others); err != nil {
+				return false, progressed, err
+			}
 		}
 		if f.Envelope != nil {
 			env, err := envelope.Decode(f.Envelope)

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -112,15 +111,12 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 	if err != nil {
 		return Delivered{}, err
 	}
-	host, err := os.Hostname()
+	self, err := c.Machines.SelfID()
 	if err != nil {
-		return Delivered{}, fmt.Errorf("get local hostname: %w", err)
-	}
-	upstream := addr.Address{Machine: host, Agent: from.Agent, Upstream: true}
-	if _, err := addr.Parse(upstream.String()); err != nil {
-		return Delivered{}, fmt.Errorf("local hostname %q cannot be used in an upstream address: %w", host, err)
+		return Delivered{}, fmt.Errorf("installation id: %w", err)
 	}
 	wire := env
+	upstream := addr.Address{Machine: self, Agent: from.Agent, Upstream: true}
 	wire.From = upstream
 	wire.To = addr.Local(to.Agent)
 	line, err := wire.Line()
@@ -176,10 +172,16 @@ func (s *Stream) Close() {
 	_ = s.cmd.Wait()
 }
 
-// OutboxStream starts recado outbox --follow on machine, streaming JSON
-// frames from stdout and writing remote stderr to stderr.
-func (c Client) OutboxStream(ctx context.Context, machineName, host string, after int64, stderr io.Writer) (*Stream, error) {
-	cmd, err := c.command(machineName, "outbox", "--follow", "--host", host, "--after", strconv.FormatInt(after, 10), "--json")
+// OutboxStream starts recado outbox --follow on machine for the Upstream
+// names this machine goes by, streaming JSON frames from stdout and writing
+// remote stderr to stderr. The last name wins on a remote recado that reads
+// only one --host, so callers put the installation id last.
+func (c Client) OutboxStream(ctx context.Context, machineName string, names []string, after int64, stderr io.Writer) (*Stream, error) {
+	args := []string{"outbox", "--follow"}
+	for _, name := range names {
+		args = append(args, "--host", name)
+	}
+	cmd, err := c.command(machineName, append(args, "--after", strconv.FormatInt(after, 10), "--json")...)
 	if err != nil {
 		return nil, err
 	}

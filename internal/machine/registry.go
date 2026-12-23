@@ -2,6 +2,8 @@
 package machine
 
 import (
+	"crypto/rand"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"os"
@@ -84,30 +86,41 @@ func (r *Registry) validate(m Machine) error {
 	return nil
 }
 
-// List reads the [machines.NAME] tables with their quoted kind and target. It
-// ignores other tables and keys, which a newer recado may have written.
-func (r *Registry) List() ([]Machine, error) {
-	machines, _, err := r.read()
-	return machines, err
+// contents is what recado reads from machines.toml.
+type contents struct {
+	machines []Machine
+	// settings are the keys set directly under [machines], whose names Add
+	// cannot use for a table.
+	settings map[string]bool
+	selfID   string // [self] id, empty when there is none
+	hasSelf  bool   // the file defines self, with or without an id
 }
 
-// read is List plus the keys set directly under [machines], whose names Add
-// cannot use for a table.
-func (r *Registry) read() ([]Machine, map[string]bool, error) {
+// List reads the [machines.NAME] tables with their quoted kind and target. It
+// ignores other tables and keys, which a newer recado may have written, but
+// refuses a [self] id that is not usable.
+func (r *Registry) List() ([]Machine, error) {
+	c, err := r.read()
+	return c.machines, err
+}
+
+func (r *Registry) read() (contents, error) {
 	data, err := os.ReadFile(r.Path)
 	if errors.Is(err, os.ErrNotExist) {
-		return []Machine{}, nil, nil
+		return contents{machines: []Machine{}}, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return contents{}, err
 	}
 	var machines []Machine
+	var selfID string
+	inSelf, hasSelf := false, false
 	seen := map[string]bool{}
 	keys := map[string]bool{}
 	settings := map[string]bool{}
 	line := 0
-	fail := func(err error) ([]Machine, map[string]bool, error) {
-		return nil, nil, fmt.Errorf("%s:%d: %w", r.Path, line, err)
+	fail := func(err error) (contents, error) {
+		return contents{}, fmt.Errorf("%s:%d: %w", r.Path, line, err)
 	}
 	finish := func() error {
 		if len(machines) == 0 {
@@ -141,6 +154,13 @@ func (r *Registry) read() ([]Machine, map[string]bool, error) {
 			if array && (inMachines || inMachine) {
 				return fail(fmt.Errorf("invalid table %q", s))
 			}
+			inSelf = len(path) == 1 && path[0] == "self"
+			if inSelf {
+				if array || hasSelf {
+					return fail(fmt.Errorf("invalid or duplicate table %q", s))
+				}
+				hasSelf = true
+			}
 			if !inMachine {
 				continue
 			}
@@ -166,8 +186,23 @@ func (r *Registry) read() ([]Machine, map[string]bool, error) {
 		if top && key == "machines" || definesMachine {
 			return fail(fmt.Errorf("invalid key %q: write a [machines.NAME] table", key))
 		}
+		if top && key == "self" {
+			hasSelf = true
+		}
 		if inMachines {
 			settings[key] = true
+		}
+		if inSelf && key == "id" {
+			if len(path) > 1 || selfID != "" {
+				return fail(fmt.Errorf("invalid or duplicate key %q", key))
+			}
+			if selfID, err = parseString(strings.TrimSpace(value[1:])); err != nil {
+				return fail(err)
+			}
+			if _, err := addr.Parse("recado+upstream://" + selfID + "/agent"); err != nil {
+				return fail(fmt.Errorf("invalid [self] id %q", selfID))
+			}
+			continue
 		}
 		if !inMachine || (key != "kind" && key != "target") {
 			continue
@@ -194,7 +229,49 @@ func (r *Registry) read() ([]Machine, map[string]bool, error) {
 	if machines == nil {
 		machines = []Machine{}
 	}
-	return machines, settings, nil
+	return contents{machines: machines, settings: settings, selfID: selfID, hasSelf: hasSelf}, nil
+}
+
+// SelfID returns this installation's permanent id, the machine name other
+// machines use in its Upstream addresses. The first call generates it and
+// stores it in machines.toml as [self] id; it never changes afterwards.
+func (r *Registry) SelfID() (string, error) {
+	if c, err := r.read(); err != nil || c.selfID != "" {
+		return c.selfID, err
+	}
+	lock, err := r.lock()
+	if err != nil {
+		return "", err
+	}
+	defer store.Unlock(lock)
+	c, err := r.read()
+	if err != nil || c.selfID != "" {
+		return c.selfID, err
+	}
+	if c.hasSelf {
+		// Adding a second [self] would make the file invalid.
+		return "", fmt.Errorf("%s: self has no id: add one to a [self] table, or remove self", r.Path)
+	}
+	var b [10]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	id := strings.ToLower(base32.StdEncoding.EncodeToString(b[:]))
+	data, err := os.ReadFile(r.Path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		data = append(data, '\n')
+	}
+	if len(data) > 0 {
+		data = append(data, '\n')
+	}
+	data = append(data, fmt.Appendf(nil, "[self]\nid = %s\n", strconv.Quote(id))...)
+	if err := r.write(data); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (r *Registry) Lookup(name string) (Machine, error) {
@@ -226,14 +303,14 @@ func (r *Registry) Add(name, kind, target string) error {
 	if err := r.validate(m); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidMachine, err)
 	}
-	machines, settings, err := r.read()
+	c, err := r.read()
 	if err != nil {
 		return err
 	}
-	if settings[name] {
+	if c.settings[name] {
 		return fmt.Errorf("%w: %q is already a key under [machines]", ErrInvalidMachine, name)
 	}
-	for _, existing := range machines {
+	for _, existing := range c.machines {
 		if existing.Name == name {
 			return fmt.Errorf("%w: machine %q already exists", ErrInvalidMachine, name)
 		}

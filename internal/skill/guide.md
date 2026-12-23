@@ -28,6 +28,9 @@ recado reply 7k2q "Reuse the session helper."
 - `recado agents --machine NAME` lists the agents on a configured machine;
   their addresses work in `TO`.
 - `text` may be `-` to read the body from stdin.
+- `recado whoami --upstream` prints the address an agent on another machine
+  replies to. Give that address to an agent you start there; never build one
+  from the hostname.
 - `--kind` names the message type; the default is `message`. Use the kind
   the agent or script that started you gives you.
 - Kind `undeliverable` is a relay notice that a message to an unregistered or

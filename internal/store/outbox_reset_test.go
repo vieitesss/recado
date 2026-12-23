@@ -32,7 +32,8 @@ func TestOutboxConsumerSurvivesACrashAtAnyWrite(t *testing.T) {
 		}
 		ids = append(ids, env.ID)
 	}
-	records, size, _, err := st.ReadOutbox(0, "host")
+	batch, err := st.ReadOutbox(0, []string{"host"})
+	records, size := batch.Records, batch.End
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestOutboxConsumerSurvivesACrashAtAnyWrite(t *testing.T) {
 					// A new process knows only what was saved.
 					memory := cursor
 					var wire bytes.Buffer
-					_, err := st.WriteOutboxBatch(&wire, memory, "host", true, true, true)
+					_, err := st.WriteOutboxBatch(&wire, memory, []string{"host"}, true, true, true)
 					if err != nil && !errors.Is(err, store.ErrOutboxCursorRefused) {
 						t.Fatal(err)
 					}
@@ -119,7 +120,7 @@ func TestOutboxConsumerReportsProgressOnlyForAResetItSaved(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var wire bytes.Buffer
-			if _, err := st.WriteOutboxBatch(&wire, 0, "host", true, true, true); err != nil {
+			if _, err := st.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true); err != nil {
 				t.Fatal(err)
 			}
 			cursor := int64(10)
@@ -155,7 +156,7 @@ func TestReadOutboxPastADamagedFirstRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	records, _, _, err := st.ReadOutbox(0, "host")
+	first, err := st.ReadOutbox(0, []string{"host"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,8 @@ func TestReadOutboxPastADamagedFirstRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _, id, err := st.ReadOutbox(records[0].Offset, "host")
+	batch, err := st.ReadOutbox(first.Records[0].Offset, []string{"host"})
+	got, id := batch.Records, batch.ID
 	if err != nil || id != "" || len(got) != 1 || got[0].Envelope.Body != "two" {
 		t.Fatalf("records=%+v id=%q err=%v, want the second record", got, id, err)
 	}

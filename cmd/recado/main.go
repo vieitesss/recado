@@ -90,6 +90,7 @@ type app struct {
 	Machines   *machine.Registry
 	startRelay func(string) error
 	now        func() time.Time
+	hostname   func() (string, error) // defaults to os.Hostname; tests inject one
 	execCmd    func(*osexec.Cmd) error
 	executable func() (string, error)
 	rex        agents.Rex

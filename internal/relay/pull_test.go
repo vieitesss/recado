@@ -55,6 +55,10 @@ func newPullRig(t *testing.T) *pullRig {
 	if err := reg.Add("rpi", "fake", "rpi"); err != nil {
 		t.Fatal(err)
 	}
+	// Run makes sure there is an id before it pulls.
+	if _, err := reg.SelfID(); err != nil {
+		t.Fatal(err)
+	}
 	rig.svc = &deliver.Service{Store: rig.local, Machines: reg}
 	log, err := os.Create(filepath.Join(dir, "log"))
 	if err != nil {
@@ -69,7 +73,7 @@ func newPullRig(t *testing.T) *pullRig {
 func (rig *pullRig) pull(t *testing.T, at time.Time) (bool, error) {
 	t.Helper()
 	var wire bytes.Buffer
-	_, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, "host", true, true, true)
+	_, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, []string{"host"}, true, true, true)
 	if err != nil && !errors.Is(err, store.ErrOutboxCursorRefused) {
 		t.Fatal(err)
 	}
@@ -79,11 +83,20 @@ func (rig *pullRig) pull(t *testing.T, at time.Time) (bool, error) {
 	return rig.run(t, at)
 }
 
+// names are those of an installation whose id is "host".
+func (rig *pullRig) names(at time.Time) *upstreamNames {
+	return &upstreamNames{
+		id: "host", machine: "rpi", log: rig.log,
+		hostname: func() (string, error) { return "host", nil },
+		now:      func() time.Time { return at },
+	}
+}
+
 // run pulls whatever the transport now holds.
 func (rig *pullRig) run(t *testing.T, at time.Time) (bool, error) {
 	t.Helper()
 	caughtUp := func() (bool, error) { return true, nil }
-	done, _, err := pull(context.Background(), rig.svc, "rpi", "host", rig.base, &rig.cursor, &rig.dealt, rig.log, rig.log, caughtUp, func() time.Time { return at })
+	done, _, err := pull(context.Background(), rig.svc, "rpi", rig.names(at), rig.base, &rig.cursor, &rig.dealt, rig.log, rig.log, caughtUp, func() time.Time { return at })
 	return done, err
 }
 

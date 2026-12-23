@@ -28,7 +28,7 @@ func TestClosingAStreamDoesNotWaitForAChildThatKeepsStderr(t *testing.T) {
 		}
 	})
 	var stderr strings.Builder
-	stream, err := (remote.Client{Machines: registry}).OutboxStream(context.Background(), "rpi", "host", 0, &stderr)
+	stream, err := (remote.Client{Machines: registry}).OutboxStream(context.Background(), "rpi", []string{"host"}, 0, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}

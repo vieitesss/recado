@@ -37,7 +37,7 @@ func TestOutboxAfterAndHost(t *testing.T) {
 		t.Fatalf("records = %+v %+v", first, last)
 	}
 	after := mustExec(t, a, "", "outbox", "--host", "host", "--after", strconv.FormatInt(first.Offset, 10), "--json")
-	if strings.Contains(after, "first") || strings.Contains(after, "other") || !strings.Contains(after, "last") {
+	if strings.Contains(after, "first") || strings.Contains(after, `"body":"other"`) || !strings.Contains(after, `"others":{"other":1}`) || !strings.Contains(after, "last") {
 		t.Fatalf("after = %s", after)
 	}
 }
