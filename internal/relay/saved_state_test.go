@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/atomicfile"
+	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -61,5 +63,25 @@ func TestRelaySavesTheStateOfALongMachineName(t *testing.T) {
 		t.Errorf("save the outbox id: %v", err)
 	} else if id, err := readOutboxID(base); err != nil || id != "box" {
 		t.Errorf("saved outbox id = %q, %v; want box", id, err)
+	}
+}
+
+// A Relay that dies while it saves leaves a temporary file behind. Replace takes
+// the Machines from the names in that directory, and must not take it for one.
+func TestReplaceIgnoresALeftoverTemporaryStateFile(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{".cursor", ".outbox-id", ".undeliverable-state"} {
+		if _, err := atomicfile.Prepare(base+suffix, []byte("1"), store.FileMode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r := Relay{Delivery: &deliver.Service{Store: st}}
+	if got, err := r.Replace(); err != nil || len(got) != 0 {
+		t.Errorf("Replace() = %+v, %v; want no Relay to replace", got, err)
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/atomicfile"
 )
@@ -61,5 +63,63 @@ func TestRegisterTakesALongID(t *testing.T) {
 	agents, _, err := s.List(nil)
 	if err != nil || len(agents) != 1 || agents[0].ID != id {
 		t.Errorf("List() = %+v, %v; want the one long id", agents, err)
+	}
+}
+
+func TestAFailedRewriteLeavesNoTemporaryFile(t *testing.T) {
+	root := t.TempDir()
+	s, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory where the entry goes makes the rename fail.
+	dir := filepath.Join(root, "agents")
+	if err := os.MkdirAll(filepath.Join(dir, "sub-1.json", "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Rewrite(Agent{ID: "sub-1"}); err == nil {
+		t.Fatal("Rewrite replaced a directory")
+	}
+	if got, err := os.ReadDir(dir); err != nil || len(got) != 1 {
+		t.Errorf("agents holds %v, %v; want only what was there", got, err)
+	}
+}
+
+// Writing and syncing an entry is the slow part of Rewrite, so it does not wait
+// for the registry lock, let alone hold it.
+func TestRewritePreparesTheEntryOutsideTheRegistryLock(t *testing.T) {
+	root := t.TempDir()
+	s, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := register(t, s, "sub-1", os.Getpid())
+	release, err := s.lockRegistry(syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Rewrite(a) }()
+	defer func() {
+		release()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		found, err := filepath.Glob(filepath.Join(root, "agents", ".sub-1.json.*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(found) > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no temporary file while the registry is locked")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
