@@ -225,7 +225,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		return err
 	}
 	delay := 200 * time.Millisecond
-	dealt := &dealtWith{}
+	p := &puller{svc: r.Delivery, machine: machine, names: names, base: base, cursor: cursor, dealt: &dealtWith{}, log: log, now: now}
 	caughtUp := func() (bool, error) {
 		exit, err := instance.mayExitAtWatermark()
 		if err == nil {
@@ -247,10 +247,10 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		// A Relay that never failed leaves its log empty: stderr is logged if the
 		// try fails, or while it is slow to catch up.
 		stderr := &connStderr{log: log}
-		done, progressed, err := pull(ctx, r.Delivery, machine, names, base, &cursor, dealt, log, stderr, func() (bool, error) {
+		done, progressed, err := p.pull(ctx, stderr, func() (bool, error) {
 			stderr.settle()
 			return caughtUp()
-		}, now)
+		})
 		stderr.settle()
 		if done || ctx.Err() != nil {
 			return nil
@@ -388,31 +388,44 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	}
 }
 
-func pull(ctx context.Context, svc *deliver.Service, machine string, names *upstreamNames, base string, cursor *int64, dealt *dealtWith, log, stderr io.Writer, mayExit func() (bool, error), now func() time.Time) (bool, bool, error) {
-	if now == nil {
-		now = time.Now
-	}
-	names.refresh()
-	accepted := names.list()
-	stream, err := (remote.Client{Machines: svc.Machines}).OutboxStream(ctx, machine, accepted, *cursor, stderr)
+// puller is what a Relay process keeps from one pull of its Machine's Outbox to
+// the next.
+type puller struct {
+	svc     *deliver.Service
+	machine string
+	names   *upstreamNames
+	base    string // the path of the Machine's relay state, without a suffix
+	cursor  int64
+	dealt   *dealtWith
+	log     io.Writer
+	now     func() time.Time
+}
+
+// pull reads the Outbox from the cursor and delivers what it holds, until the
+// connection ends or mayExit allows it once caught up. It reports whether the
+// Relay may exit, and whether the cursor moved.
+func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (bool, error)) (done, progressed bool, err error) {
+	p.names.refresh()
+	accepted := p.names.list()
+	stream, err := (remote.Client{Machines: p.svc.Machines}).OutboxStream(ctx, p.machine, accepted, p.cursor, stderr)
 	if err != nil {
 		return false, false, err
 	}
 	defer stream.Close()
-	failures, err := openFailureStore(base+".undeliverable-state", log, now())
+	failures, err := openFailureStore(p.base+".undeliverable-state", p.log, p.now())
 	if err != nil {
 		return false, false, err
 	}
-	outboxID, err := readOutboxID(base)
+	outboxID, err := readOutboxID(p.base)
 	if err != nil {
 		return false, false, err
 	}
 	consumer := store.OutboxConsumer{
-		Cursor:       cursor,
+		Cursor:       &p.cursor,
 		OutboxID:     outboxID,
-		SaveOutboxID: func(id string) error { return writeOutboxID(base, id) },
+		SaveOutboxID: func(id string) error { return writeOutboxID(p.base, id) },
 		Deliver: func(env envelope.Envelope) error {
-			file, err := dealt.holder(svc.Store, base+".undeliverable", env.ID, log, now())
+			file, err := p.dealt.holder(p.svc.Store, p.base+".undeliverable", env.ID, p.log, p.now())
 			if err != nil {
 				return err
 			}
@@ -420,12 +433,12 @@ func pull(ctx context.Context, svc *deliver.Service, machine string, names *upst
 				// The cursor passes the message once this returns nil, so it has
 				// to be on disk. A file removed since it was read holds nothing
 				// to wait for.
-				if err := svc.Store.SyncStored(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if err := p.svc.Store.SyncStored(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return err
 				}
 				return failures.clear(env.ID)
 			}
-			err = deliverOutbox(svc, machine, accepted, env, dealt)
+			err = p.deliver(accepted, env)
 			if err == nil {
 				if err := failures.clear(env.ID); err != nil {
 					return err
@@ -435,34 +448,34 @@ func pull(ctx context.Context, svc *deliver.Service, machine string, names *upst
 			if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 				return err
 			}
-			return handleUnresolved(svc, failures, machine, base, env, err, now(), dealt)
+			return handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
 		},
-		SaveCursor: func(n int64) error { return writeCursor(base, n) },
+		SaveCursor: func(n int64) error { return writeCursor(p.base, n) },
 		CaughtUp:   mayExit,
-		Others:     names.skipped,
+		Others:     p.names.skipped,
 	}
 	return consumer.Consume(stream.Stdout)
 }
 
-// deliverOutbox delivers a pulled envelope to its local recipient and adds it to
+// deliver delivers a pulled envelope to its local recipient and adds it to
 // dealt once that mailbox has it, even if the delivery then failed.
-func deliverOutbox(svc *deliver.Service, machine string, names []string, env envelope.Envelope, dealt *dealtWith) error {
+func (p *puller) deliver(names []string, env envelope.Envelope) error {
 	if !env.From.IsLocal() {
 		return fmt.Errorf("invalid remote sender %q", env.From)
 	}
 	if !env.To.Upstream || !slices.Contains(names, env.To.Machine) {
 		return fmt.Errorf("invalid upstream recipient %q", env.To)
 	}
-	env.From = addr.Address{Machine: machine, Agent: env.From.Agent}
+	env.From = addr.Address{Machine: p.machine, Agent: env.From.Agent}
 	// Resolved here, to know whose mailbox to look in when the delivery fails.
-	agent, err := svc.Store.ResolveRecipient(env.To.Agent)
+	agent, err := p.svc.Store.ResolveRecipient(env.To.Agent)
 	if err != nil {
 		return err
 	}
 	env.To = addr.Local(agent.ID)
-	_, err = svc.Deliver(env)
-	if err == nil || svc.Store.MailboxHolds(agent.ID, env.ID) {
-		dealt.add(env.ID, svc.Store.MailboxPath(agent.ID))
+	_, err = p.svc.Deliver(env)
+	if err == nil || p.svc.Store.MailboxHolds(agent.ID, env.ID) {
+		p.dealt.add(env.ID, p.svc.Store.MailboxPath(agent.ID))
 	}
 	return err
 }

@@ -96,7 +96,13 @@ func (rig *pullRig) names(at time.Time) *upstreamNames {
 func (rig *pullRig) run(t *testing.T, at time.Time) (bool, error) {
 	t.Helper()
 	caughtUp := func() (bool, error) { return true, nil }
-	done, _, err := pull(context.Background(), rig.svc, "rpi", rig.names(at), rig.base, &rig.cursor, &rig.dealt, rig.log, rig.log, caughtUp, func() time.Time { return at })
+	p := &puller{
+		svc: rig.svc, machine: "rpi", names: rig.names(at), base: rig.base,
+		cursor: rig.cursor, dealt: &rig.dealt, log: rig.log,
+		now: func() time.Time { return at },
+	}
+	done, _, err := p.pull(context.Background(), rig.log, caughtUp)
+	rig.cursor = p.cursor
 	return done, err
 }
 
