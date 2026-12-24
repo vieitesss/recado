@@ -682,7 +682,13 @@ case "${1:-}" in
         if [ -f "$FIXTURE_DIR/recado-whoami-fail" ]; then
             exit 1
         fi
-        if [ -f "$FIXTURE_DIR/recado-whoami" ]; then
+        if [ "${2:-}" = "--upstream" ]; then
+            if [ -f "$FIXTURE_DIR/recado-upstream-fail" ]; then
+                printf 'recado: installation id: cannot write machines.toml\n' >&2
+                exit 1
+            fi
+            printf 'recado+upstream://testinstallationid/manager\n'
+        elif [ -f "$FIXTURE_DIR/recado-whoami" ]; then
             cat "$FIXTURE_DIR/recado-whoami"
         else
             printf 'recado://local/manager\n'

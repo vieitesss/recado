@@ -6,13 +6,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 
 	"github.com/vieitesss/recado/internal/launch/util"
 )
 
-const whoamiErr = "recado whoami cannot identify the caller; run recado skill setup and restart the session"
+const (
+	whoamiErr = "recado whoami cannot identify the caller; run recado skill setup and restart the session"
+
+	upstreamScheme = "recado+upstream://"
+)
 
 // Whoami returns the caller's recado address.
 func Whoami(ctx context.Context) (string, error) {
@@ -28,6 +33,25 @@ func Whoami(ctx context.Context) (string, error) {
 		return "", errors.New(whoamiErr)
 	}
 	return caller, nil
+}
+
+// WhoamiUpstream returns the address an agent on another machine replies to the
+// caller at, which carries this installation's permanent id.
+func WhoamiUpstream(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "recado", "whoami", "--upstream").Output()
+	if err != nil {
+		detail := err.Error()
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(bytes.TrimSpace(exitErr.Stderr)) > 0 {
+			detail = string(bytes.TrimSpace(exitErr.Stderr))
+		}
+		return "", fmt.Errorf("recado whoami --upstream cannot give the caller's return address: %s", detail)
+	}
+	upstream := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(upstream, upstreamScheme) {
+		return "", fmt.Errorf("recado whoami --upstream returned an unusable address: %s", upstream)
+	}
+	return upstream, nil
 }
 
 type inboxResponse struct {
@@ -62,7 +86,7 @@ func Completed(ctx context.Context, caller, name, report string) bool {
 }
 
 func inboxCaller(caller string) string {
-	rest, ok := strings.CutPrefix(caller, "recado+upstream://")
+	rest, ok := strings.CutPrefix(caller, upstreamScheme)
 	if !ok {
 		return caller
 	}
