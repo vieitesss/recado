@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/vieitesss/recado/internal/atomicfile"
 )
 
 // Hooks is the hook configuration recado installs in a harness's JSON settings
@@ -22,8 +23,11 @@ type Hooks struct {
 	Path    string      // the harness's settings file
 	Prefix  string      // every command recado owns starts with it
 	Entries []HookEntry // what recado installs, in order
-	Section string      // top-level object holding the events; defaults to "hooks"
-	Flat    bool        // events hold flat handler lists instead of matcher/hooks groups
+	// Later, if set, returns what recado installs after Entries and is costly
+	// to decide. Remove goes by Prefix and never calls it.
+	Later   func() []HookEntry
+	Section string // top-level object holding the events; defaults to "hooks"
+	Flat    bool   // events hold flat handler lists instead of matcher/hooks groups
 }
 
 // HookEntry is one hook recado installs: the event it fires on and its command.
@@ -37,6 +41,14 @@ func (h Hooks) section() string {
 		return h.Section
 	}
 	return "hooks"
+}
+
+// Wanted is every entry recado installs, in order.
+func (h Hooks) Wanted() []HookEntry {
+	if h.Later == nil {
+		return h.Entries
+	}
+	return slices.Concat(h.Entries, h.Later())
 }
 
 // Inspect reports whether Path holds recado's hook entries, and whether they
@@ -59,7 +71,7 @@ func (h Hooks) Inspect() (State, error) {
 		return Missing, nil
 	}
 	slices.SortFunc(ours, compareEntries)
-	want := slices.Clone(h.Entries)
+	want := slices.Clone(h.Wanted())
 	slices.SortFunc(want, compareEntries)
 	if slices.Equal(ours, want) {
 		return Current, nil
@@ -77,7 +89,7 @@ func (h Hooks) Install() error {
 	if events, _, err = h.stripOurs(events); err != nil {
 		return err
 	}
-	for _, entry := range h.Entries {
+	for _, entry := range h.Wanted() {
 		if events, err = h.addEntry(events, entry); err != nil {
 			return err
 		}
@@ -143,7 +155,8 @@ func (h Hooks) hooksOf(root object) (object, error) {
 }
 
 func (h Hooks) write(root object) error {
-	if root.len() == 0 {
+	// A symlink is the user's, so it stays, and the file behind it is emptied.
+	if root.len() == 0 && !isSymlink(h.Path) {
 		if err := os.Remove(h.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -158,25 +171,39 @@ func (h Hooks) write(root object) error {
 		return err
 	}
 	out.WriteByte('\n')
-	return writeFile(h.Path, out.Bytes())
+	// The error would otherwise name only the temporary file.
+	if err := writeFile(h.Path, out.Bytes()); err != nil {
+		return fmt.Errorf("%s: %w", h.Path, err)
+	}
+	return nil
 }
 
 func (h Hooks) stripOurs(events object) (object, []HookEntry, error) {
+	strip := stripOurs
 	if h.Flat {
-		return stripOursFlat(events, h.Prefix)
+		strip = stripOursFlat
 	}
-	return stripOurs(events, h.Prefix)
+	kept, removed, err := strip(events, h.Prefix)
+	if err != nil {
+		return object{}, nil, fmt.Errorf("%s: %w", h.Path, err)
+	}
+	return kept, removed, nil
 }
 
 func (h Hooks) addEntry(events object, entry HookEntry) (object, error) {
+	add := addEntry
 	if h.Flat {
-		return addEntryFlat(events, entry)
+		add = addEntryFlat
 	}
-	return addEntry(events, entry)
+	events, err := add(events, entry)
+	if err != nil {
+		return object{}, fmt.Errorf("%s: %w", h.Path, err)
+	}
+	return events, nil
 }
 
 func stripOursFlat(events object, prefix string) (object, []HookEntry, error) {
-	kept := newObject()
+	kept := events.emptied()
 	var removed []HookEntry
 	for _, event := range events.keys {
 		raw := bytes.TrimSpace(events.raw[event])
@@ -197,7 +224,7 @@ func stripOursFlat(events object, prefix string) (object, []HookEntry, error) {
 			}
 		}
 		if len(theirs) > 0 {
-			kept = kept.set(event, marshal(hookListOf(theirs)))
+			kept = kept.set(event, hookListOf(theirs))
 		}
 	}
 	return kept, removed, nil
@@ -211,14 +238,11 @@ func addEntryFlat(events object, entry HookEntry) (object, error) {
 			return object{}, fmt.Errorf("%s: %w", entry.Event, err)
 		}
 	}
-	handler := marshal(newObject().
-		set("type", marshal("command")).
-		set("command", marshal(entry.Command)))
-	return events.set(entry.Event, marshal(hookListOf(append(list, handler)))), nil
+	return events.set(entry.Event, hookListOf(append(list, commandHook(entry.Command)))), nil
 }
 
 func stripOurs(events object, prefix string) (object, []HookEntry, error) {
-	kept := newObject()
+	kept := events.emptied()
 	var removed []HookEntry
 	for _, event := range events.keys {
 		list, err := hookList(events.raw[event])
@@ -247,7 +271,7 @@ func stripOurs(events object, prefix string) (object, []HookEntry, error) {
 			case len(mine) == 0:
 				groups = append(groups, raw)
 			case len(theirs) > 0:
-				raw, err := group.set("hooks", marshal(hookListOf(theirs))).MarshalJSON()
+				raw, err := group.set("hooks", hookListOf(theirs)).MarshalJSON()
 				if err != nil {
 					return object{}, nil, err
 				}
@@ -255,7 +279,7 @@ func stripOurs(events object, prefix string) (object, []HookEntry, error) {
 			}
 		}
 		if len(groups) > 0 {
-			kept = kept.set(event, marshal(hookListOf(groups)))
+			kept = kept.set(event, hookListOf(groups))
 		}
 	}
 	return kept, removed, nil
@@ -269,16 +293,12 @@ func addEntry(events object, entry HookEntry) (object, error) {
 			return object{}, fmt.Errorf("%s: %w", entry.Event, err)
 		}
 	}
-	group := newObject().set("hooks", marshal(hookListOf([]json.RawMessage{
-		marshal(newObject().
-			set("type", marshal("command")).
-			set("command", marshal(entry.Command))),
-	})))
+	group := newObject().set("hooks", hookListOf([]json.RawMessage{commandHook(entry.Command)}))
 	raw, err := group.MarshalJSON()
 	if err != nil {
 		return object{}, err
 	}
-	return events.set(entry.Event, marshal(hookListOf(append(list, raw)))), nil
+	return events.set(entry.Event, hookListOf(append(list, raw))), nil
 }
 
 func hookList(raw json.RawMessage) ([]json.RawMessage, error) {
@@ -315,11 +335,21 @@ func hookCommand(raw json.RawMessage) string {
 	return hook.Command
 }
 
+// hookListOf joins list as it is spelled: encoding it again would, since Go
+// 1.27, rewrite a line separator the user wrote.
 func hookListOf(list []json.RawMessage) json.RawMessage {
-	if list == nil {
-		list = []json.RawMessage{}
+	out := []byte{'['}
+	for i, hook := range list {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, hook...)
 	}
-	return marshal(list)
+	return append(out, ']')
+}
+
+func commandHook(command string) json.RawMessage {
+	return slices.Concat([]byte(`{"type":"command","command":`), quote(command), []byte("}"))
 }
 
 func compareEntries(a, b HookEntry) int {
@@ -329,20 +359,34 @@ func compareEntries(a, b HookEntry) int {
 	return cmp.Compare(a.Command, b.Command)
 }
 
-func marshal(v any) json.RawMessage {
-	data, err := json.Marshal(v)
-	if err != nil {
+// quote is s as a JSON string, without the escaping of &, < and >, which nobody
+// would write by hand.
+func quote(s string) json.RawMessage {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
 		panic(err)
 	}
-	return data
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
 type object struct {
 	keys []string
 	raw  map[string]json.RawMessage
+	// names holds each decoded key as the file spells it, quotes and escapes
+	// included.
+	names map[string]json.RawMessage
 }
 
-func newObject() object { return object{raw: map[string]json.RawMessage{}} }
+func newObject() object {
+	return object{raw: map[string]json.RawMessage{}, names: map[string]json.RawMessage{}}
+}
+
+// emptied is o with no members, still spelling keys as o does.
+func (o object) emptied() object {
+	return object{raw: map[string]json.RawMessage{}, names: o.names}
+}
 
 func (o object) get(key string) (json.RawMessage, bool) {
 	v, ok := o.raw[key]
@@ -389,11 +433,11 @@ func (o object) MarshalJSON() ([]byte, error) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		encoded, err := json.Marshal(key)
-		if err != nil {
-			return nil, err
+		name, ok := o.names[key]
+		if !ok {
+			name = quote(key)
 		}
-		b.Write(encoded)
+		b.Write(name)
 		b.WriteByte(':')
 		b.Write(o.raw[key])
 	}
@@ -412,6 +456,7 @@ func decodeObject(data []byte) (object, error) {
 	}
 	out := newObject()
 	for dec.More() {
+		start := dec.InputOffset()
 		tok, err := dec.Token()
 		if err != nil {
 			return object{}, err
@@ -420,11 +465,15 @@ func decodeObject(data []byte) (object, error) {
 		if !ok {
 			return object{}, errors.New("want a key")
 		}
+		// Before the key's quote there is only space and the last comma.
+		name := data[start:dec.InputOffset()]
+		name = name[bytes.IndexByte(name, '"'):]
 		var value json.RawMessage
 		if err := dec.Decode(&value); err != nil {
 			return object{}, err
 		}
 		out = out.set(key, value)
+		out.names[key] = name
 	}
 	if _, err := dec.Token(); err != nil {
 		return object{}, err
@@ -435,36 +484,19 @@ func decodeObject(data []byte) (object, error) {
 	return out, nil
 }
 
+func isSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
 func writeFile(path string, data []byte) error {
+	path = atomicfile.FollowLinks(path)
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(atomicfile.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if tmp != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	tmp = nil
-	return nil
+	return atomicfile.Write(path, data, mode)
 }

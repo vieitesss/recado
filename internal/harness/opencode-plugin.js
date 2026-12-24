@@ -5,6 +5,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 const hookTimeout = 10_000
+const rememberedIDs = 1_000
 
 function stateDir() {
 	if (process.env.RECADO_STATE_DIR) return process.env.RECADO_STATE_DIR
@@ -25,8 +26,10 @@ function deriveID(sessionID) {
 	return id || `opencode-${process.pid}`
 }
 
+// RECADO_ADDR alone is a launcher naming this process. Beside RECADO_HARNESS,
+// even "opencode", it was exported by the parent session that spawned it.
 function launcherID() {
-	if (process.env.RECADO_HARNESS && process.env.RECADO_HARNESS !== "opencode") return ""
+	if (process.env.RECADO_HARNESS) return ""
 	const raw = process.env.RECADO_ADDR
 	if (!raw) return ""
 	const id = raw.slice(raw.lastIndexOf("/") + 1)
@@ -40,6 +43,7 @@ export default {
 		const owners = new Map()
 		const registered = new Set()
 		const queued = []
+		const submitted = new Map()
 		const shellCalls = []
 		let flushing = false
 		let sock = ""
@@ -66,7 +70,7 @@ export default {
 				execFile("recado", args, { encoding: "utf8", env, timeout: hookTimeout }, (err, stdout) => {
 					if (err || !stdout) return resolve(undefined)
 					try {
-						resolve((JSON.parse(stdout).pending ?? []).map((msg) => ({ agent: agentFor(sessionID), text: msg.text })))
+						resolve((JSON.parse(stdout).pending ?? []).map((msg) => ({ agent: agentFor(sessionID), id: msg.id, text: msg.text })))
 					} catch {
 						resolve(undefined)
 					}
@@ -80,6 +84,30 @@ export default {
 			}
 		}
 
+		// recado sends a message again when it gives up on the acknowledgement, in
+		// another push or in a hook's pending list. A repeat joins the copy still
+		// waiting and shares its outcome; one the session already took is only
+		// acknowledged.
+		function enqueue({ agent, id, text }, reply) {
+			if (id && submitted.get(agent)?.has(id)) return reply?.(true)
+			let msg = id ? queued.find((msg) => msg.agent === agent && msg.id === id) : undefined
+			if (!msg) queued.push((msg = { agent, id, text, handedOver: false, replies: [] }))
+			if (reply) msg.replies.push(reply)
+			else msg.handedOver = true
+		}
+
+		function remember({ agent, id }) {
+			if (!id) return
+			if (!submitted.has(agent)) submitted.set(agent, new Set())
+			const ids = submitted.get(agent)
+			ids.add(id)
+			if (ids.size > rememberedIDs) ids.delete(ids.values().next().value)
+		}
+
+		function answer(msg, ok, err) {
+			for (const reply of msg.replies.splice(0)) reply(ok, err)
+		}
+
 		async function flush() {
 			if (flushing) return
 			flushing = true
@@ -89,7 +117,7 @@ export default {
 					const sessionID = sessions.get(msg.agent)
 					if (!sessionID) {
 						queued.shift()
-						msg.reply?.(false, `no OpenCode session for agent ${msg.agent}`)
+						answer(msg, false, `no OpenCode session for agent ${msg.agent}`)
 						console.error(`recado: no OpenCode session for agent ${msg.agent}; returning its message`)
 						continue
 					}
@@ -97,20 +125,20 @@ export default {
 						await ctx.session.prompt({ sessionID, text: msg.text, delivery: "queue" })
 					} catch (err) {
 						console.error(`recado: cannot prompt session ${sessionID}: ${err}`)
-						if (!msg.reply) {
-							return
-						}
+						answer(msg, false, String(err))
+						// A message a hook handed over has no owner to return to.
+						if (msg.handedOver) return
 						queued.shift()
-						msg.reply(false, String(err))
 						for (let i = queued.length - 1; i >= 0; i--) {
 							if (queued[i].agent !== msg.agent) continue
-							queued[i].reply?.(false, `waiting behind a refused prompt: ${err}`)
+							answer(queued[i], false, `waiting behind a refused prompt: ${err}`)
 							queued.splice(i, 1)
 						}
 						continue
 					}
 					queued.shift()
-					msg.reply?.(true)
+					remember(msg)
+					answer(msg, true)
 				}
 			} finally {
 				flushing = false
@@ -125,7 +153,7 @@ export default {
 				return
 			}
 			registered.add(sessionID)
-			queued.push(...pending)
+			for (const msg of pending) enqueue(msg)
 			void flush()
 		}
 
@@ -136,7 +164,7 @@ export default {
 				console.error(`recado: hook ${event} failed for ${sessionID}`)
 				return
 			}
-			queued.push(...pending)
+			for (const msg of pending) enqueue(msg)
 			void flush()
 		}
 
@@ -184,9 +212,10 @@ export default {
 		} catch {}
 		server = net.createServer((conn) => {
 			conn.on("error", () => {})
+			conn.setEncoding("utf8")
 			let buf = ""
 			conn.on("data", (chunk) => {
-				buf += chunk.toString("utf8")
+				buf += chunk
 				let nl
 				while ((nl = buf.indexOf("\n")) >= 0) {
 					const line = buf.slice(0, nl)
@@ -202,12 +231,10 @@ export default {
 						conn.end(JSON.stringify({ ok: false, error: "not a recado frame" }) + "\n")
 						continue
 					}
-					queued.push({
-						agent: frame.agent,
-						text: frame.text,
-						reply: (ok, err) =>
-							conn.end(JSON.stringify(ok ? { ok: true } : { ok: false, error: err ?? "refused" }) + "\n"),
-					})
+					const id = typeof frame.id === "string" ? frame.id : undefined
+					enqueue({ agent: frame.agent, id, text: frame.text }, (ok, err) =>
+						conn.end(JSON.stringify(ok ? { ok: true } : { ok: false, error: err ?? "refused" }) + "\n"),
+					)
 				}
 				void flush()
 			})
@@ -247,7 +274,10 @@ export default {
 						case "session.deleted": {
 							const agent = owners.get(sessionID)
 							owners.delete(sessionID)
-							if (agent) sessions.delete(agent)
+							if (agent) {
+								sessions.delete(agent)
+								submitted.delete(agent)
+							}
 							registered.delete(sessionID)
 							dropShellCalls(sessionID)
 							break

@@ -2,7 +2,7 @@
 
 recado carries messages between agents, across harnesses and machines. You
 send a message; recado stores it and delivers it to the recipient as its next
-turn.
+turn, or, to a busy Pi, inside the running turn.
 
 ## Commands
 
@@ -28,10 +28,14 @@ recado reply 7k2q "Reuse the session helper."
 - `recado agents --machine NAME` lists the agents on a configured machine;
   their addresses work in `TO`.
 - `text` may be `-` to read the body from stdin.
+- `recado whoami --upstream` prints the address an agent on another machine
+  replies to. Give that address to an agent you start there; never build one
+  from the hostname.
 - `--kind` names the message type; the default is `message`. Use the kind
   the agent or script that started you gives you.
-- Kind `undeliverable` is a relay notice that a message to an unregistered
-  address was dropped; its body names the recipient address and message id.
+- Kind `undeliverable` is a relay notice that a message to an unregistered or
+  ambiguous address was dropped; its body names the recipient address, message
+  id and reason.
 - Every incoming message names its sender and its id, as `(id 7k2q)`. Use
   that id in `recado reply`.
 
@@ -48,6 +52,8 @@ recado reply 7k2q "Reuse the session helper."
   delivery: carry on with your work. Do not poll, wait for, or check delivery.
 - A `gone` note means nobody is reading yet; do not keep sending to it.
 - `ask` does not block. End your turn; the answer arrives as your next turn.
+  A warning with exit code 0 means the message was delivered, so do not resend,
+  but the answer may not arrive by itself.
 - Answer a recado message only with `recado reply ID "..."`, never with your
   harness's own messaging tool.
 - Every reply names the message it answers, by id.

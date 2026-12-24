@@ -48,7 +48,11 @@ func (i Identity) Whoami() (addr.Address, error) {
 // id its hook payload carried, when any.
 func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 	marker := EnvHarness(i.Env)
-	if marker == "" || marker == h.Name() {
+	// A shim runs its own hook with its own pair. A harness installed through
+	// its settings file runs hooks in the environment it started with, so there
+	// a pair naming that harness came from a parent session.
+	_, fromSettings := h.(Settings)
+	if marker == "" || (marker == h.Name() && !fromSettings) {
 		self, ok, err := i.launcherAddr()
 		if err != nil {
 			return "", err
@@ -154,6 +158,32 @@ func nativeSessionID(h Harness, env []string) (string, bool) {
 		return "", false
 	}
 	return signal.SessionID(env)
+}
+
+// idPart is the end of a session id an agent id is cut from.
+type idPart int
+
+const (
+	idHead idPart = iota
+	// idTail is Codex's: its ids are UUIDv7, whose first 48 bits are a
+	// timestamp, so sessions started in the same minute share a head and only
+	// the random tail tells them apart.
+	idTail
+)
+
+// shortSessionID turns a harness's session id into the 8-character agent id
+// people type as a recipient: dashes removed, cut from one end. Trimming and
+// case are the caller's: ids name mailboxes on disk, so each harness keeps the
+// rule it has always had.
+func shortSessionID(sessionID string, part idPart) string {
+	id := strings.ReplaceAll(sessionID, "-", "")
+	if len(id) <= 8 {
+		return id
+	}
+	if part == idTail {
+		return id[len(id)-8:]
+	}
+	return id[:8]
 }
 
 type detection struct {

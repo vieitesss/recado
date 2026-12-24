@@ -4,17 +4,18 @@ The relay delivers an Outbox in order and never advances past a message it
 failed to deliver. One message to an address that is not registered on this
 machine therefore blocked every message behind it, for good, and nobody could
 see why. After a grace period of 2 minutes, counted from the first failure and
-kept across relay restarts, the relay treats a message whose recipient is still
-unknown as undeliverable. It appends the envelope and the reason to
+kept across relay restarts, the relay treats a message whose recipient still
+cannot be resolved as undeliverable. It appends the envelope and the reason to
 `relay/<machine>.undeliverable`, delivers a message of kind `undeliverable` to
 the original sender through the normal send path, and advances the Outbox
-cursor. The notice names the recipient address and the message id, so the sender
-knows to stop writing to that address.
+cursor. The notice names the recipient address, the message id and the reason,
+so the sender knows to stop writing to that address.
 
-Only an unregistered address qualifies. A gone agent keeps its address and
-mailbox, so delivery to it succeeds and its messages wait; that does not
-change. Any other delivery error, such as an unreachable machine, still blocks
-the cursor and retries.
+Only an unregistered address and an ambiguous recipient (ADR 0009) qualify. One
+that stops being ambiguous within the grace period is delivered to normally. A
+gone agent keeps its address and mailbox, so delivery to it succeeds and its
+messages wait; that does not change. Any other delivery error, such as an
+unreachable machine, still blocks the cursor and retries.
 
 The sender learns of the failure from the notice, not from `recado send`. A
 send to an Upstream only appends to the local Outbox (ADR 0004: the remote side
@@ -38,9 +39,16 @@ a remote machine from the side that configured it already fails at once.
 
 - The grace period is a window in which the Outbox is still blocked. It is
   short, and the blocked state is logged with the message id and its age.
-- A notice is never itself undeliverable: when its own recipient is unknown or
-  its machine is unreachable, it is recorded in the file and dropped, so two
-  dead addresses cannot bounce between machines.
-- This replaces the retry-forever rule that
-  `TestRelayRetriesUndeliverableMessageWithoutAdvancing` pins for an unknown
-  recipient; that test keeps its meaning for every other error.
+- A notice is never itself undeliverable: when its own recipient cannot be
+  resolved or its machine is unreachable, it is recorded in the file and dropped,
+  so two dead addresses cannot bounce between machines.
+- For an unknown or ambiguous recipient, this replaces the retry-forever rule
+  that `TestRelayRetriesUndeliverableMessageWithoutAdvancing` pins; that test
+  keeps its meaning for every other error.
+- A relay can read a message again: its cursor is behind after a crash, or
+  starts from 0 when the remote Outbox was recreated (ADR 0004) or the machine
+  was removed and added again. A message already in a local mailbox or in
+  `relay/<machine>.undeliverable` is skipped before its recipient is resolved,
+  so it is not delivered, recorded or announced twice, does not go to another
+  agent that now has the same name, and gets no second grace period. The relay
+  learns which messages those are from the files that already exist.

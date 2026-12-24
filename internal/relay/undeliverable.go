@@ -7,12 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/store"
@@ -33,32 +34,47 @@ type failureStore struct {
 	first map[string]time.Time
 }
 
+// openFailureStore resets a state file that does not parse, so only the Relay
+// that owns it may call it.
 func openFailureStore(path string, log io.Writer, now time.Time) (*failureStore, error) {
-	s := &failureStore{path: path, first: map[string]time.Time{}}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
+	first, corrupt, err := readFailures(path)
 	if err != nil {
 		return nil, err
 	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return s, nil
-	}
-	if err := json.Unmarshal(data, &s.first); err != nil {
+	s := &failureStore{path: path, first: first}
+	if corrupt != nil {
 		if log != nil {
-			fmt.Fprintf(log, "%s: relay first-failure state %s: %v; treating as empty\n", now.UTC().Format(time.RFC3339), path, err)
+			fmt.Fprintf(log, "%s: relay first-failure state %s: %v; treating as empty\n", now.UTC().Format(time.RFC3339), path, corrupt)
 		}
-		s.first = map[string]time.Time{}
 		if err := s.save(); err != nil {
 			return nil, fmt.Errorf("reset relay first-failure state: %w", err)
 		}
-		return s, nil
-	}
-	if s.first == nil {
-		s.first = map[string]time.Time{}
 	}
 	return s, nil
+}
+
+// readFailures returns the first failure times in path, changing nothing. They
+// are none if the file is missing or empty, and if it does not parse, which
+// corrupt then says.
+func readFailures(path string) (first map[string]time.Time, corrupt, err error) {
+	none := map[string]time.Time{}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return none, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return none, nil, nil
+	}
+	if err := json.Unmarshal(data, &first); err != nil {
+		return none, err, nil
+	}
+	if first == nil {
+		first = none
+	}
+	return first, nil, nil
 }
 
 func (s *failureStore) since(id string, now time.Time) (time.Time, error) {
@@ -86,29 +102,10 @@ func (s *failureStore) save() error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".first-failure-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err := tmp.Chmod(store.FileMode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err = tmp.Write(data); err == nil {
-		err = tmp.Sync()
-	}
-	if e := tmp.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(name, s.path)
+	return atomicfile.Write(s.path, data, store.FileMode)
 }
 
-func handleUnknown(svc *deliver.Service, failures *failureStore, machine, host, base string, env envelope.Envelope, cause error, now time.Time) error {
+func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, base string, env envelope.Envelope, cause error, now time.Time, dealt *dealtWith) error {
 	first, err := failures.since(env.ID, now)
 	if err != nil {
 		return fmt.Errorf("%w: save first failure: %v", cause, err)
@@ -125,10 +122,11 @@ func handleUnknown(svc *deliver.Service, failures *failureStore, machine, host, 
 		Reason:   cause.Error(),
 		Time:     envelope.FormatTime(now),
 	}
-	appended, err := appendUndeliverable(base+".undeliverable", rec)
+	appended, err := appendUndeliverable(svc.Store, base+".undeliverable", rec)
 	if err != nil {
 		return fmt.Errorf("record undeliverable %s: %w", env.ID, err)
 	}
+	dealt.add(env.ID, base+".undeliverable")
 	if appended && env.Kind != envelope.KindUndeliverable {
 		notice, err := undeliverableNotice(env, machine, cause, now)
 		if err == nil {
@@ -142,7 +140,13 @@ func handleUnknown(svc *deliver.Service, failures *failureStore, machine, host, 
 }
 
 func undeliverableNotice(env envelope.Envelope, machine string, cause error, now time.Time) (envelope.Envelope, error) {
-	body := fmt.Sprintf("Message %s to %s is undeliverable: %v", env.ID, env.To, cause)
+	reason := cause.Error()
+	if errors.Is(cause, store.ErrAmbiguousName) {
+		// The cause lists local agents and their directories, which are not the
+		// other machine's to know. The Relay's own record keeps them.
+		reason = fmt.Sprintf("%v %q: it matches more than one agent; send to the agent's full id", store.ErrAmbiguousName, env.To.Agent)
+	}
+	body := fmt.Sprintf("Message %s to %s is undeliverable: %s", env.ID, env.To, reason)
 	notice, err := envelope.New(
 		addr.Local(env.To.Agent),
 		addr.Address{Machine: machine, Agent: env.From.Agent},
@@ -157,7 +161,7 @@ func undeliverableNotice(env envelope.Envelope, machine string, cause error, now
 	return notice, nil
 }
 
-func appendUndeliverable(path string, rec undeliverableRecord) (bool, error) {
+func appendUndeliverable(st *store.Store, path string, rec undeliverableRecord) (bool, error) {
 	f, err := store.LockFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
 	if err != nil {
 		return false, err
@@ -169,29 +173,80 @@ func appendUndeliverable(path string, rec undeliverableRecord) (bool, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return false, err
 	}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
-			continue
-		}
-		var existing undeliverableRecord
-		if err := json.Unmarshal(sc.Bytes(), &existing); err != nil {
-			return false, fmt.Errorf("undeliverable record: %w", err)
+	for existing, err := range undeliverableRecords(f) {
+		if err != nil {
+			return false, err
 		}
 		if existing.Envelope.ID == rec.Envelope.ID {
-			return false, nil
+			return false, st.SyncStored(path)
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return false, err
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return false, err
 	}
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	if err := st.AppendLines(f, append(line, '\n'), store.Synced); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// undeliverableRecords yields each whole line of r as a record, or as the error
+// that reading or parsing it came to.
+func undeliverableRecords(r io.Reader) iter.Seq2[undeliverableRecord, error] {
+	return func(yield func(undeliverableRecord, error) bool) {
+		// A record holds a whole envelope, so its line has no size limit.
+		lines := bufio.NewReader(r)
+		for {
+			line, err := lines.ReadBytes('\n')
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			if err != nil {
+				yield(undeliverableRecord{}, err)
+				return
+			}
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			var rec undeliverableRecord
+			if err := json.Unmarshal(line, &rec); err != nil {
+				err = fmt.Errorf("undeliverable record: %w", err)
+				if !yield(undeliverableRecord{}, err) {
+					return
+				}
+				continue
+			}
+			if !yield(rec, nil) {
+				return
+			}
+		}
+	}
+}
+
+// noticeInFlight reports whether the Relay is sending an undeliverable notice:
+// the one delivery that is made to another machine, so under no delivery lock,
+// and not made again if cut short. Its message is past the grace period and
+// already recorded undeliverable, but still listed as failing.
+func (r Relay) noticeInFlight(base string) (bool, error) {
+	failing, _, err := readFailures(base + ".undeliverable-state")
+	if len(failing) == 0 || err != nil {
+		return false, err
+	}
+	data, err := os.ReadFile(base + ".undeliverable")
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for rec, err := range undeliverableRecords(bytes.NewReader(data)) {
+		if err != nil {
+			continue
+		}
+		if first, ok := failing[rec.Envelope.ID]; ok && r.now().Sub(first) >= undeliverableGrace {
+			return true, nil
+		}
+	}
+	return false, nil
 }

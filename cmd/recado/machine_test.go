@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -102,7 +103,13 @@ func TestRemoteDeliverHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "bad remote command")
 		os.Exit(1)
 	}
-	root := newRootCmd(newApp())
+	a := newApp()
+	// Set, the child knows the fake harness and so can push to the agents a
+	// test registered with it; unset, it stores for them.
+	if dir := os.Getenv("RECADO_TEST_PUSH_DIR"); dir != "" {
+		a.Harnesses = harness.Set{&harness.Fake{Dir: dir, Queue: true}}
+	}
+	root := newRootCmd(a)
 	root.SetArgs(args[2:])
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -143,7 +150,7 @@ func TestRemoteSendDeliversRewrittenEnvelope(t *testing.T) {
 		t.Fatalf("inbox = %+v", inbox)
 	}
 	env := inbox.Messages[0].Envelope
-	host, err := os.Hostname()
+	host, err := local.Machines.SelfID()
 	if err != nil {
 		t.Fatal(err)
 	}

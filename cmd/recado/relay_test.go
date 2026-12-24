@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -206,18 +205,14 @@ func TestRelaySingleInstanceAndIdleExit(t *testing.T) {
 	cmd.SetArgs([]string{"relay", "rpi"})
 	done := make(chan error, 1)
 	go func() { done <- cmd.ExecuteContext(ctx) }()
+	// The record the Relay writes once it holds its instance lock. Probing the
+	// lock itself could make the Relay find it taken.
+	record := strconv.Itoa(os.Getpid()) + " "
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		f, err := os.OpenFile(filepath.Join(local.Root, "relay", "rpi.lock"), os.O_RDWR, 0600)
-		if err == nil {
-			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-			if err == nil {
-				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			}
-			_ = f.Close()
-			if err != nil {
-				break
-			}
+		data, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.lock"))
+		if err == nil && strings.HasPrefix(string(data), record) {
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("first relay did not acquire lock")
@@ -243,6 +238,86 @@ func TestRelaySingleInstanceAndIdleExit(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("relay did not exit after sender disappeared")
+	}
+}
+
+func TestRelayCountsADamagedSenderAsNotLive(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollRelay(t, st, "rpi", "broken-77")
+	writeAgent(t, local, "broken-77", "{")
+	// Its only Sender is not live, so the Relay has nothing to do and exits.
+	mustExec(t, local, "", "relay", "rpi")
+}
+
+func TestRelayServesALiveSenderBesideADamagedOne(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, remote, "", "send", "recado+upstream://"+hostname(t)+"/manager", "answer")
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	// The damaged Sender comes first: every liveness check reads it.
+	enrollRelay(t, st, "rpi", "broken-77")
+	enrollRelay(t, st, "rpi", "manager")
+	writeAgent(t, local, "broken-77", "{")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := newRootCmd(local)
+	cmd.SetArgs([]string{"relay", "rpi"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		messages, err := st.Messages("manager")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) == 1 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("relay stopped: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("relay delivered nothing")
+		}
+	}
+	// Long enough for several heartbeats: none of them may write anything.
+	select {
+	case err := <-done:
+		t.Fatalf("relay stopped: %v", err)
+	case <-time.After(time.Second):
+	}
+	if log, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log")); err != nil || len(log) != 0 {
+		t.Errorf("relay log = %q, %v; want empty", log, err)
+	}
+	if err := st.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay did not exit with no live sender")
 	}
 }
 
@@ -636,6 +711,10 @@ func TestRelaySendsUndeliverableNoticeToOriginalSender(t *testing.T) {
 	clock.Advance(2*time.Minute + time.Second)
 	deadline = time.Now().Add(4 * time.Second)
 	upstream := "recado+upstream://" + host + "/ghost"
+	id, err := local.Machines.SelfID()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for {
 		msgs, err := remoteStore.Messages("worker")
 		if err != nil {
@@ -646,8 +725,8 @@ func TestRelaySendsUndeliverableNoticeToOriginalSender(t *testing.T) {
 			if notice.Kind != envelope.KindUndeliverable {
 				t.Fatalf("notice kind = %q, want %q", notice.Kind, envelope.KindUndeliverable)
 			}
-			if notice.To.String() != "recado://local/worker" || notice.From.String() != upstream {
-				t.Fatalf("notice from %s to %s, want %s to recado://local/worker", notice.From, notice.To, upstream)
+			if want := "recado+upstream://" + id + "/ghost"; notice.To.String() != "recado://local/worker" || notice.From.String() != want {
+				t.Fatalf("notice from %s to %s, want %s to recado://local/worker", notice.From, notice.To, want)
 			}
 			if !strings.Contains(notice.Body, first.ID) || !strings.Contains(notice.Body, upstream) {
 				t.Fatalf("notice body = %q, want message id %s and recipient %s", notice.Body, first.ID, upstream)
@@ -920,4 +999,74 @@ func hostname(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return s
+}
+
+func TestRelayCountsASenderWhoseEntryIsNotAFileAsNotLive(t *testing.T) {
+	for _, tc := range notAFile {
+		t.Run(tc.name, func(t *testing.T) {
+			remote, _ := newTestApp(t, false)
+			local, _ := newTestApp(t, false)
+			t.Setenv("RECADO_TEST_REMOTE", "1")
+			t.Setenv("RECADO_STATE_DIR", remote.Root)
+			local.Machines = remoteTestRegistry(t)
+			st, err := local.store()
+			if err != nil {
+				t.Fatal(err)
+			}
+			enrollRelay(t, st, "rpi", "broken-77")
+			agents := filepath.Join(local.Root, "agents")
+			if err := os.MkdirAll(agents, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.create(filepath.Join(agents, "broken-77.json")); err != nil {
+				t.Fatal(err)
+			}
+			// Its only Sender is not live, so the Relay has nothing to do and exits.
+			mustExec(t, local, "", "relay", "rpi")
+		})
+	}
+}
+
+func TestRelayRecoversFromAStaleCursorAndLogsOneLine(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, remote, "", "send", "recado+upstream://"+hostname(t)+"/manager", "answer")
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	st, err := local.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(local.Root, "relay", "rpi")
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(base+".cursor", []byte("1000000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := (relay.Relay{Delivery: &deliver.Service{Store: st, Machines: local.Machines}}).Run(ctx, "rpi"); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(base + ".log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("relay never caught up; log: %.500s", log)
+	}
+	messages, err := st.Messages("manager")
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("messages = %+v, %v", messages, err)
+	}
+	if lines := strings.Count(string(log), "\n"); lines != 1 || !strings.Contains(string(log), "reading it again from the start") {
+		t.Fatalf("log = %q, want one line for the reset", log)
+	}
 }

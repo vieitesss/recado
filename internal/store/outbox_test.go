@@ -42,7 +42,8 @@ func TestConcurrentUpstreamOutboxAppends(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	records, end, err := st.ReadOutbox(0, "host")
+	batch, err := st.ReadOutbox(0, []string{"host"})
+	records, end := batch.Records, batch.End
 	if err != nil || len(records) != count {
 		t.Fatalf("records=%d end=%d err=%v", len(records), end, err)
 	}
