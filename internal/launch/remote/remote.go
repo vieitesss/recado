@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -78,19 +77,11 @@ func (r *remoteTarget) ValidateLocal(_ []string) error {
 	return nil
 }
 
-func (r *remoteTarget) CheckCaller(_ context.Context, _ *rex.Client, raw string) (string, error) {
-	if strings.HasPrefix(raw, "recado://local/") {
-		id := strings.TrimPrefix(raw, "recado://local/")
-		if id == "" {
-			return "", fmt.Errorf("recado whoami returned an unusable address: %s", raw)
-		}
-		hostName, err := os.Hostname()
-		if err != nil || hostName == "" {
-			return "", fmt.Errorf("cannot determine local hostname for %s: %w", raw, err)
-		}
-		return "recado+upstream://" + hostName + "/" + id, nil
-	}
-	if strings.HasPrefix(raw, "recado+upstream://") {
+func (r *remoteTarget) CheckCaller(ctx context.Context, _ *rex.Client, raw string) (string, error) {
+	switch {
+	case strings.HasPrefix(raw, "recado://local/"):
+		return recado.WhoamiUpstream(ctx)
+	case strings.HasPrefix(raw, "recado+upstream://"):
 		return raw, nil
 	}
 	return "", fmt.Errorf("recado whoami returned an unusable address: %s", raw)

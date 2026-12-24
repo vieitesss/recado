@@ -347,11 +347,8 @@ func TestRemoteLaunchInitPushWorktreePromptAndRecord(t *testing.T) {
 	assertContains(t, rf.readLog("mise.log"), "trust")
 	assertContains(t, rf.readLog("recado.log"), "send recado://rpi/"+resp.Name+" ack")
 
-	hostName, err := os.Hostname()
-	if err != nil {
-		t.Fatalf("hostname: %v", err)
-	}
-	wantUpstream := "recado+upstream://" + hostName + "/manager"
+	// The stub's installation id, which is not this machine's hostname.
+	wantUpstream := "recado+upstream://testinstallationid/manager"
 	wantRemoteReport := filepath.Join(remoteRepo, ".agents", "reports", "widget-build.md")
 
 	prompt := rf.readLog("prompt.md")
@@ -669,7 +666,7 @@ fi`, rf.remoteHome)
 		gitOutput(t, rf.workRepo, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "newer-local")
 		sentinelCommit := gitOutput(t, remoteRepo, "rev-parse", "refs/heads/base")
 
-		preHook := fmt.Sprintf(`if [ "${1:-}" = "whoami" ]; then
+		preHook := fmt.Sprintf(`if [ "$*" = "whoami" ]; then
     printf '%%s\n' "$PPID" > %q
     git -C %q branch "subagent-build-$PPID" %q
 fi`, filepath.Join(rf.root, "subagent.pid"), remoteRepo, sentinelCommit)
@@ -1288,4 +1285,31 @@ func TestRemoteLaunchSpecialCharsInPathAndItem(t *testing.T) {
 	if rec.Main != specialRepo || rec.CWD != wantRemoteWT || rec.RemoteReport != wantRemoteReport || rec.Item != item {
 		t.Fatalf("unexpected special-chars record: %+v", rec)
 	}
+}
+
+func TestLaunchRemoteReturnAddress(t *testing.T) {
+	t.Parallel()
+
+	t.Run("keeps a caller that is already an upstream address", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		const caller = "recado+upstream://otherinstallation/manager"
+		rf.writeFixtureFile("recado-whoami", caller+"\n")
+		launchRemoteForReturn(t, rf, "widget")
+		if got := rf.onlyRecord().Caller; got != caller {
+			t.Fatalf("caller = %q, want %q", got, caller)
+		}
+		assertNotContains(t, rf.readLog("recado.log"), "whoami --upstream")
+	})
+
+	t.Run("fails before touching the host when recado cannot give one", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.writeFixtureFile("recado-upstream-fail", "")
+		_, stderr, code := rf.runInDir(rf.workRepo, "Build.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatal("expected non-zero exit")
+		}
+		assertContains(t, stderr, "cannot write machines.toml")
+		assertNotContains(t, rf.readLog("ssh.log"), "git-receive-pack")
+	})
 }
