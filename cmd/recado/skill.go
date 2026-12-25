@@ -26,7 +26,9 @@ settings file without touching the rest of it.
 
 Setup also restarts every running relay of this state directory with this
 binary, after any push it has in progress. A relay it cannot stop is left running,
-with a warning that says how to stop it.
+with a warning that says how to stop it. It also ends every running Outbox
+follow of this state directory, so a Relay reconnects with this binary, and
+warns of a follow it cannot end.
 
 Run "recado skill subagents" for the guide to launching and managing Subagents.`,
 		Args: cobra.NoArgs,
@@ -74,8 +76,9 @@ Run "recado skill subagents" for the guide to launching and managing Subagents.`
 						return nil
 					}),
 				)(cmd, args)
-				// Even after a failed install, no relay should keep an old binary.
+				// Even after a failed install, no relay or follow should keep an old binary.
 				a.replaceRelays(cmd)
+				a.endOutboxFollows(cmd)
 				return err
 			}),
 		},

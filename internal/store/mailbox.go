@@ -81,15 +81,20 @@ type Store struct {
 // DefaultRoot is ${RECADO_STATE_DIR}, else
 // ${XDG_STATE_HOME:-~/.local/state}/recado.
 func DefaultRoot() (string, error) {
-	if dir := os.Getenv("RECADO_STATE_DIR"); dir != "" {
+	return DefaultRootFromEnv(os.Getenv)
+}
+
+// DefaultRootFromEnv is DefaultRoot with environment lookups from getenv.
+func DefaultRootFromEnv(getenv func(string) string) (string, error) {
+	if dir := getenv("RECADO_STATE_DIR"); dir != "" {
 		return dir, nil
 	}
-	if xdg := os.Getenv("XDG_STATE_HOME"); xdg != "" {
+	if xdg := getenv("XDG_STATE_HOME"); xdg != "" {
 		return filepath.Join(xdg, "recado"), nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
+	home := getenv("HOME")
+	if home == "" {
+		return "", errors.New("$HOME is not defined")
 	}
 	return filepath.Join(home, ".local", "state", "recado"), nil
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/vieitesss/recado/internal/deliver"
@@ -39,6 +40,32 @@ func (a *app) replaceRelays(cmd *cobra.Command) {
 			continue
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "%-20s replaced   %s\n", "Relay", rep.Machine)
+	}
+}
+
+// endOutboxFollows ends the outbox follow processes of this state directory,
+// so that a Relay reconnects with the new binary. It only warns: a follow that
+// cannot be ended does not fail setup.
+func (a *app) endOutboxFollows(cmd *cobra.Command) {
+	root, err := a.storeRoot()
+	if err != nil {
+		return
+	}
+	follows, err := relay.EndOutboxFollows(root)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: cannot end outbox follows: %v\n", err)
+		return
+	}
+	var ended []string
+	for _, follow := range follows {
+		if follow.Err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", follow.Err)
+			continue
+		}
+		ended = append(ended, fmt.Sprint(follow.PID))
+	}
+	if len(ended) > 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "%-20s ended      %s\n", "Outbox", strings.Join(ended, " "))
 	}
 }
 
