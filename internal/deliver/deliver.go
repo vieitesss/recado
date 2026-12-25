@@ -81,23 +81,31 @@ func (s *Service) Deliver(env envelope.Envelope) (Result, error) {
 	return s.deliverLocked(env, agent.ID)
 }
 
-func (s *Service) deliverLocked(env envelope.Envelope, id string) (Result, error) {
+func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, err error) {
 	if len(env.Attachments) > 0 && !hasAttachmentPaths(env.Attachments) {
-		if err := ValidateIncomingAttachments(env.Attachments); err != nil {
-			return Result{}, err
+		if validationErr := ValidateIncomingAttachments(env.Attachments); validationErr != nil {
+			return Result{}, validationErr
 		}
-		existing, found, err := s.existingMessage(id, env.ID)
-		if err != nil {
-			return Result{}, err
+		existing, found, findErr := s.existingMessage(id, env.ID)
+		if findErr != nil {
+			return Result{}, findErr
 		}
 		if found {
 			env.Attachments = existing.Envelope.Attachments
 		} else {
-			stored, err := s.storeAttachments(env.ID, env.Attachments)
-			if err != nil {
-				return Result{}, err
+			stored, storeErr := s.storeAttachments(id, env.ID, env.Attachments)
+			if storeErr != nil {
+				return Result{}, storeErr
 			}
 			env.Attachments = stored
+			defer func() {
+				if err == nil {
+					return
+				}
+				if cleanupErr := s.cleanupUnstoredAttachments(id, env.ID); cleanupErr != nil {
+					err = errors.Join(err, cleanupErr)
+				}
+			}()
 		}
 	}
 	agent, err := s.Store.Lookup(id)
@@ -110,7 +118,7 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (Result, error
 	if err != nil {
 		return Result{}, err
 	}
-	res := Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: store.StateStored}, Gone: !live}
+	res = Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: store.StateStored}, Gone: !live}
 	if !got.ClaimRecorded {
 		return res, nil
 	}

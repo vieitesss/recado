@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -76,6 +77,97 @@ func localAttachments(attachments []envelope.Attachment) ([]envelope.Attachment,
 	return out, nil
 }
 
+func (s *Service) hasStoredMessage(recipientID, msgID string) bool {
+	if s.Store.MailboxHolds(recipientID, msgID) {
+		return true
+	}
+	damaged := false
+	ids, err := s.Store.MessageIDs(func(error) { damaged = true })
+	if err != nil || damaged {
+		return true
+	}
+	_, ok := ids[msgID]
+	return ok
+}
+
+// removeAttachmentDir removes path without ever following a symlink out of it.
+func removeAttachmentDir(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return os.Remove(path)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := removeAttachmentDir(filepath.Join(path, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return os.Remove(path)
+}
+
+func hasSymlink(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return true, nil
+	}
+	if !info.IsDir() {
+		return false, nil
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		linked, err := hasSymlink(filepath.Join(path, entry.Name()))
+		if err != nil || linked {
+			return linked, err
+		}
+	}
+	return false, nil
+}
+
+func (s *Service) cleanupUnstoredAttachments(recipientID, msgID string) error {
+	if s.hasStoredMessage(recipientID, msgID) {
+		return nil
+	}
+	return removeAttachmentDir(filepath.Join(s.Store.Root(), "files", msgID))
+}
+
+func attachmentPaths(final string, attachments []envelope.Attachment) []envelope.Attachment {
+	stored := make([]envelope.Attachment, 0, len(attachments))
+	for _, a := range attachments {
+		stored = append(stored, envelope.Attachment{Name: a.Name, Path: filepath.Join(final, a.Name)})
+	}
+	return stored
+}
+
+func (s *Service) attachmentsMatch(final string, attachments []envelope.Attachment) bool {
+	for _, a := range attachments {
+		path := filepath.Join(final, a.Name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(data, a.Data) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) existingMessage(id, msgID string) (store.Message, bool, error) {
 	if _, err := os.Stat(s.Store.MailboxPath(id)); errors.Is(err, os.ErrNotExist) {
 		return store.Message{}, false, nil
@@ -92,7 +184,7 @@ func (s *Service) existingMessage(id, msgID string) (store.Message, bool, error)
 	return store.Message{}, false, err
 }
 
-func (s *Service) storeAttachments(msgID string, attachments []envelope.Attachment) ([]envelope.Attachment, error) {
+func (s *Service) storeAttachments(recipientID, msgID string, attachments []envelope.Attachment) ([]envelope.Attachment, error) {
 	filesRoot := filepath.Join(s.Store.Root(), "files")
 	if err := os.MkdirAll(filesRoot, store.DirMode); err != nil {
 		return nil, fmt.Errorf("cannot prepare files directory: %w", err)
@@ -101,8 +193,26 @@ func (s *Service) storeAttachments(msgID string, attachments []envelope.Attachme
 		return nil, fmt.Errorf("cannot prepare files directory: %w", err)
 	}
 	final := filepath.Join(filesRoot, msgID)
-	if _, err := os.Lstat(final); err == nil {
-		return nil, fmt.Errorf("attachment directory %s already exists", final)
+	if info, err := os.Lstat(final); err == nil {
+		if s.hasStoredMessage(recipientID, msgID) {
+			if info.IsDir() && info.Mode()&os.ModeSymlink == 0 && s.attachmentsMatch(final, attachments) {
+				return attachmentPaths(final, attachments), nil
+			}
+			return nil, fmt.Errorf("attachment directory %s already exists", final)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("attachment directory %s already exists", final)
+		}
+		linked, err := hasSymlink(final)
+		if err != nil {
+			return nil, fmt.Errorf("cannot inspect leftover attachment directory: %w", err)
+		}
+		if linked {
+			return nil, fmt.Errorf("attachment directory %s already exists", final)
+		}
+		if err := removeAttachmentDir(final); err != nil {
+			return nil, fmt.Errorf("cannot remove leftover attachment directory: %w", err)
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -111,7 +221,7 @@ func (s *Service) storeAttachments(msgID string, attachments []envelope.Attachme
 		return nil, fmt.Errorf("cannot create attachment directory: %w", err)
 	}
 	if err := os.Chmod(stage, store.DirMode); err != nil {
-		_ = os.RemoveAll(stage)
+		_ = removeAttachmentDir(stage)
 		return nil, fmt.Errorf("cannot create attachment directory: %w", err)
 	}
 	renamed, ok := false, false
@@ -120,19 +230,19 @@ func (s *Service) storeAttachments(msgID string, attachments []envelope.Attachme
 			return
 		}
 		if renamed {
-			_ = os.RemoveAll(final)
+			if !s.hasStoredMessage(recipientID, msgID) {
+				_ = removeAttachmentDir(final)
+			}
 		} else {
-			_ = os.RemoveAll(stage)
+			_ = removeAttachmentDir(stage)
 		}
 	}()
 
-	stored := make([]envelope.Attachment, 0, len(attachments))
 	for _, a := range attachments {
 		path := filepath.Join(stage, a.Name)
 		if err := s.writeAttachmentFile(path, a.Data); err != nil {
 			return nil, fmt.Errorf("attachment %s: %w", a.Name, err)
 		}
-		stored = append(stored, envelope.Attachment{Name: a.Name, Path: filepath.Join(final, a.Name)})
 	}
 	if err := s.syncDir(stage); err != nil {
 		return nil, fmt.Errorf("cannot sync attachment directory: %w", err)
@@ -148,7 +258,7 @@ func (s *Service) storeAttachments(msgID string, attachments []envelope.Attachme
 		return nil, fmt.Errorf("cannot sync state directory: %w", err)
 	}
 	ok = true
-	return stored, nil
+	return attachmentPaths(final, attachments), nil
 }
 
 func (s *Service) fsync(f *os.File) error {

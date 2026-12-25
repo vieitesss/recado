@@ -232,6 +232,142 @@ func TestIncomingAttachmentRefusesSymlinkEscape(t *testing.T) {
 	}
 }
 
+func TestRetryAfterStoringTheMessageFailsSucceeds(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, "")
+	env := f.env(t, "remote", "worker", envelope.KindMessage, "retry", nil)
+	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+	env.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("retry payload")}}
+
+	failMailbox := true
+	f.st.Fsync = func(file *os.File) error {
+		if failMailbox {
+			rel, err := filepath.Rel(f.st.Root(), file.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.ToSlash(rel) == "mail/worker/inbox.jsonl" {
+				return errSync
+			}
+		}
+		return file.Sync()
+	}
+	if _, err := f.svc.Deliver(env); !errors.Is(err, errSync) {
+		t.Fatalf("first Deliver = %v, want the mailbox sync error", err)
+	}
+	final := filepath.Join(f.st.Root(), "files", env.ID)
+	if _, err := os.Stat(final); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed store left attachment files: err=%v", err)
+	}
+	if _, err := f.st.Resolve("worker", env.ID); !errors.Is(err, store.ErrUnknownID) {
+		t.Fatalf("failed store left a message: %v", err)
+	}
+
+	failMailbox = false
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatalf("retry after failed store: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(final, "note.txt"))
+	if err != nil || string(data) != "retry payload" {
+		t.Fatalf("retried note.txt = %q, err=%v, want retry payload", data, err)
+	}
+	if _, err := f.st.Resolve("worker", env.ID); err != nil {
+		t.Fatalf("retry did not store the message: %v", err)
+	}
+}
+
+func TestLookupFailureAfterWritingFilesCleansThem(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, "")
+	env := f.env(t, "remote", "worker", envelope.KindMessage, "missing", nil)
+	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+	env.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("payload")}}
+	removed := false
+	f.st.Fsync = func(file *os.File) error {
+		if !removed {
+			rel, err := filepath.Rel(f.st.Root(), file.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel = filepath.ToSlash(rel)
+			if strings.HasPrefix(rel, "files/") && strings.HasSuffix(rel, "/note.txt") {
+				removed = true
+				if err := os.Remove(filepath.Join(f.st.Root(), "agents", "worker.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return file.Sync()
+	}
+	if _, err := f.svc.Deliver(env); !errors.Is(err, store.ErrUnknownAgent) {
+		t.Fatalf("Deliver = %v, want the lookup error", err)
+	}
+	if !removed {
+		t.Fatal("test never removed the agent during attachment writes")
+	}
+	final := filepath.Join(f.st.Root(), "files", env.ID)
+	if _, err := os.Stat(final); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lookup failure left attachment files: err=%v", err)
+	}
+}
+
+func TestDeliveryClearsLeftoverFilesFromAKilledProcess(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, "")
+	env := f.env(t, "remote", "worker", envelope.KindMessage, "fresh", nil)
+	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+	env.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("fresh")}}
+	final := filepath.Join(f.st.Root(), "files", env.ID)
+	if err := os.MkdirAll(final, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(final, "note.txt"), []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(final, "old.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatalf("Deliver over a killed process's files: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(final, "note.txt"))
+	if err != nil || string(data) != "fresh" {
+		t.Fatalf("note.txt = %q, err=%v, want fresh", data, err)
+	}
+	if _, err := os.Lstat(filepath.Join(final, "old.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("leftover old.txt remains: err=%v", err)
+	}
+	if _, err := f.st.Resolve("worker", env.ID); err != nil {
+		t.Fatalf("delivery over leftover files did not store the message: %v", err)
+	}
+}
+
+func TestFilesNamedByAnotherRecipientAreNeverDeleted(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "first", deadPID, "")
+	f.register(t, "second", deadPID, "")
+	env := f.env(t, "remote", "first", envelope.KindMessage, "first", nil)
+	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+	env.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("first")}}
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatal(err)
+	}
+	other := env
+	other.To = addr.Local("second")
+	other.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("second")}}
+	if _, err := f.svc.Deliver(other); err == nil {
+		t.Fatal("Deliver overwrote files for a message id another recipient holds")
+	}
+	data, err := os.ReadFile(filepath.Join(f.st.Root(), "files", env.ID, "note.txt"))
+	if err != nil || string(data) != "first" {
+		t.Fatalf("stored files = %q, err=%v, want first", data, err)
+	}
+	if _, err := f.st.Resolve("first", env.ID); err != nil {
+		t.Fatalf("first recipient's message was lost: %v", err)
+	}
+}
+
 func TestRepeatedMessageIDLeavesItsFilesIntact(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", deadPID, "")
