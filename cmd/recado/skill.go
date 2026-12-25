@@ -26,7 +26,9 @@ settings file without touching the rest of it.
 
 Setup also restarts every running relay of this state directory with this
 binary, after any push it has in progress. A relay it cannot stop is left running,
-with a warning that says how to stop it.`,
+with a warning that says how to stop it.
+
+Run "recado skill subagents" for the guide to launching and managing Subagents.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, err := fmt.Fprint(cmd.OutOrStdout(), skill.Guide)
@@ -35,6 +37,15 @@ with a warning that says how to stop it.`,
 	}
 
 	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "subagents",
+			Short: "Print the guide for launching and managing Subagents",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				_, err := fmt.Fprint(cmd.OutOrStdout(), skill.SubagentsGuide)
+				return err
+			},
+		},
 		&cobra.Command{
 			Use:   "setup",
 			Short: "Install recado's skill and harness shims; restart running relays",
