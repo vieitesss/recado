@@ -42,6 +42,7 @@ export default {
 		const sessions = new Map()
 		const owners = new Map()
 		const registered = new Set()
+		const directories = new Map()
 		const queued = []
 		const submitted = new Map()
 		const shellCalls = []
@@ -60,7 +61,7 @@ export default {
 			return agent
 		}
 
-		function hook(event, sessionID, endpoint) {
+		function hook(event, sessionID, endpoint, payload) {
 			const args = ["hook", "opencode", event, "--json"]
 			if (endpoint) args.push("--endpoint", endpoint)
 			const agent = agentFor(sessionID)
@@ -69,7 +70,7 @@ export default {
 			// A drain can push to this plugin's own socket. The event loop must
 			// remain free to acknowledge that push before the hook can exit.
 			return new Promise((resolve) => {
-				execFile("recado", args, { encoding: "utf8", env, timeout: hookTimeout }, (err, stdout) => {
+				const child = execFile("recado", args, { encoding: "utf8", env, timeout: hookTimeout }, (err, stdout) => {
 					if (err || !stdout) return resolve(undefined)
 					try {
 						resolve((JSON.parse(stdout).pending ?? []).map((msg) => ({ agent, id: msg.id, text: msg.text })))
@@ -77,7 +78,28 @@ export default {
 						resolve(undefined)
 					}
 				})
+				child.stdin?.on("error", () => {})
+				child.stdin?.end(JSON.stringify(payload ?? {}))
 			})
+		}
+
+		function directoryIn(data) {
+			const directory = data?.location?.directory ?? data?.session?.location?.directory ?? data?.directory
+			return typeof directory === "string" ? directory : ""
+		}
+
+		async function locate(sessionID, data) {
+			let directory = directoryIn(data) || directories.get(sessionID) || ""
+			if (!directory) {
+				try {
+					const session = await ctx.session?.get?.({ sessionID })
+					directory = session?.location?.directory ?? session?.data?.location?.directory ?? ""
+				} catch {
+					directory = ""
+				}
+			}
+			if (typeof directory === "string" && directory) directories.set(sessionID, directory)
+			return typeof directory === "string" ? directory : ""
 		}
 
 		function dropShellCalls(sessionID) {
@@ -147,9 +169,10 @@ export default {
 			}
 		}
 
-		async function ensure(sessionID) {
+		async function ensure(sessionID, data) {
 			if (!sessionID || registered.has(sessionID)) return
-			const pending = await hook("session-start", sessionID, sock)
+			const directory = await locate(sessionID, data)
+			const pending = await hook("session-start", sessionID, sock, { directory })
 			if (pending === undefined) {
 				console.error(`recado: session-start failed for ${sessionID}; is recado on PATH?`)
 				return
@@ -159,11 +182,29 @@ export default {
 			void flush()
 		}
 
-		async function report(sessionID, event) {
-			await ensure(sessionID)
-			const pending = await hook(event, sessionID)
+		async function report(sessionID, event, data) {
+			await ensure(sessionID, data)
+			const pending = await hook(event, sessionID, undefined, {
+				directory: directories.get(sessionID) || directoryIn(data),
+			})
 			if (pending === undefined) {
 				console.error(`recado: hook ${event} failed for ${sessionID}`)
+				return
+			}
+			for (const msg of pending) enqueue(msg)
+			void flush()
+		}
+
+		async function move(sessionID, data) {
+			const directory = await locate(sessionID, data)
+			if (!registered.has(sessionID)) {
+				await ensure(sessionID, { location: { directory } })
+				return
+			}
+			if (!directory) return
+			const pending = await hook("session-start", sessionID, sock, { directory, source: "move" })
+			if (pending === undefined) {
+				console.error(`recado: session move failed for ${sessionID}`)
 				return
 			}
 			for (const msg of pending) enqueue(msg)
@@ -262,20 +303,24 @@ export default {
 					switch (event.type) {
 						case "session.created":
 						case "session.inbox.enqueued":
-							await ensure(sessionID)
+							await ensure(sessionID, event.data)
+							break
+						case "session.moved":
+							await move(sessionID, event.data)
 							break
 						case "session.execution.started":
-							await report(sessionID, "turn-start")
+							await report(sessionID, "turn-start", event.data)
 							break
 						case "session.execution.succeeded":
 						case "session.execution.failed":
 						case "session.execution.interrupted":
 							dropShellCalls(sessionID)
-							await report(sessionID, "turn-end")
+							await report(sessionID, "turn-end", event.data)
 							break
 						case "session.deleted": {
 							const agent = owners.get(sessionID)
 							owners.delete(sessionID)
+							directories.delete(sessionID)
 							if (agent) {
 								sessions.delete(agent)
 								submitted.delete(agent)

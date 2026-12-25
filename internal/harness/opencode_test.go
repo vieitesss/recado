@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -64,7 +65,7 @@ func TestOpenCodeShims(t *testing.T) {
 	}
 	body := string(s.Content)
 	for _, part := range []string{
-		`// recado-shim: "5"`,
+		`// recado-shim: "6"`,
 		`hook", "opencode"`,
 		`delivery: "queue"`,
 		`RECADO_ADDR`,
@@ -143,6 +144,26 @@ func TestDefaultRegistersOpenCode(t *testing.T) {
 	}
 	if !h.QueuesWhileBusy() {
 		t.Error("OpenCode must be pushed to mid-turn: delivery \"queue\" parks the prompt")
+	}
+}
+
+func TestOpenCodePrepareHookReadsDirectory(t *testing.T) {
+	dir := t.TempDir()
+	plan, err := (&OpenCode{}).PrepareHook(HookRequest{
+		Event: "session-start",
+		Input: strings.NewReader(`{"directory":` + strconv.Quote(dir) + `}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agent store.Agent
+	if plan.Configure != nil {
+		if err := plan.Configure(&agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if agent.CWD != dir || agent.Name != store.DeriveName(dir) {
+		t.Errorf("configured = cwd %q name %q, want %q / %q", agent.CWD, agent.Name, dir, store.DeriveName(dir))
 	}
 }
 
