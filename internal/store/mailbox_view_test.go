@@ -203,6 +203,9 @@ func TestMailboxFiltersStatesAndPeeks(t *testing.T) {
 	if _, err := s.Mailbox("sub-1", MailboxOptions{Claim: true}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.MarkHandedOver("sub-1", []string{ulidA}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.MarkQueuedRead("sub-1"); err != nil {
 		t.Fatal(err)
 	}
