@@ -31,7 +31,7 @@ func processArgs(pid int) ([]string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	args, _, ok := parseProcArgs(data)
+	args, _, ok, _ := parseProcArgs(data)
 	return args, ok
 }
 
@@ -40,8 +40,8 @@ func processEnv(pid int) ([]string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	_, env, ok := parseProcArgs(data)
-	return env, ok
+	_, env, ok, envOK := parseProcArgs(data)
+	return env, ok && envOK
 }
 
 func processPIDs() ([]int, error) {

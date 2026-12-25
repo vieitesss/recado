@@ -70,23 +70,30 @@ func isOutboxFollow(pid int, root string) bool {
 	return err == nil && sameDir(dir, root)
 }
 
+// envValue reads a variable as os.Getenv does: the first occurrence wins.
 func envValue(env []string, name string) string {
-	value := ""
 	prefix := name + "="
 	for _, kv := range env {
 		if after, ok := strings.CutPrefix(kv, prefix); ok {
-			value = after
+			return after
 		}
 	}
-	return value
+	return ""
 }
 
-func sameDir(a, b string) bool {
-	ra, ok := resolvedDir(a)
+// sameDir reports whether processDir, from another process's environment,
+// settles the directory root, setup's own. A relative processDir does not
+// settle anything: it would be relative to setup's working directory, not that
+// process's. root may be relative to setup's working directory.
+func sameDir(processDir, root string) bool {
+	if !filepath.IsAbs(processDir) {
+		return false
+	}
+	ra, ok := resolvedDir(processDir)
 	if !ok {
 		return false
 	}
-	rb, ok := resolvedDir(b)
+	rb, ok := resolvedDir(root)
 	return ok && ra == rb
 }
 
