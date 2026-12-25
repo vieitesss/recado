@@ -803,7 +803,7 @@ func TestLaunchRexAndRecadoPrechecks(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("expected non-zero exit")
 		}
-		assertContains(t, stderr, "REX_BLOCK")
+		assertContains(t, stderr, "REX_BLOCK is not set; run from a Rex terminal or pass --session NAME")
 		if f.readLog("rex.log") != "" {
 			t.Fatalf("rex should not be called when REX_BLOCK is unset")
 		}

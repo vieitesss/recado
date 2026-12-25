@@ -20,10 +20,11 @@ Usage:
       profile, and skills.
 
   recado subagent launch [--host HOST] [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR]
-                  [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT]
-                  [--file PATH ...] < BRIEF
-      Build the prompt, open a Rex window in the caller's session, and print
-      {"name", "window", "block", "report"} as JSON. The brief comes on stdin.
+                  [--session NAME] [--harness HARNESS] [--model ROLE|MODEL]
+                  [--effort EFFORT] [--file PATH ...] < BRIEF
+      Build the prompt, open a Rex window in the caller's session (or
+      --session), and print {"name", "window", "block", "report"} as JSON. The
+      brief comes on stdin.
       The name is subagent-<stage>-<suffix>, or subagent-adhoc-<suffix> without
       --stage, where <suffix> is 6 random lowercase letters or digits. After the
       brief is read, launch waits up to 30 seconds for the Subagent to register
@@ -34,6 +35,12 @@ Usage:
       SUBAGENT_REGISTER_TIMEOUT_MS sets that limit in milliseconds (default 30000).
       --host runs the Subagent on a recado ssh machine HOST, or local, and
           skips Placement; without it, Placement chooses the Host.
+      --session names the Rex session on the target Host where the window
+          opens, creating it when missing; a new local session starts in the
+          main checkout, not --cwd. It works outside a Rex terminal (REX_BLOCK
+          is not needed), and inside one it wins over the caller's session.
+          Without it, a local launch uses the caller's session and needs a Rex
+          terminal, and a remote launch uses subagents.
       --stage selects a Stage's skills, role prompt, and default model profile.
           Omit --stage for an ad-hoc Subagent with no Stage skills injected.
       A preflight runs before the window opens: when the resolved harness cannot
@@ -121,7 +128,7 @@ Usage:
       Measure the local Host and every ssh Host in machines.toml, print one
       status line per Host, and print the chosen Host or a wait: reason.
 
-REX_BLOCK identifies the caller's Rex terminal (resolved via rex whoami), and recado whoami the caller's address.
+REX_BLOCK identifies the caller's Rex terminal (resolved via rex whoami), and recado whoami the caller's address; --session does not need REX_BLOCK or rex whoami.
 `
 
 // Main runs the launcher command args names, on the process's own standard
