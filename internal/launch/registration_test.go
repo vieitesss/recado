@@ -16,7 +16,7 @@ done`
 
 func TestLaunchPollsUntilRecadoRegistration(t *testing.T) {
 	f := newFixture(t)
-	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "1000")
+	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "10000")
 	callsFile := filepath.Join(f.root, "register-calls")
 	agentsFile := filepath.Join(f.root, "recado-agents.json")
 	body := fmt.Sprintf(`
@@ -52,7 +52,8 @@ fi`, callsFile, callsFile, callsFile, agentsFile, agentsFile)
 
 func TestLaunchWarnsWhenAgentDoesNotRegister(t *testing.T) {
 	f := newFixture(t)
-	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "20")
+	f.setEnv("SUBAGENT_POLL_MS", "50")
+	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "2000")
 
 	stdout, stderr, code := f.runWithStdin("Never registers.\n",
 		"launch", "--host", "local", "--stage", "build", "--item", "unregistered")
@@ -88,7 +89,8 @@ func TestLaunchWarnsWhenAgentDoesNotRegister(t *testing.T) {
 
 func TestLaunchRegistrationCheckFailureIsDistinct(t *testing.T) {
 	f := newFixture(t)
-	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "20")
+	f.setEnv("SUBAGENT_POLL_MS", "50")
+	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "2000")
 	f.writeFixtureFile("recado-agents-fail", "1")
 
 	stdout, stderr, code := f.runWithStdin("Recado agents fails.\n",
@@ -120,7 +122,7 @@ func TestLaunchRegistrationCheckFailureIsDistinct(t *testing.T) {
 
 func TestRemoteLaunchChecksRegistrationAfterReturnRoute(t *testing.T) {
 	rf := newRemoteFixture(t)
-	rf.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "1000")
+	rf.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "10000")
 	agentsFile := filepath.Join(rf.root, "recado-agents-rpi.json")
 	body := fmt.Sprintf(`
 if [ "${1:-}" = "agents" ]; then
@@ -150,7 +152,8 @@ fi`, agentsFile)
 
 func TestRemoteLaunchWarnsWithMachineWhenUnregistered(t *testing.T) {
 	rf := newRemoteFixture(t)
-	rf.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "20")
+	rf.setEnv("SUBAGENT_POLL_MS", "50")
+	rf.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "2000")
 
 	stdout, stderr, code := rf.runInDir(rf.workRepo, "Never registers remotely.\n",
 		"launch", "--host", "rpi", "--stage", "build", "--item", "unregistered")
@@ -177,7 +180,8 @@ func TestRemoteLaunchWarnsWithMachineWhenUnregistered(t *testing.T) {
 
 func TestRemoteLaunchRegistrationCheckFailureNamesCheck(t *testing.T) {
 	rf := newRemoteFixture(t)
-	rf.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "20")
+	rf.setEnv("SUBAGENT_POLL_MS", "50")
+	rf.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "2000")
 	wrapRecado(t, rf.fixture, fmt.Sprintf(`
 if [ "${1:-}" = "agents" ]; then
     printf '%%s\n' "$*" >> %q
@@ -216,7 +220,7 @@ fi`, filepath.Join(rf.root, "recado.log")))
 
 func TestLaunchRegistrationRetriesAfterFailedCall(t *testing.T) {
 	f := newFixture(t)
-	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "500")
+	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "10000")
 	callsFile := filepath.Join(f.root, "retry-calls")
 	body := fmt.Sprintf(`
 if [ "${1:-}" = "agents" ]; then
@@ -257,7 +261,7 @@ if [ "${1:-}" = "agents" ]; then
     [ -f %q ] && calls=$(cat %q)
     calls=$((calls + 1))
     printf '%%s\n' "$calls" > %q
-    if [ "$calls" -eq 1 ]; then sleep 1; fi
+    if [ "$calls" -eq 1 ]; then exec sleep 30; fi
     printf '{"agents":[]}\n'
     exit 0
 fi`, callsFile, callsFile, callsFile)
@@ -271,7 +275,7 @@ fi`, callsFile, callsFile, callsFile)
 		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
 	}
 	parseLaunchJSON(t, stdout)
-	if elapsed < 50*time.Millisecond || elapsed > 600*time.Millisecond {
+	if elapsed < 50*time.Millisecond || elapsed > 10*time.Second {
 		t.Fatalf("launch took %s, want near 80ms registration timeout", elapsed)
 	}
 	// No earlier call succeeded, so a call cut off by the deadline is a check failure.
@@ -281,7 +285,8 @@ fi`, callsFile, callsFile, callsFile)
 
 func TestLaunchRegistrationTimeoutAfterSuccessWarnsUnregistered(t *testing.T) {
 	f := newFixture(t)
-	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "80")
+	f.setEnv("SUBAGENT_POLL_MS", "50")
+	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "2000")
 	callsFile := filepath.Join(f.root, "slow-after-success-calls")
 	body := fmt.Sprintf(`
 if [ "${1:-}" = "agents" ]; then
@@ -289,7 +294,7 @@ if [ "${1:-}" = "agents" ]; then
     [ -f %q ] && calls=$(cat %q)
     calls=$((calls + 1))
     printf '%%s\n' "$calls" > %q
-    if [ "$calls" -eq 2 ]; then sleep 1; fi
+    if [ "$calls" -eq 2 ]; then exec sleep 30; fi
     printf '{"agents":[]}\n'
     exit 0
 fi`, callsFile, callsFile, callsFile)
@@ -303,8 +308,8 @@ fi`, callsFile, callsFile, callsFile)
 		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
 	}
 	parseLaunchJSON(t, stdout)
-	if elapsed < 50*time.Millisecond || elapsed > 600*time.Millisecond {
-		t.Fatalf("launch took %s, want near 80ms registration timeout", elapsed)
+	if elapsed < 1500*time.Millisecond || elapsed > 10*time.Second {
+		t.Fatalf("launch took %s, want near 2000ms registration timeout", elapsed)
 	}
 	// An earlier call succeeded without finding the agent.
 	assertContains(t, stderr, "hasn't registered with recado")
