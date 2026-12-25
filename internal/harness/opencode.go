@@ -3,6 +3,7 @@ package harness
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -105,7 +106,7 @@ func (o *OpenCode) configDir() (string, error) {
 //go:embed opencode-plugin.js
 var opencodePlugin string
 
-const openCodeShimVersion = "6"
+const openCodeShimVersion = "7"
 
 // Plugin is the file `recado skill setup` installs into OpenCode, version-stamped
 // on its first line.
@@ -154,16 +155,32 @@ func (o *OpenCode) Check() error {
 // way; it has no blocking exit code to avoid.
 func (o *OpenCode) FailOpen() bool { return false }
 
+// readHookInput reads the hook payload without waiting forever on a caller
+// that leaves the pipe open, as an older plugin that did not close its child's
+// stdin does.
+func readHookInput(r io.Reader) ([]byte, error) {
+	if r == nil {
+		return nil, nil
+	}
+	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if err := d.SetReadDeadline(time.Now().Add(250 * time.Millisecond)); err == nil {
+			defer func() { _ = d.SetReadDeadline(time.Time{}) }()
+		}
+	}
+	input, err := io.ReadAll(r)
+	if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil, err
+	}
+	return input, nil
+}
+
 // PrepareHook owns OpenCode's hook payload: the session's own directory and
 // a move that continues the same session.
 func (o *OpenCode) PrepareHook(req HookRequest) (HookPlan, error) {
 	plan := DefaultHook(req)
-	var input []byte
-	if req.Input != nil {
-		var err error
-		if input, err = io.ReadAll(req.Input); err != nil {
-			return HookPlan{}, err
-		}
+	input, err := readHookInput(req.Input)
+	if err != nil {
+		return HookPlan{}, err
 	}
 	var in struct {
 		Directory string `json:"directory"`

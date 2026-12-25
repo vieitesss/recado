@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -65,7 +66,7 @@ func TestOpenCodeShims(t *testing.T) {
 	}
 	body := string(s.Content)
 	for _, part := range []string{
-		`// recado-shim: "6"`,
+		`// recado-shim: "7"`,
 		`hook", "opencode"`,
 		`delivery: "queue"`,
 		`RECADO_ADDR`,
@@ -164,6 +165,28 @@ func TestOpenCodePrepareHookReadsDirectory(t *testing.T) {
 	}
 	if agent.CWD != dir || agent.Name != store.DeriveName(dir) {
 		t.Errorf("configured = cwd %q name %q, want %q / %q", agent.CWD, agent.Name, dir, store.DeriveName(dir))
+	}
+}
+
+func TestOpenCodePrepareHookDoesNotWaitOnAnOpenStdin(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start", Input: r})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("PrepareHook waited for EOF on a pipe the caller left open")
 	}
 }
 

@@ -308,11 +308,9 @@ const cases = {
 		const gate = hold("ses_a");
 		const queued = push({ agent: "ses_a", text: "across the move" });
 		await gate.entered;
-		await settle();
 		await emit("session.moved", "ses_a", { location: { directory: second } });
 		gate.release();
 		await queued;
-		await settle();
 		result({ prompts });
 	},
 

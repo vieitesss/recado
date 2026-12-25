@@ -44,6 +44,7 @@ export default {
 		const registered = new Set()
 		const directories = new Map()
 		const queued = []
+		const blocked = new Set()
 		const submitted = new Map()
 		const shellCalls = []
 		let flushing = false
@@ -88,8 +89,8 @@ export default {
 			return typeof directory === "string" ? directory : ""
 		}
 
-		async function locate(sessionID, data) {
-			let directory = directoryIn(data) || directories.get(sessionID) || ""
+		async function locate(sessionID, data, refresh = false) {
+			let directory = directoryIn(data) || (refresh ? "" : directories.get(sessionID)) || ""
 			if (!directory) {
 				try {
 					const session = await ctx.session?.get?.({ sessionID })
@@ -132,35 +133,51 @@ export default {
 			for (const reply of msg.replies.splice(0)) reply(ok, err)
 		}
 
+		function unblock(sessionID) {
+			blocked.delete(sessionID)
+			const agent = owners.get(sessionID)
+			if (agent) blocked.delete(agent)
+		}
+
 		async function flush() {
 			if (flushing) return
 			flushing = true
 			try {
-				while (queued.length > 0) {
-					const msg = queued[0]
-					const sessionID = sessions.get(msg.agent)
-					if (!sessionID) {
-						queued.shift()
-						answer(msg, false, `no OpenCode session for agent ${msg.agent}`)
-						console.error(`recado: no OpenCode session for agent ${msg.agent}; returning its message`)
-						continue
+				for (;;) {
+					for (let i = queued.length - 1; i >= 0; i--) {
+						const msg = queued[i]
+						if (msg.handedOver) continue
+						const hasSession = sessions.has(msg.agent)
+						if (hasSession && !blocked.has(msg.agent)) continue
+						queued.splice(i, 1)
+						answer(msg, false, hasSession ? "waiting behind a refused prompt" : `no OpenCode session for agent ${msg.agent}`)
+						if (!hasSession) console.error(`recado: no OpenCode session for agent ${msg.agent}; returning its message`)
 					}
+					const index = queued.findIndex((msg) => sessions.has(msg.agent) && !blocked.has(msg.agent))
+					if (index < 0) break
+					const msg = queued[index]
+					const sessionID = sessions.get(msg.agent)
 					try {
 						await ctx.session.prompt({ sessionID, text: msg.text, delivery: "queue" })
 					} catch (err) {
 						console.error(`recado: cannot prompt session ${sessionID}: ${err}`)
+						blocked.add(msg.agent)
 						answer(msg, false, String(err))
-						// A message a hook handed over has no owner to return to.
-						if (msg.handedOver) return
-						queued.shift()
+						let handedOver = false
 						for (let i = queued.length - 1; i >= 0; i--) {
-							if (queued[i].agent !== msg.agent) continue
-							answer(queued[i], false, `waiting behind a refused prompt: ${err}`)
+							const waiting = queued[i]
+							if (waiting.agent !== msg.agent) continue
+							if (waiting.handedOver) {
+								handedOver = true
+								continue
+							}
 							queued.splice(i, 1)
+							if (waiting !== msg) answer(waiting, false, `waiting behind a refused prompt: ${err}`)
 						}
+						if (!handedOver) blocked.delete(msg.agent)
 						continue
 					}
-					queued.shift()
+					queued.splice(index, 1)
 					remember(msg)
 					answer(msg, true)
 				}
@@ -170,7 +187,11 @@ export default {
 		}
 
 		async function ensure(sessionID, data) {
-			if (!sessionID || registered.has(sessionID)) return
+			if (!sessionID) return
+			if (registered.has(sessionID)) {
+				unblock(sessionID)
+				return
+			}
 			const directory = await locate(sessionID, data)
 			const pending = await hook("session-start", sessionID, sock, { directory })
 			if (pending === undefined) {
@@ -178,6 +199,7 @@ export default {
 				return
 			}
 			registered.add(sessionID)
+			unblock(sessionID)
 			for (const msg of pending) enqueue(msg)
 			void flush()
 		}
@@ -192,11 +214,12 @@ export default {
 				return
 			}
 			for (const msg of pending) enqueue(msg)
+			unblock(sessionID)
 			void flush()
 		}
 
 		async function move(sessionID, data) {
-			const directory = await locate(sessionID, data)
+			const directory = await locate(sessionID, data, true)
 			if (!registered.has(sessionID)) {
 				await ensure(sessionID, { location: { directory } })
 				return
@@ -208,6 +231,7 @@ export default {
 				return
 			}
 			for (const msg of pending) enqueue(msg)
+			unblock(sessionID)
 			void flush()
 		}
 
@@ -304,6 +328,7 @@ export default {
 						case "session.created":
 						case "session.inbox.enqueued":
 							await ensure(sessionID, event.data)
+							void flush()
 							break
 						case "session.moved":
 							await move(sessionID, event.data)
@@ -324,9 +349,12 @@ export default {
 							if (agent) {
 								sessions.delete(agent)
 								submitted.delete(agent)
+								blocked.delete(agent)
 							}
+							blocked.delete(sessionID)
 							registered.delete(sessionID)
 							dropShellCalls(sessionID)
+							void flush()
 							break
 						}
 					}
