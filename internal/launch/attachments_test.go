@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -346,8 +347,17 @@ func TestRemoteLaunchCopiesFiles(t *testing.T) {
 		if got := readFileString(t, filepath.Join(dir, "report-2.md")); got != "lower\n" {
 			t.Fatalf("report-2.md = %q, want lower", got)
 		}
-		if _, err := os.Stat(filepath.Join(dir, "report.md")); !os.IsNotExist(err) {
-			t.Fatalf("lowercase report.md should not exist (stat err=%v)", err)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		slices.Sort(names)
+		if want := []string{"Report.md", "report-2.md"}; !slices.Equal(names, want) {
+			t.Fatalf("remote files = %q, want %q", names, want)
 		}
 		prompt := rf.readLog("prompt.md")
 		assertContains(t, prompt, fmt.Sprintf("%s → %s", upper, filepath.Join(dir, "Report.md")))

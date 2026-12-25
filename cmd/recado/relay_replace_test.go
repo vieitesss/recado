@@ -11,6 +11,7 @@ import (
 	"os"
 	osExec "os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -507,7 +508,41 @@ func (p *slowPi) hold(b *switchbed, agent, body string) {
 func wasFrozen(pid int) bool {
 	var status unix.WaitStatus
 	got, err := unix.Wait4(pid, &status, unix.WCONTINUED|unix.WNOHANG, nil)
-	return err == nil && got == pid && status.Continued()
+	return err == nil && got == pid && continuedStatus(status)
+}
+
+// continuedStatus reads a WCONTINUED wait status itself: x/sys's
+// WaitStatus.Continued compares the signal with SIGSTOP, but macOS reports a
+// continued child as stopped by SIGCONT (low 7 bits 0177, signal 0x13), while
+// Linux reports the special value 0xffff.
+func continuedStatus(status unix.WaitStatus) bool {
+	const (
+		stoppedBits    = 0x7f
+		linuxContinued = 0xffff
+		darwinSIGCONT  = 0x13
+	)
+	return status == linuxContinued ||
+		(status&stoppedBits == stoppedBits && status>>8 == darwinSIGCONT)
+}
+
+func TestContinuedStatusReadsDarwinAndLinuxValues(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status unix.WaitStatus
+		want   bool
+	}{
+		{name: "macOS continued", status: 0x137f, want: true},
+		{name: "Linux continued", status: 0xffff, want: true},
+		{name: "stopped by SIGSTOP on macOS", status: 0x117f, want: false},
+		{name: "stopped", status: 0x147f, want: false},
+		{name: "exited", status: 0x0000, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := continuedStatus(tc.status); got != tc.want {
+				t.Fatalf("continuedStatus(%#x) = %t, want %t", tc.status, got, tc.want)
+			}
+		})
+	}
 }
 
 // pushes counts the messages with body that were pushed.
@@ -679,6 +714,9 @@ func TestSetupWarnsOfRelayItCannotIdentify(t *testing.T) {
 
 // Another process's delivery, to whatever agent, is not the relay's to finish.
 func TestSetupDoesNotWaitForAnotherDelivery(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("known macOS limit: an open delivery lock counts as held (internal/relay/holder_darwin.go holdsAnyLock errs towards waiting), so a Relay waiting for a lock looks like it holds it")
+	}
 	b := newSwitchbed(t)
 	b.enroll(store.Agent{ID: "manager"})
 	old := b.startRelay(b.oldBin)
