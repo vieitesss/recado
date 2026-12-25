@@ -24,11 +24,16 @@ const shells = {};
 const events = [];
 const failures = [];
 const held = new Map();
+const locations = {};
 const logError = console.error;
 console.error = (...args) => { failures.push(args.join(" ")); logError(...args); };
 
 const ctx = {
 	session: {
+		async get({ sessionID }) {
+			if (process.env.SESSION_GET_FAILS === "1") throw new Error("session " + sessionID + " is gone");
+			return { location: { directory: locations[sessionID] ?? "" } };
+		},
 		async prompt({ sessionID, text, delivery }) {
 			if (refused.has(sessionID)) throw new Error("session " + sessionID + " is busy");
 			const wait = held.get(sessionID);
@@ -55,8 +60,8 @@ const ctx = {
 };
 const result = (value) => console.log("RESULT " + JSON.stringify(value));
 const stop = await plugin.setup(ctx);
-const emit = (type, sessionID) => new Promise((done) =>
-	events.push({ value: { type, data: { sessionID } }, done }));
+const emit = (type, sessionID, data = {}) => new Promise((done) =>
+	events.push({ value: { type, data: { sessionID, ...data } }, done }));
 
 const sockPath = process.env.RECADO_STATE_DIR + "/run/opencode-" + process.pid + "-1.sock";
 const push = (frame) => dial(sockPath, frameLine(frame)).reply;
@@ -237,6 +242,40 @@ const cases = {
 		result({ mode: (fs.statSync(process.env.RECADO_STATE_DIR + "/run").mode & 0o777).toString(8) });
 	},
 
+	async sessionDirectory() {
+		await emit("session.created", "ses_a", { location: { directory: process.env.SESSION_DIR } });
+		result({});
+	},
+
+	async sessionDiscovered() {
+		locations["ses_a"] = process.env.SESSION_DIR;
+		await emit("session.execution.started", "ses_a");
+		await settle();
+		result({});
+	},
+
+	async sessionDirectoryUnknown() {
+		await emit("session.execution.started", "ses_a");
+		await settle();
+		result({});
+	},
+
+	async sessionMoved() {
+		const first = process.env.SESSION_DIR;
+		const second = process.env.SESSION_DIR2;
+		await emit("session.created", "ses_a", { location: { directory: first } });
+		await emit("session.execution.started", "ses_a");
+		const gate = hold("ses_a");
+		const queued = push({ agent: "ses_a", text: "across the move" });
+		await gate.entered;
+		await settle();
+		await emit("session.moved", "ses_a", { location: { directory: second } });
+		gate.release();
+		await queued;
+		await settle();
+		result({ prompts });
+	},
+
 	async lifecycle() {
 		await emit("session.created", "ses_a");
 		await emit("session.execution.started", "ses_a");
@@ -295,6 +334,118 @@ func TestOpenCodePluginCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	if failures, _ := got["failures"].([]any); len(failures) != 0 {
 		t.Errorf("the lifecycle logged failures: %v", failures)
 	}
+}
+
+func TestOpenCodeSessionUsesItsOwnDirectory(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	dir := t.TempDir()
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionDirectory",
+		"SESSION_DIR":      dir,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	ag := lookupShimAgent(t, state, "ses_a")
+	if ag.CWD != dir {
+		t.Errorf("session cwd = %q, want its own directory %q", ag.CWD, dir)
+	}
+	if ag.Name != store.DeriveName(dir) {
+		t.Errorf("session name = %q, want %q", ag.Name, store.DeriveName(dir))
+	}
+}
+
+func TestOpenCodeSessionFoundByAnotherEventGetsItsDirectory(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	dir := t.TempDir()
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionDiscovered",
+		"SESSION_DIR":      dir,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	ag := lookupShimAgent(t, state, "ses_a")
+	if ag.CWD != dir {
+		t.Errorf("session cwd = %q, want its own directory %q", ag.CWD, dir)
+	}
+}
+
+func TestOpenCodeSessionMoveUpdatesDirectoryAndKeepsQueue(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	first, second := t.TempDir(), t.TempDir()
+	got := runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionMoved",
+		"SESSION_DIR":      first,
+		"SESSION_DIR2":     second,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	ag := lookupShimAgent(t, state, "ses_a")
+	if ag.CWD != second || ag.Name != store.DeriveName(second) {
+		t.Errorf("moved session = cwd %q name %q, want %q / %q", ag.CWD, ag.Name, second, store.DeriveName(second))
+	}
+	if ag.State != store.AgentBusy {
+		t.Errorf("state after move = %q, want busy kept", ag.State)
+	}
+	prompts, _ := got["prompts"].([]any)
+	if len(prompts) != 1 {
+		t.Fatalf("the session received %d prompts, want the queued one once: %v", len(prompts), prompts)
+	}
+	if prompt, _ := prompts[0].(map[string]any); prompt["text"] != "across the move" {
+		t.Errorf("prompt after move = %v, want the queued message", prompt)
+	}
+}
+
+func TestOpenCodeSessionWithMissingDirectoryStillRegisters(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	missing := filepath.Join(root, "gone")
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionDirectory",
+		"SESSION_DIR":      missing,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	if ag := lookupShimAgent(t, state, "ses_a"); ag.CWD == missing {
+		t.Errorf("session cwd = %q, want the missing directory not recorded", ag.CWD)
+	}
+}
+
+func TestOpenCodeSessionWithUnknownDirectoryStillRegisters(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":          "sessionDirectoryUnknown",
+		"SESSION_GET_FAILS": "1",
+		"RECADO_STATE_DIR":  state,
+		"PATH":              bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	lookupShimAgent(t, state, "ses_a")
+}
+
+func lookupShimAgent(t *testing.T, state, id string) store.Agent {
+	t.Helper()
+	st, err := store.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := st.Lookup(id)
+	if err != nil {
+		t.Fatalf("lookup %s: %v", id, err)
+	}
+	return ag
 }
 
 func TestOpenCodeRefusedBacklogRemainsStoredWithoutBlockingOtherSessions(t *testing.T) {
