@@ -1070,3 +1070,43 @@ func TestRelayRecoversFromAStaleCursorAndLogsOneLine(t *testing.T) {
 		t.Fatalf("log = %q, want one line for the reset", log)
 	}
 }
+
+func TestRelayTreatsAnUnusableCursorAsZeroAndDoesNotRepeatDeliveries(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	local, fake := newTestApp(t, true)
+	startSession(t, local, "manager")
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, remote, "", "send", "recado+upstream://"+hostname(t)+"/manager", "answer")
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_STATE_DIR", remote.Root)
+	local.Machines = remoteTestRegistry(t)
+	mustExec(t, local, "", "relay", "rpi")
+
+	base := filepath.Join(local.Root, "relay", "rpi")
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(base+".cursor", []byte("not a cursor\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, local, "", "relay", "rpi")
+
+	t.Setenv("RECADO_ADDR", "manager")
+	got := decode[struct {
+		Messages []message `json:"messages"`
+	}](t, mustExec(t, local, "", "inbox", "--peek", "--json"))
+	if len(got.Messages) != 1 {
+		t.Fatalf("messages = %d, want the delivered one once", len(got.Messages))
+	}
+	pushes, err := fake.Pushes()
+	if err != nil || len(pushes) != 1 {
+		t.Fatalf("replay pushed %d times: %v", len(pushes), err)
+	}
+	log, err := os.ReadFile(base + ".log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "relay cursor") || !strings.Contains(string(log), "invalid relay cursor") || !strings.Contains(string(log), "treating as 0") {
+		t.Fatalf("log = %q, want the unusable cursor logged as treated as 0", log)
+	}
+}
