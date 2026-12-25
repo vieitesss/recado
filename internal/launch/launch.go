@@ -261,7 +261,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	rec.RemoteFiles = prep.AttachmentsDir
 
 	l := &launch{rexClient: rexClient, store: state.Open(), stderr: stderr, target: target, rec: &rec}
-	promptPath, removePrompt, opened, err := l.openAndRecord(sigCtx, profile, stageEntry.Role, prep.Skills, brief, prep.Session, prep.Attachments)
+	promptPath, removePrompt, opened, err := l.openAndRecord(sigCtx, profile, stageEntry.Role, prep.Skills, brief, prep.Session, prep.Attachments, rec.Host != "local")
 	windowOpened = opened
 	if err != nil {
 		return err
@@ -415,7 +415,7 @@ type launch struct {
 	rec       *state.Record
 }
 
-func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, role, skillsText, brief, rexSession string, attachments []remote.PlacedAttachment) (string, func(), bool, error) {
+func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, role, skillsText, brief, rexSession string, attachments []remote.PlacedAttachment, attachReport bool) (string, func(), bool, error) {
 	rec := l.rec
 	release, err := state.LockLaunches(sigCtx)
 	if err != nil {
@@ -434,7 +434,7 @@ func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, 
 		return "", nil, false, err
 	}
 
-	prompt := buildPrompt(*rec, role, skillsText, cmp.Or(rec.RemoteReport, rec.Report), brief, attachments)
+	prompt := buildPrompt(*rec, role, skillsText, cmp.Or(rec.RemoteReport, rec.Report), brief, attachments, attachReport)
 
 	agentCmd, err := harness.Command(profile.Harness, role, profile.Model, profile.Effort, rec.CWD)
 	if err != nil {
@@ -585,13 +585,13 @@ Write your full report to %s; the completion report is one line pointing at it.
 Report through recado to %s (` + "`$RECADO_MANAGER`" + ` in your environment). Its send and ask commands below are the complete route. Ask if the reporting command fails.
 Run these exact commands to report and to ask (the address and tag are already filled in; never retype them):
 %s "[%s] TASK COMPLETE: <one line>"
-recado ask "$RECADO_MANAGER" "[%s] QUESTION: <question>"
+recado ask "$RECADO_MANAGER" "[%s] QUESTION: <question>"%s
 
 %s
 
 %s`
 
-func buildPrompt(rec state.Record, role, skills, reportPath, brief string, attachments []remote.PlacedAttachment) string {
+func buildPrompt(rec state.Record, role, skills, reportPath, brief string, attachments []remote.PlacedAttachment, attachReport bool) string {
 	meta := []string{"item=" + rec.Item}
 	if rec.Stage != "" {
 		meta = append(meta, "stage="+rec.Stage)
@@ -604,6 +604,11 @@ func buildPrompt(rec state.Record, role, skills, reportPath, brief string, attac
 	sendCmd := `recado send "$RECADO_MANAGER" --kind complete`
 	for _, m := range meta {
 		sendCmd += " --meta " + shell.Quote(m)
+	}
+	attachNote := ""
+	if attachReport && rec.RemoteReport != "" {
+		sendCmd += " --file " + shell.Quote(rec.RemoteReport)
+		attachNote = "\nThe --meta report= path is on the launching machine, where fetch and wait copy the report; the completion command attaches the report itself, and fails when the report file is missing, so write it first."
 	}
 
 	skillsBlock := ""
@@ -639,6 +644,7 @@ func buildPrompt(rec state.Record, role, skills, reportPath, brief string, attac
 		sendCmd,
 		escapedTag,
 		escapedTag,
+		attachNote,
 		rules,
 		briefSection,
 	)
