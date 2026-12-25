@@ -475,6 +475,34 @@ func TestWaitHarnessErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("pi no API key returns harness-error", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, _, _ := seedWaitRecord(t, f, "watch")
+		f.writeFixtureFile("rex-capture", "Working...\nError: No API key found for opencode-go.\n\nUse /login to log into a provider via OAuth or API key. See:\n  /home/user/.pi/docs/providers.md\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "harness-error" || resp.Line != "Error: No API key found for opencode-go." {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
+	t.Run("source code and report mentioning no API key keeps polling", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, _, _ := seedWaitRecord(t, f, "watch")
+		f.writeFixtureFile("rex-capture", "return `No API key found for ${providerDisplay}.\n\n${getProviderLoginHelp()}`;\nNo API key found for deepseek.\nThe report says: Error: No API key found for deepseek.\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code == 0 {
+			t.Fatalf("expected non-zero exit; stdout:\n%s", stdout)
+		}
+		assertNotContains(t, stdout, "harness-error")
+		assertContains(t, stderr, "exited without writing report")
+	})
+
 	t.Run("ordinary work screen plus exit fails without report", func(t *testing.T) {
 		f := newFixture(t)
 		window, block, _, _ := seedWaitRecord(t, f, "watch")
