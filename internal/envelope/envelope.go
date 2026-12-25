@@ -153,24 +153,28 @@ func Decode(line []byte) (Envelope, error) {
 	return env, nil
 }
 
+// ContainsControl reports whether s contains a control character.
+func ContainsControl(s string) bool {
+	for _, r := range s {
+		if r < ' ' || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func validAttachments(attachments []Attachment) error {
 	for _, a := range attachments {
-		for _, s := range []string{a.Name, a.Path} {
-			for _, r := range s {
-				if r < ' ' || r == 0x7f {
-					return fmt.Errorf("attachment %q: control characters are not allowed", a.Name)
-				}
-			}
+		if ContainsControl(a.Name) || ContainsControl(a.Path) {
+			return fmt.Errorf("attachment %q: control characters are not allowed", a.Name)
 		}
 	}
 	return nil
 }
 
 func validKind(kind string) error {
-	for _, r := range kind {
-		if r < ' ' || r == 0x7f {
-			return fmt.Errorf("kind %q: control characters are not allowed", kind)
-		}
+	if ContainsControl(kind) {
+		return fmt.Errorf("kind %q: control characters are not allowed", kind)
 	}
 	return nil
 }
@@ -180,12 +184,8 @@ func validMeta(meta map[string]string) error {
 		if k == "" {
 			return fmt.Errorf("meta: empty key")
 		}
-		for _, s := range []string{k, v} {
-			for _, r := range s {
-				if r < ' ' || r == 0x7f {
-					return fmt.Errorf("meta %q: control characters are not allowed", k)
-				}
-			}
+		if ContainsControl(k) || ContainsControl(v) {
+			return fmt.Errorf("meta %q: control characters are not allowed", k)
 		}
 	}
 	return nil

@@ -50,10 +50,8 @@ func validAttachmentName(name string) error {
 	if strings.ContainsAny(name, `/\`) {
 		return fmt.Errorf("attachment name %q contains a path separator", name)
 	}
-	for _, r := range name {
-		if r < ' ' || r == 0x7f {
-			return fmt.Errorf("attachment name %q contains a control character", name)
-		}
+	if envelope.ContainsControl(name) {
+		return fmt.Errorf("attachment name %q contains a control character", name)
 	}
 	return nil
 }

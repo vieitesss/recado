@@ -32,10 +32,8 @@ func messageAttachments(files []string) ([]envelope.Attachment, error) {
 
 func validateSenderAttachment(a attachment.Attachment) error {
 	for _, s := range []string{a.Passed, a.Path, a.Name} {
-		for _, r := range s {
-			if r < ' ' || r == 0x7f {
-				return fmt.Errorf("attachment %s: path or name contains a control character", a.Passed)
-			}
+		if envelope.ContainsControl(s) {
+			return fmt.Errorf("attachment %s: path or name contains a control character", a.Passed)
 		}
 	}
 	return nil
