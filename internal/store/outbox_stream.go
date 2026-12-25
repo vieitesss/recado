@@ -2,10 +2,12 @@ package store
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/vieitesss/recado/internal/envelope"
 )
@@ -38,7 +40,8 @@ var ErrOutboxReset = errors.New("outbox does not match the saved cursor")
 // JSON output with watermarks is what a relay follows: each frame names the
 // outbox, and a cursor past the end or off a line boundary is answered with a
 // frame and ErrOutboxCursorRefused.
-func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonOutput, watermark, heartbeat bool) (int64, error) {
+func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonOutput, watermark, heartbeat bool, includeAttachments ...bool) (int64, error) {
+	withAttachments := len(includeAttachments) > 0 && includeAttachments[0]
 	follow := jsonOutput && watermark
 	batch, err := s.ReadOutbox(after, names)
 	end, id := batch.End, batch.ID
@@ -56,11 +59,15 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonO
 		id = ""
 	}
 	for _, record := range batch.Records {
+		env := record.Envelope
+		if !withAttachments && len(env.Attachments) > 0 {
+			env = withoutAttachments(env)
+		}
 		if !jsonOutput {
-			err = enc.Encode(record.Envelope)
+			err = enc.Encode(env)
 		} else {
 			var raw []byte
-			raw, err = json.Marshal(record.Envelope)
+			raw, err = json.Marshal(env)
 			if err == nil {
 				err = enc.Encode(outboxFrame{Offset: record.Offset, Envelope: raw, Others: record.Others, OutboxID: id})
 			}
@@ -77,6 +84,70 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonO
 	return end, nil
 }
 
+// withoutAttachments is the envelope an older Relay can carry: the text, no
+// attachments field, and a note naming the files it left out.
+func withoutAttachments(env envelope.Envelope) envelope.Envelope {
+	names := make([]string, len(env.Attachments))
+	for i, a := range env.Attachments {
+		names[i] = a.Name
+	}
+	env.Attachments = nil
+	env.Body = envelope.AttachmentsLeftOut(env.Body, names)
+	return env
+}
+
+// decodeOutboxAttachmentEnvelope decodes an envelope stored in an outbox,
+// treating an attachments field envelope.Decode would reject as an attachment
+// rejection rather than a damaged message.
+func decodeOutboxAttachmentEnvelope(raw []byte) (envelope.Envelope, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return envelope.Decode(raw)
+	}
+	var keys []string
+	for key := range fields {
+		if strings.EqualFold(key, "attachments") {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return envelope.Decode(raw)
+	}
+	exact := false
+	for _, key := range keys {
+		if key == "attachments" {
+			exact = true
+		}
+	}
+	rawAttachments := fields["attachments"]
+	for _, key := range keys {
+		delete(fields, key)
+	}
+	clean, err := json.Marshal(fields)
+	if err != nil {
+		return envelope.Envelope{}, err
+	}
+	env, err := envelope.Decode(clean)
+	if err != nil {
+		return envelope.Envelope{}, err
+	}
+	if len(keys) > 1 || !exact {
+		env.Body = envelope.AttachmentsRejected(env.Body, `the "attachments" field is spelled differently`)
+		return env, nil
+	}
+	if trimmed := bytes.TrimSpace(rawAttachments); len(trimmed) == 0 || trimmed[0] != '[' {
+		env.Body = envelope.AttachmentsRejected(env.Body, `the "attachments" field is not a list of files`)
+		return env, nil
+	}
+	var attachments []envelope.Attachment
+	if err := json.Unmarshal(rawAttachments, &attachments); err != nil {
+		env.Body = envelope.AttachmentsRejected(env.Body, `the "attachments" field is not a list of files`)
+		return env, nil
+	}
+	env.Attachments = attachments
+	return env, nil
+}
+
 // OutboxConsumer delivers a stream and persists its cursor only after delivery.
 // CaughtUp decides whether a watermark ends consumption; false keeps reading.
 // Others, when set, sees the records a frame skipped before it moves the
@@ -87,8 +158,6 @@ type OutboxConsumer struct {
 	SaveCursor func(int64) error
 	CaughtUp   func() (bool, error)
 	Others     func(map[string]int) error
-	// DecodeEnvelope, when set, replaces envelope.Decode for pulled frames.
-	DecodeEnvelope func(json.RawMessage) (envelope.Envelope, error)
 
 	// OutboxID names the outbox the cursor belongs to, empty when none is saved.
 	OutboxID string
@@ -104,10 +173,7 @@ type OutboxConsumer struct {
 // one, resets the cursor to 0 and ends consumption with an error: the next
 // stream reads from the start.
 func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) {
-	decode := func(raw json.RawMessage) (envelope.Envelope, error) { return envelope.Decode(raw) }
-	if c.DecodeEnvelope != nil {
-		decode = c.DecodeEnvelope
-	}
+	decode := decodeOutboxAttachmentEnvelope
 	reader := bufio.NewReader(r)
 	for {
 		line, err := reader.ReadBytes('\n')
