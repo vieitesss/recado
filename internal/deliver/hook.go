@@ -194,7 +194,9 @@ func (s *Service) retirePrior(agent store.Agent) error {
 // register records the session that just started. Messages still queued for an
 // earlier process return to stored first, so that a crash in between is
 // repaired by the next start. A session that goes on keeps the state it had
-// recorded.
+// recorded. Without a reported model, a start in the same process keeps the
+// recorded model and another process leaves it empty. The creator stays with
+// the agent until a start reports one.
 func (s *Service) register(agent store.Agent, goesOn bool) error {
 	release, err := s.Store.LockDelivery(agent.ID)
 	if err != nil {
@@ -208,10 +210,10 @@ func (s *Service) register(agent store.Agent, goesOn bool) error {
 			agent.State, agent.StateTS = old.State, old.StateTS
 		}
 		restarted := old.ReplacedBy(agent.PID)
-		if agent.Model == "" && (goesOn || restarted) {
+		if agent.Model == "" && !restarted {
 			agent.Model = old.Model
 		}
-		if agent.LaunchedBy == "" && (goesOn || restarted) {
+		if agent.LaunchedBy == "" {
 			agent.LaunchedBy = old.LaunchedBy
 		}
 		if restarted {
