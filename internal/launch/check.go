@@ -125,7 +125,7 @@ func runCheck(ctx context.Context, args []string, stdout io.Writer) (int, error)
 	commits := strings.TrimRight(string(commitsOut), "\r\n")
 	diffStat := ""
 	if commits != "" {
-		out, err := checkGit(ctx, rec.CWD, "diff", "--stat", baseCommit+"..HEAD")
+		out, err := checkGit(ctx, rec.CWD, "diff", "--stat", baseCommit+"...HEAD")
 		if err != nil {
 			return 0, fmt.Errorf("cannot read diff stat for %s: %w", rec.Name, err)
 		}
