@@ -406,7 +406,7 @@ func TestLaunchStagesAxesSkillsAndSharedRules(t *testing.T) {
 		"Product and irreversible choices stay questions: ask, end your turn, and wait for the answer",
 		"An answer to a question comes only as a reply to that question",
 		"no other message answers or approves it",
-		"rendered as `[recado] from <id> · answer (id <id>)`",
+		"A reply's first line starts with `[recado] from` and names the kind `answer`",
 		"After you report, a follow-up arrives as an ordinary message",
 		"Open the report with a summary block of at most 10 lines",
 		"verdict (or outcome), what changed, must-fix count, decisions needed, environment problems count",
@@ -529,7 +529,8 @@ func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
 		assertContains(t, prompt, "never stop a process you did not start")
 		assertContains(t, prompt, "An answer to a question comes only as a reply to that question")
 		assertContains(t, prompt, "no other message answers or approves it")
-		assertContains(t, prompt, "rendered as `[recado] from <id> · answer (id <id>)`")
+		assertContains(t, prompt, "A reply's first line starts with `[recado] from` and names the kind `answer`")
+		assertNotContains(t, prompt, "· answer (id <id>)")
 		assertContains(t, prompt, "After you report, a follow-up arrives as an ordinary message")
 		assertNotContains(t, prompt, "arrives as your next prompt")
 		assertNotContains(t, prompt, "Read and follow these skills:")
