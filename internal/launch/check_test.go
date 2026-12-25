@@ -458,3 +458,20 @@ func TestCheckArgumentValidationAndHelp(t *testing.T) {
 		assertContains(t, stderr, tc.want)
 	}
 }
+
+func TestCheckDiffStatUsesThreeDotsWhenBaseBranchMoved(t *testing.T) {
+	f, _, wt, rec := newCheckFixture(t)
+	commitFile(t, wt, "branch-work.txt", "branch\n", "branch work")
+	writeReport(t, rec.Report, "report body")
+	f.seedRecord("", rec)
+
+	baseBranch := gitOutput(t, f.repoDir, "symbolic-ref", "--short", "HEAD")
+	commitFile(t, f.repoDir, "main-added.txt", "main\n", "main moved")
+
+	stdout, stderr, code := f.run("check", rec.Name, "--base", baseBranch)
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stdout, "branch-work.txt")
+	assertNotContains(t, stdout, "main-added.txt")
+}
