@@ -76,11 +76,11 @@ type agentsResponse struct {
 	} `json:"agents"`
 }
 
-// Completed checks `recado inbox --peek --as <caller> --json` for a completion
+// Completed checks `recado inbox --peek --all --as <caller> --json` for a completion
 // message from name or referencing report without claiming messages, and
-// returns its short id.
+// returns the latest match's short id.
 func Completed(ctx context.Context, caller, name, report string) (string, bool) {
-	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--as", inboxCaller(caller), "--json").Output()
+	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--all", "--as", inboxCaller(caller), "--json").Output()
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
 		return "", false
 	}
@@ -103,16 +103,19 @@ func inboxComplete(raw []byte, name, report string) (string, bool) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return "", false
 	}
+	var id string
+	matched := false
 	for _, msg := range resp.Messages {
 		from := msg.Envelope.From
 		if from != name && !strings.HasSuffix(from, "/"+name) {
 			continue
 		}
 		if msg.Envelope.Kind == "complete" || (report != "" && msg.Envelope.Meta.Report == report) {
-			return msg.Short, true
+			id = msg.Short
+			matched = true
 		}
 	}
-	return "", false
+	return id, matched
 }
 
 // Idle checks `recado agents --json` for whether name's state is "idle".
