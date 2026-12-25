@@ -314,11 +314,13 @@ func TestWhoamiPrefersAHarnessThatSeesTheSession(t *testing.T) {
 
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", foreignConvID)
 	t.Setenv("RECADO_ADDR", "subagent-1")
-	for _, marker := range []string{"", "agy"} {
-		t.Setenv("RECADO_HARNESS", marker)
-		if got := strings.TrimSpace(mustExec(t, a, "", "whoami")); got != "recado://local/subagent-1" {
-			t.Errorf("whoami with launcher address and RECADO_HARNESS=%q = %q, want subagent-1", marker, got)
-		}
+	t.Setenv("RECADO_HARNESS", "")
+	if got := strings.TrimSpace(mustExec(t, a, "", "whoami")); got != "recado://local/subagent-1" {
+		t.Errorf("whoami with launcher address and no marker = %q, want subagent-1", got)
+	}
+	t.Setenv("RECADO_HARNESS", "agy")
+	if got := strings.TrimSpace(mustExec(t, a, "", "whoami")); got != "recado://local/1208f8ee" {
+		t.Errorf("whoami with launcher address and RECADO_HARNESS=agy = %q, want the agy session", got)
 	}
 }
 

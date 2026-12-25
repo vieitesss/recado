@@ -78,8 +78,33 @@ func TestIdentityWhoami(t *testing.T) {
 			wantErr: "RECADO_ADDR:",
 		},
 		{
-			name:    "malformed address fails even when own marker's session is present",
-			env:     []string{"RECADO_HARNESS=agy", "RECADO_ADDR=Nope!", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			name: "own marker's agy session ignores a malformed inherited address",
+			env:  []string{"RECADO_HARNESS=agy", "RECADO_ADDR=Nope!", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local(identityConvID),
+		},
+		{
+			name: "own marker's agy session ignores an inherited address",
+			env:  []string{"RECADO_HARNESS=agy", "RECADO_ADDR=worker", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local(identityConvID),
+		},
+		{
+			name: "own marker's codex session ignores an inherited address",
+			env:  []string{"RECADO_HARNESS=codex", "RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			want: addr.Local(identityCodexID),
+		},
+		{
+			name: "own marker's agy session without its signal keeps the launcher address",
+			env:  []string{"RECADO_HARNESS=agy", "RECADO_ADDR=worker"},
+			want: addr.Local("worker"),
+		},
+		{
+			name: "own marker's codex session without its signal keeps the launcher address",
+			env:  []string{"RECADO_HARNESS=codex", "RECADO_ADDR=worker"},
+			want: addr.Local("worker"),
+		},
+		{
+			name:    "malformed address still fails beside a codex marker without its signal",
+			env:     []string{"RECADO_HARNESS=codex", "RECADO_ADDR=Nope!"},
 			wantErr: "RECADO_ADDR:",
 		},
 		{
@@ -104,7 +129,12 @@ func TestIdentityWhoami(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := (Identity{Harnesses: Default(), Env: tc.env}).Whoami()
+			got, err := (Identity{
+				Harnesses: Default(),
+				Env:       tc.env,
+				start:     400,
+				processes: func() map[int]process { return nil },
+			}).Whoami()
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("Whoami(%v) error = %v, want it to contain %q", tc.env, err, tc.wantErr)
@@ -508,8 +538,14 @@ func TestIdentityWhoamiPrefersTheInnermostHarness(t *testing.T) {
 			want:  "11111111",
 		},
 		{
-			name:   "the environment marker's harness is left out",
+			name:   "the chain decides for the environment marker's harness too",
 			chain:  ancestorChain("recado", "sh", "codex", "launchd"),
+			marker: "codex",
+			want:   identityCodexID,
+		},
+		{
+			name:   "the chain can choose the native harness over the environment marker's harness",
+			chain:  ancestorChain("recado", "sh", "agy", "codex"),
 			marker: "codex",
 			want:   "11111111",
 		},
@@ -534,6 +570,56 @@ func TestIdentityWhoamiPrefersTheInnermostHarness(t *testing.T) {
 			}
 			if ps > 1 {
 				t.Errorf("detecting read the process table %d times; want at most one", ps)
+			}
+		})
+	}
+}
+
+func TestIdentityWhoamiAndHookAgentAgreeForCodexAndAgyMarkers(t *testing.T) {
+	codex, _ := Default().Lookup("codex")
+	agy, _ := Default().Lookup("agy")
+
+	for _, tc := range []struct {
+		name      string
+		h         Harness
+		whoamiEnv []string
+		hookEnv   []string
+		fallback  string
+		want      string
+	}{
+		{
+			name:      "codex session-start matches whoami in its shell",
+			h:         codex,
+			whoamiEnv: []string{"RECADO_HARNESS=codex", "RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			hookEnv:   []string{"RECADO_HARNESS=codex", "RECADO_ADDR=worker"},
+			fallback:  identityCodexID,
+			want:      identityCodexID,
+		},
+		{
+			name:      "agy session-start matches whoami beside the same marker",
+			h:         agy,
+			whoamiEnv: []string{"RECADO_HARNESS=agy", "RECADO_ADDR=worker", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			hookEnv:   []string{"RECADO_HARNESS=agy", "RECADO_ADDR=worker", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			fallback:  "ffffffff",
+			want:      identityConvID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			who, err := (Identity{
+				Harnesses: Default(),
+				Env:       tc.whoamiEnv,
+				start:     400,
+				processes: func() map[int]process { return nil },
+			}).Whoami()
+			if err != nil || who != addr.Local(tc.want) {
+				t.Fatalf("Whoami(%v) = %v, %v; want recado://local/%s", tc.whoamiEnv, who, err, tc.want)
+			}
+			hook, err := (Identity{Harnesses: Default(), Env: tc.hookEnv}).HookAgent(tc.h, tc.fallback)
+			if err != nil || hook != tc.want {
+				t.Fatalf("HookAgent(%s, %q) = %q, %v; want %q", tc.h.Name(), tc.fallback, hook, err, tc.want)
+			}
+			if string(who.Agent) != hook {
+				t.Errorf("whoami = %s and session-start = %s; want the same id", who.Agent, hook)
 			}
 		})
 	}
