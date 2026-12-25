@@ -29,8 +29,9 @@ Usage:
       brief is read, launch waits up to 30 seconds for the Subagent to register
       with recado on its Host; if it does not, it prints one warning naming the
       Subagent, window and Host and still exits 0. If that check itself fails,
-      the warning says the check failed instead. SUBAGENT_POLL_MS and
-      SUBAGENT_REGISTER_POLLS set the poll interval and poll count.
+      launch keeps polling until the timeout and warns that the check failed
+      only if no call succeeded. SUBAGENT_POLL_MS sets the poll interval and
+      SUBAGENT_REGISTER_TIMEOUT_MS sets that limit in milliseconds (default 30000).
       --host runs the Subagent on a recado ssh machine HOST, or local, and
           skips Placement; without it, Placement chooses the Host.
       --stage selects a Stage's skills, role prompt, and default model profile.

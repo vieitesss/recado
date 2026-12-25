@@ -111,18 +111,18 @@ type fallbackRecord struct {
 }
 
 type launchTimings struct {
-	pollInterval  time.Duration
-	startupPolls  int
-	briefPolls    int
-	registerPolls int
+	pollInterval    time.Duration
+	startupPolls    int
+	briefPolls      int
+	registerTimeout time.Duration
 }
 
 func readLaunchTimings() launchTimings {
 	return launchTimings{
-		pollInterval:  time.Duration(util.EnvInt("SUBAGENT_POLL_MS", 250, 0)) * time.Millisecond,
-		startupPolls:  util.EnvInt("SUBAGENT_STARTUP_POLLS", 12, 0),
-		briefPolls:    util.EnvInt("SUBAGENT_BRIEF_POLLS", 40, 0),
-		registerPolls: util.EnvInt("SUBAGENT_REGISTER_POLLS", 120, 0),
+		pollInterval:    time.Duration(util.EnvInt("SUBAGENT_POLL_MS", 250, 0)) * time.Millisecond,
+		startupPolls:    util.EnvInt("SUBAGENT_STARTUP_POLLS", 12, 0),
+		briefPolls:      util.EnvInt("SUBAGENT_BRIEF_POLLS", 40, 0),
+		registerTimeout: time.Duration(util.EnvInt("SUBAGENT_REGISTER_TIMEOUT_MS", 30000, 0)) * time.Millisecond,
 	}
 }
 
@@ -543,28 +543,53 @@ func (l *launch) confirmStart(ctx context.Context, promptPath string, removeProm
 
 func (l *launch) warnIfUnregistered(ctx context.Context, timings launchTimings) {
 	rec := *l.rec
-	registered := false
-	var checkErr error
-	poll.Poll(ctx, timings.pollInterval, timings.registerPolls, func() bool {
-		ok, err := recado.Registered(ctx, rec.Name, rec.Host)
+	checkCtx, cancel := context.WithTimeout(ctx, timings.registerTimeout)
+	defer cancel()
+	everSucceeded := false
+	var lastErr error
+	for {
+		ok, err := recado.Registered(checkCtx, rec.Name, rec.Host)
 		if err != nil {
-			checkErr = err
-			return true
+			lastErr = err
+		} else {
+			everSucceeded = true
+			lastErr = nil
+			if ok {
+				return
+			}
 		}
-		if ok {
-			registered = true
-			return true
+		if ctx.Err() != nil {
+			return
 		}
-		return false
-	})
-	if registered || ctx.Err() != nil {
+		if checkCtx.Err() != nil {
+			break
+		}
+		if timings.pollInterval > 0 {
+			timer := time.NewTimer(timings.pollInterval)
+			select {
+			case <-checkCtx.Done():
+				timer.Stop()
+				break
+			case <-timer.C:
+			}
+			if checkCtx.Err() != nil {
+				break
+			}
+		} else if checkCtx.Err() != nil {
+			break
+		}
+	}
+	if ctx.Err() != nil {
 		return
 	}
-	if checkErr != nil {
-		fmt.Fprintf(l.stderr, "[subagent] %s window %s on %s registration check failed: %v\n", rec.Name, rec.Window, rec.Host, checkErr)
+	if everSucceeded {
+		fmt.Fprintf(l.stderr, "[subagent] %s window %s on %s hasn't registered with recado; messages can't reach it; look at the window\n", rec.Name, rec.Window, rec.Host)
 		return
 	}
-	fmt.Fprintf(l.stderr, "[subagent] %s window %s on %s hasn't registered with recado; messages can't reach it; look at the window\n", rec.Name, rec.Window, rec.Host)
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no successful recado agents call within %s", timings.registerTimeout)
+	}
+	fmt.Fprintf(l.stderr, "[subagent] %s window %s on %s registration check failed: %v\n", rec.Name, rec.Window, rec.Host, lastErr)
 }
 
 func resolvePhysicalDir(dir string) (string, error) {

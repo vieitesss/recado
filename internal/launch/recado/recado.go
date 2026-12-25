@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/vieitesss/recado/internal/launch/util"
 )
@@ -125,7 +126,9 @@ func Registered(ctx context.Context, name, host string) (bool, error) {
 	if host != "" && host != "local" {
 		args = append(args, "--machine", host)
 	}
-	out, err := exec.CommandContext(ctx, "recado", args...).Output()
+	cmd := exec.CommandContext(ctx, "recado", args...)
+	cmd.WaitDelay = 50 * time.Millisecond
+	out, err := cmd.Output()
 	if err != nil {
 		detail := err.Error()
 		var exitErr *exec.ExitError
