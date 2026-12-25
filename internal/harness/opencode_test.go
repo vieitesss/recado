@@ -64,7 +64,7 @@ func TestOpenCodeShims(t *testing.T) {
 	}
 	body := string(s.Content)
 	for _, part := range []string{
-		`// recado-shim: "9"`,
+		`// recado-shim: "10"`,
 		`hook", "opencode"`,
 		`delivery: "queue"`,
 		`RECADO_ADDR`,

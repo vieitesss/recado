@@ -46,9 +46,11 @@ export default {
 		const directories = new Map()
 		const queued = []
 		const blocked = new Set()
+		const retryCredits = new Map()
 		const submitted = new Map()
 		const shellCalls = []
 		let flushing = false
+		let prompting = ""
 		let sock = ""
 		let server
 		let stopped = false
@@ -167,9 +169,11 @@ export default {
 					if (index < 0) break
 					const msg = queued[index]
 					const sessionID = sessions.get(msg.agent)
+					prompting = sessionID
 					try {
 						await ctx.session.prompt({ sessionID, text: msg.text, delivery: "queue" })
 					} catch (err) {
+						prompting = ""
 						console.error(`recado: cannot prompt session ${sessionID}: ${err}`)
 						blocked.add(msg.agent)
 						answer(msg, false, String(err))
@@ -184,9 +188,19 @@ export default {
 							queued.splice(i, 1)
 							if (waiting !== msg) answer(waiting, false, `waiting behind a refused prompt: ${err}`)
 						}
-						if (!handedOver) blocked.delete(msg.agent)
+						if (!handedOver) {
+							retryCredits.delete(sessionID)
+							blocked.delete(msg.agent)
+						} else if ((retryCredits.get(sessionID) ?? 0) > 0) {
+							const left = retryCredits.get(sessionID) - 1
+							if (left > 0) retryCredits.set(sessionID, left)
+							else retryCredits.delete(sessionID)
+							blocked.delete(msg.agent)
+						}
 						continue
 					}
+					prompting = ""
+					retryCredits.delete(sessionID)
 					queued.splice(index, 1)
 					remember(msg)
 					answer(msg, true)
@@ -332,6 +346,7 @@ export default {
 				for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
 					const sessionID = event?.data?.sessionID
 					if (!sessionID) continue
+					if (prompting === sessionID) retryCredits.set(sessionID, (retryCredits.get(sessionID) ?? 0) + 1)
 					switch (event.type) {
 						case "session.created":
 						case "session.inbox.enqueued":

@@ -319,6 +319,19 @@ const cases = {
 		result({ attempts: attempts.filter((p) => p.sessionID === "ses_a").length, prompts: prompts.filter((p) => p.sessionID === "ses_a") });
 	},
 
+	async refusedAfterEventsDuringPrompt() {
+		const gate = hold("ses_a");
+		await emit("session.created", "ses_a");
+		await gate.entered;
+		refused.add("ses_a");
+		await emit("session.execution.started", "ses_a");
+		await emit("session.execution.started", "ses_a");
+		gate.refuse();
+		await waitFor(() => attempts.filter((p) => p.sessionID === "ses_a").length >= 3);
+		await settle();
+		result({ attempts: attempts.filter((p) => p.sessionID === "ses_a").length });
+	},
+
 	async sessionMoved() {
 		if (process.env.SESSION_MODEL) {
 			await recadoAs("ses_a", "hook", "opencode", "session-start", "--model", process.env.SESSION_MODEL);
@@ -536,6 +549,18 @@ func TestOpenCodeRetriesHandedOverMessageAfterRecreationDuringPrompt(t *testing.
 	}
 	if p, _ := prompts[0].(map[string]any); p["sessionID"] != "ses_a" || p["text"] != "after delete" {
 		t.Errorf("the session was given %v, want its handed-over message", prompts[0])
+	}
+}
+
+func TestOpenCodeRetriesARefusedHandedOverMessageOncePerEvent(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "refusedAfterEventsDuringPrompt",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "session-start",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-H","text":"always refused"}]}`,
+	}, 30*time.Second)
+	if got["attempts"] != 3.0 {
+		t.Errorf("prompt attempts = %v, want the refused one and one retry per event", got["attempts"])
 	}
 }
 
