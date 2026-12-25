@@ -801,3 +801,51 @@ func TestHookSessionStartArchivesTheIDsItRetires(t *testing.T) {
 		t.Error("the id retired by this start was not archived by it")
 	}
 }
+
+func TestHookSessionStartKeepsOrReplacesTheRecordedModel(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		oldPID   int
+		newPID   int
+		newModel string
+		keep     bool
+		want     string
+	}{
+		{"compaction keeps it", os.Getpid(), os.Getpid(), "", true, "claude-sonnet-4-5"},
+		{"restart without a model keeps it", deadPID, os.Getpid(), "", false, "claude-sonnet-4-5"},
+		{"new session with unknown model clears it", os.Getpid(), os.Getpid(), "", false, ""},
+		{"a reported model replaces it", os.Getpid(), os.Getpid(), "gpt-6-luna", true, "gpt-6-luna"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, false)
+			err := f.st.Register(store.Agent{
+				ID: "worker", Harness: "fake", PID: tc.oldPID,
+				LaunchedBy: "recado://local/manager", Model: "claude-sonnet-4-5",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := harness.HookPlan{Event: "session-start", KeepSession: tc.keep, Configure: func(a *store.Agent) error {
+				a.Model = tc.newModel
+				return nil
+			}}
+			if err := f.svc.Hook(store.Agent{ID: "worker", Harness: "fake", PID: tc.newPID}, plan, io.Discard, false, writeStored); err != nil {
+				t.Fatal(err)
+			}
+			got, err := f.st.Lookup("worker")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Model != tc.want {
+				t.Errorf("model = %q, want %q", got.Model, tc.want)
+			}
+			wantLaunchedBy := "recado://local/manager"
+			if tc.name == "new session with unknown model clears it" {
+				wantLaunchedBy = ""
+			}
+			if got.LaunchedBy != wantLaunchedBy {
+				t.Errorf("launched_by = %q, want %q", got.LaunchedBy, wantLaunchedBy)
+			}
+		})
+	}
+}

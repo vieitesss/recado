@@ -207,7 +207,14 @@ func (s *Service) register(agent store.Agent, goesOn bool) error {
 		if goesOn {
 			agent.State, agent.StateTS = old.State, old.StateTS
 		}
-		if old.ReplacedBy(agent.PID) {
+		restarted := old.ReplacedBy(agent.PID)
+		if agent.Model == "" && (goesOn || restarted) {
+			agent.Model = old.Model
+		}
+		if agent.LaunchedBy == "" && (goesOn || restarted) {
+			agent.LaunchedBy = old.LaunchedBy
+		}
+		if restarted {
 			if err := s.Store.ReleaseQueued(agent.ID); err != nil {
 				return err
 			}
