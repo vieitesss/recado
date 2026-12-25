@@ -16,8 +16,6 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-var senderCheckInterval = 30 * time.Second
-
 func setSenderCheckInterval(t *testing.T, d time.Duration) {
 	t.Helper()
 	old := senderCheckInterval

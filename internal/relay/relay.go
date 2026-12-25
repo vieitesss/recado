@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -187,7 +189,15 @@ func replaceFile(path, line string) error {
 
 // Run holds the instance lock and reconnects until the outbox is caught up and
 // none of this machine's recorded senders is live.
+// senderCheckInterval is how often an open connection checks whether a Sender
+// is still live. Tests set it shorter.
+var senderCheckInterval = 30 * time.Second
+
+var errRelayStopping = errors.New("relay stopping for no live sender")
+
 func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stop()
 	now := r.now
 	if err := (remote.Client{Machines: r.Delivery.Machines}).Validate(machine); err != nil {
 		return err
@@ -265,6 +275,11 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		}
 		if progressed {
 			delay = 200 * time.Millisecond
+		}
+		if exit, err := instance.mayExitAtWatermark(); err != nil {
+			return err
+		} else if exit {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -414,11 +429,56 @@ type puller struct {
 func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (bool, error)) (done, progressed bool, err error) {
 	p.names.refresh()
 	accepted := p.names.list()
-	stream, err := (remote.Client{Machines: p.svc.Machines}).OutboxStream(ctx, p.machine, accepted, p.cursor, stderr)
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	stream, err := (remote.Client{Machines: p.svc.Machines}).OutboxStream(streamCtx, p.machine, accepted, p.cursor, stderr)
 	if err != nil {
 		return false, false, err
 	}
 	defer stream.Close()
+	var mu sync.Mutex
+	delivering, stopping := false, false
+	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		ticker := time.NewTicker(senderCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopWatch:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				mu.Lock()
+				if stopping {
+					mu.Unlock()
+					return
+				}
+				if delivering {
+					mu.Unlock()
+					continue
+				}
+				exit, err := mayExit()
+				if err != nil {
+					mu.Unlock()
+					continue
+				}
+				if exit {
+					stopping = true
+					cancelStream()
+					mu.Unlock()
+					return
+				}
+				mu.Unlock()
+			}
+		}
+	}()
+	defer func() {
+		close(stopWatch)
+		<-watchDone
+	}()
 	failures, err := openFailureStore(p.base+".undeliverable-state", p.log, p.now())
 	if err != nil {
 		return false, false, err
@@ -432,6 +492,18 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		OutboxID:     outboxID,
 		SaveOutboxID: func(id string) error { return writeOutboxID(p.base, id) },
 		Deliver: func(env envelope.Envelope) error {
+			mu.Lock()
+			if stopping {
+				mu.Unlock()
+				return errRelayStopping
+			}
+			delivering = true
+			mu.Unlock()
+			defer func() {
+				mu.Lock()
+				delivering = false
+				mu.Unlock()
+			}()
 			if len(env.Attachments) > 0 {
 				if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
 					env.Attachments = nil
@@ -470,10 +542,31 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			return handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
 		},
 		SaveCursor: func(n int64) error { return writeCursor(p.base, n) },
-		CaughtUp:   mayExit,
-		Others:     p.names.skipped,
+		CaughtUp: func() (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if stopping {
+				return true, nil
+			}
+			exit, err := mayExit()
+			if err != nil {
+				return false, err
+			}
+			if exit {
+				stopping = true
+			}
+			return exit, nil
+		},
+		Others: p.names.skipped,
 	}
-	return consumer.Consume(stream.Stdout)
+	idle, progressed, err := consumer.Consume(stream.Stdout)
+	mu.Lock()
+	stopped := stopping
+	mu.Unlock()
+	if stopped {
+		return true, progressed, nil
+	}
+	return idle, progressed, err
 }
 
 // deliver delivers a pulled envelope to its local recipient and adds it to
