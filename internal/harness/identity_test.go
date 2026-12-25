@@ -113,6 +113,11 @@ func TestIdentityWhoami(t *testing.T) {
 			want: addr.Address{Machine: "rpi", Agent: "worker"},
 		},
 		{
+			name: "own claude marker keeps a remote launcher address intact",
+			env:  []string{"RECADO_HARNESS=claude", "RECADO_ADDR=recado://remote/agent"},
+			want: addr.Address{Machine: "remote", Agent: "agent"},
+		},
+		{
 			name: "own marker's native session names the Agent without an address",
 			env:  []string{"RECADO_HARNESS=agy", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
 			want: addr.Local(identityConvID),
