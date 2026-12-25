@@ -196,7 +196,7 @@ func (m *Model) move(delta int) {
 func (m *Model) notes() []string {
 	notes := []string{}
 	if m.err != nil {
-		notes = append(notes, "error: "+oneLine(m.err.Error()))
+		notes = append(notes, "error: "+printable(m.err.Error()))
 	}
 	if note := damageNote(m.damaged); note != "" {
 		notes = append(notes, note)
@@ -209,14 +209,10 @@ func damageNote(damaged []error) string {
 	case 0:
 		return ""
 	case 1:
-		return "damaged registry entry left out: " + oneLine(damaged[0].Error())
+		return "damaged registry entry left out: " + printable(damaged[0].Error())
 	default:
-		return fmt.Sprintf("%d damaged registry entries left out: %s", len(damaged), oneLine(damaged[0].Error()))
+		return fmt.Sprintf("%d damaged registry entries left out: %s", len(damaged), printable(damaged[0].Error()))
 	}
-}
-
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
 }
 
 func (m *Model) viewWidth() int {

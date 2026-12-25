@@ -225,14 +225,14 @@ func TestRowsHarnessAbbreviations(t *testing.T) {
 func TestRowsSanitizeControlCharacters(t *testing.T) {
 	a := liveAgent("a", "/tmp/dir\nFAKE_ROW", "idle", 1)
 	a.Model = "mod\nLINE2"
-	a.Harness = "pi\t\x1b[31m"
+	a.Harness = "custom\tharness\x1b[31m"
 	b := liveAgent("b", "/tmp/a\tb\tc", "busy\x1b[0m", 1)
 	c := liveAgent("c", "/tmp/\x1b[31mRED\x1b[0m/dir", "idle", 1)
 	d := liveAgent("d", "/tmp/\x1b]0;title\aX", "idle", 1)
 	e := liveAgent("e", "/tmp/\u009b31mY\u009b0m", "idle", 1)
 
 	rows := BuildRows([]agents.Agent{a, b, c, d, e}, testNow, "/home")
-	if r := rowByID(t, rows, "a"); r.Dir != "/tmp/dir FAKE_ROW" || r.Model != "mod LINE2" || r.Harness != "pi" {
+	if r := rowByID(t, rows, "a"); r.Dir != "/tmp/dir FAKE_ROW" || r.Model != "mod LINE2" || r.Harness != "custom harness" {
 		t.Errorf("a = %+v, want control characters gone", r)
 	}
 	if r := rowByID(t, rows, "b"); r.Dir != "/tmp/a b c" || r.State != "busy" {
