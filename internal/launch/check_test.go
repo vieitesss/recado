@@ -797,6 +797,116 @@ func assertNoRemoteGateTemps(t *testing.T, rf *remoteFixture) {
 	}
 }
 
+func TestCheckRemoteKilledSSHClientStopsGate(t *testing.T) {
+	rf := newRemoteFixture(t)
+	transport := filepath.Join(rf.root, "transport.fifo")
+	sshPID := filepath.Join(rf.root, "ssh-client.pid")
+	if err := syscall.Mkfifo(transport, 0o600); err != nil {
+		t.Fatalf("mkfifo transport: %v", err)
+	}
+	patchSSHStub(t, rf, `exec /bin/sh -c "$*"`, fmt.Sprintf(`case "$*" in
+  *__RECADO_GATE_EXIT__*)
+    printf '%%s\n' "$$" > %q
+    /bin/sh -c "$*" < %q >/dev/null 2>&1 &
+    remote=$!
+    exec 9>%q
+    wait "$remote" ;;
+  *) exec /bin/sh -c "$*" ;;
+esac`, sshPID, transport, transport))
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+	gatePID := filepath.Join(rf.root, "drop-gate.pid")
+	childPID := filepath.Join(rf.root, "drop-child.pid")
+	gate := filepath.Join(rf.root, "drop-gate.sh")
+	writeExe(t, gate, fmt.Sprintf(`#!/bin/sh
+echo $$ > %q
+sleep 120 &
+echo $! > %q
+wait
+`, gatePID, childPID))
+
+	cmd := exec.Command(binaryPath, "subagent", "check", rec.Name, "--", gate)
+	cmd.Dir = rf.workRepo
+	cmd.Env = rf.buildEnv()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	proc := startCmd(t, cmd)
+	gatePid := waitForPIDFile(t, gatePID)
+	childPid := waitForPIDFile(t, childPID)
+	registerPIDCleanup(t, gatePid)
+	registerPIDCleanup(t, childPid)
+	sshPid := waitForPIDFile(t, sshPID)
+	if err := syscall.Kill(sshPid, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill ssh client: %v", err)
+	}
+	if err := proc.wait(); err == nil {
+		t.Fatalf("expected check to fail after the ssh client died")
+	}
+	assertContains(t, stderr.String(), "failed while running the gate")
+	waitForCondition(t, "dropped connection stops gate and child", func() bool {
+		return !pidAlive(gatePid) && !pidAlive(childPid)
+	})
+}
+
+func TestCheckRemoteGateIgnoringSIGTERMIsKilled(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+	gatePID := filepath.Join(rf.root, "ignore-term-gate.pid")
+	childPID := filepath.Join(rf.root, "ignore-term-child.pid")
+	gate := filepath.Join(rf.root, "ignore-term-gate.sh")
+	writeExe(t, gate, fmt.Sprintf(`#!/bin/sh
+trap '' TERM
+echo $$ > %q
+sleep 120 &
+echo $! > %q
+wait
+`, gatePID, childPID))
+
+	cmd := exec.Command(binaryPath, "subagent", "check", rec.Name, "--", gate)
+	cmd.Dir = rf.workRepo
+	cmd.Env = rf.buildEnv()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	proc := startCmd(t, cmd)
+	gatePid := waitForPIDFile(t, gatePID)
+	childPid := waitForPIDFile(t, childPID)
+	registerPIDCleanup(t, gatePid)
+	registerPIDCleanup(t, childPid)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signal check: %v", err)
+	}
+	if err := proc.wait(); err == nil {
+		t.Fatalf("expected check to exit non-zero after SIGTERM")
+	}
+	assertContains(t, stderr.String(), "check interrupted; gate stopped")
+	assertNotContains(t, stderr.String(), "timed out")
+	waitForCondition(t, "SIGTERM-ignoring gate and child stopped", func() bool {
+		return !pidAlive(gatePid) && !pidAlive(childPid)
+	})
+}
+
+func TestCheckRemoteNormalRunLeavesNoWatcher(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+	gate := filepath.Join(rf.root, "normal-watcher-gate.sh")
+	writeExe(t, gate, "#!/bin/sh\nexit 0\n")
+
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", gate)
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stdout, "gate: passed")
+	waitForCondition(t, "no watcher process left", func() bool {
+		out, err := exec.Command("ps", "-A", "-o", "pid=", "-o", "args=").Output()
+		return err == nil && !strings.Contains(string(out), gate)
+	})
+}
+
 func TestCheckRemoteSignalStopsGateUnderZshLoginShell(t *testing.T) {
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
@@ -843,7 +953,7 @@ wait
 
 func TestCheckRemoteGateScriptsRunUnderExplicitSh(t *testing.T) {
 	guard := `case "$*" in
-  *recado-check-*)
+  *__RECADO_GATE_EXIT__*)
     case "$*" in
       "/bin/sh -c "*) ;;
       *) printf 'gate script not run under /bin/sh\n' >&2; exit 96 ;;
@@ -911,7 +1021,7 @@ exec /bin/sh -c "$*"`
 	})
 }
 
-func TestCheckRemoteSignalBeforeGateStartsNeverRunsGate(t *testing.T) {
+func TestCheckRemoteSignalBeforeGateStartsLeavesNothingRunning(t *testing.T) {
 	rf := newRemoteFixture(t)
 	trigger := filepath.Join(rf.root, "delayed-gate-ssh-started")
 	delay := fmt.Sprintf(`case "$*" in
@@ -927,16 +1037,6 @@ exec /bin/sh -c "$*"`, trigger)
 	gatePID := filepath.Join(rf.root, "delayed-gate.pid")
 	gate := filepath.Join(rf.root, "delayed-gate.sh")
 	writeExe(t, gate, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nexec sleep 120\n", gatePID))
-	t.Cleanup(func() {
-		data, err := os.ReadFile(gatePID)
-		if err != nil {
-			return
-		}
-		var pid int
-		if _, err := fmt.Sscan(strings.TrimSpace(string(data)), &pid); err == nil && pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
 
 	cmd := exec.Command(binaryPath, "subagent", "check", rec.Name, "--", gate)
 	cmd.Dir = rf.workRepo
@@ -953,8 +1053,12 @@ exec /bin/sh -c "$*"`, trigger)
 	}
 	assertContains(t, stderr.String(), "check interrupted; gate stopped")
 	assertNotContains(t, stderr.String(), "timed out")
-	if _, err := os.Stat(gatePID); !os.IsNotExist(err) {
-		t.Fatalf("gate started after the interrupt: stat %s: err=%v", gatePID, err)
+	if data, err := os.ReadFile(gatePID); err == nil {
+		var pid int
+		if _, scanErr := fmt.Sscan(strings.TrimSpace(string(data)), &pid); scanErr == nil && pid > 0 {
+			registerPIDCleanup(t, pid)
+			waitForCondition(t, "late gate stopped", func() bool { return !pidAlive(pid) })
+		}
 	}
 	assertNoRemoteGateTemps(t, rf)
 }
@@ -975,14 +1079,15 @@ func TestCheckRemoteGateExit255IsGateFailureNotSSHError(t *testing.T) {
 	assertNoRemoteGateTemps(t, rf)
 }
 
-func TestCheckRemoteStopFailureSaysGateMayStillBeRunning(t *testing.T) {
+func TestCheckRemoteStopTimeoutSaysGateMayStillBeRunning(t *testing.T) {
 	rf := newRemoteFixture(t)
-	patchSSHStub(t, rf, `exec /bin/sh -c "$*"`, `case "$*" in
-  *'kill -STOP'*)
-    printf 'connection to pi-ssh closed\n' >&2
-    exit 255 ;;
-esac
-exec /bin/sh -c "$*"`)
+	hold := filepath.Join(rf.root, "hold-stdin.fifo")
+	release := newFIFOGate(t, hold)
+	patchSSHStub(t, rf, `exec /bin/sh -c "$*"`, fmt.Sprintf(`case "$*" in
+  *__RECADO_GATE_EXIT__*)
+    exec /bin/sh -c "$*" < %q ;;
+  *) exec /bin/sh -c "$*" ;;
+esac`, hold))
 	launchRemoteForReturn(t, rf, "widget")
 	rec := rf.onlyRecord()
 	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
@@ -1004,8 +1109,13 @@ exec /bin/sh -c "$*"`)
 	if err := proc.wait(); err == nil {
 		t.Fatalf("expected check to exit non-zero after SIGTERM")
 	}
-	assertContains(t, stderr.String(), "failed while stopping the gate")
+	assertContains(t, stderr.String(), "timed out waiting for the gate to stop")
 	assertContains(t, stderr.String(), "the gate may still be running on rpi")
+	if !pidAlive(gatePid) {
+		t.Fatalf("expected gate to still run when the stop is unconfirmed")
+	}
+	release()
+	waitForCondition(t, "gate stopped after held stdin closed", func() bool { return !pidAlive(gatePid) })
 }
 
 func TestCheckLocalGateKilledBySignalReports128PlusSignal(t *testing.T) {
