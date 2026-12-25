@@ -479,6 +479,20 @@ func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
 		}
 	})
 
+	t.Run("child env unsets codex session ids", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("CODEX_THREAD_ID", "01a2231d-2d78-7922-9df2-27c155547f35")
+		f.setEnv("CODEX_SESSION_ID", "01a2231d-2d78-7922-9df2-27c155547f35")
+		_, stderr, code := f.runWithStdin("Keep the child address.\n",
+			"launch", "--host", "local", "--stage", "build", "--item", "codex-env", "--harness", "pi")
+		if code != 0 {
+			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
+		}
+		env := f.readLog("pi-env")
+		assertContains(t, env, "CODEX_THREAD_ID=<unset>")
+		assertContains(t, env, "CODEX_SESSION_ID=<unset>")
+	})
+
 	t.Run("explicit overrides on retro", func(t *testing.T) {
 		f := newFixture(t)
 		_, stderr, code := f.runWithStdin("Retrospect the launcher session.\n",

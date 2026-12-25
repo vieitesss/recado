@@ -787,6 +787,8 @@ while [ "$#" -gt 0 ]; do
                 "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
                 "CLAUDECODE=${CLAUDECODE-<unset>}" \
                 "ANTIGRAVITY_CONVERSATION_ID=${ANTIGRAVITY_CONVERSATION_ID-<unset>}" \
+                "CODEX_THREAD_ID=${CODEX_THREAD_ID-<unset>}" \
+                "CODEX_SESSION_ID=${CODEX_SESSION_ID-<unset>}" \
                 >> "$FIXTURE_DIR/pi-env"
             exit 0
             ;;
@@ -846,6 +848,8 @@ printf '%s\n' \
     "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
     "CI=${CI-<unset>}" \
     "CLAUDECODE=${CLAUDECODE-<unset>}" \
+    "CODEX_THREAD_ID=${CODEX_THREAD_ID-<unset>}" \
+    "CODEX_SESSION_ID=${CODEX_SESSION_ID-<unset>}" \
     >> "$FIXTURE_DIR/agy-env"
 `
 	claudeStub := `#!/bin/sh
@@ -875,6 +879,8 @@ while [ "$#" -gt 0 ]; do
                 "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
                 "CLAUDECODE=${CLAUDECODE-<unset>}" \
                 "ANTIGRAVITY_CONVERSATION_ID=${ANTIGRAVITY_CONVERSATION_ID-<unset>}" \
+                "CODEX_THREAD_ID=${CODEX_THREAD_ID-<unset>}" \
+                "CODEX_SESSION_ID=${CODEX_SESSION_ID-<unset>}" \
                 >> "$FIXTURE_DIR/claude-env"
             exit 0
             ;;
@@ -921,6 +927,8 @@ printf '%s\n' \
     "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
     "CLAUDECODE=${CLAUDECODE-<unset>}" \
     "ANTIGRAVITY_CONVERSATION_ID=${ANTIGRAVITY_CONVERSATION_ID-<unset>}" \
+    "CODEX_THREAD_ID=${CODEX_THREAD_ID-<unset>}" \
+    "CODEX_SESSION_ID=${CODEX_SESSION_ID-<unset>}" \
     >> "$FIXTURE_DIR/opencode-env"
 `
 	sshStub := `#!/bin/sh
