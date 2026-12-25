@@ -1,0 +1,210 @@
+package relay
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/vieitesss/recado/internal/harness"
+	"github.com/vieitesss/recado/internal/store"
+)
+
+var senderCheckInterval = 30 * time.Second
+
+func setSenderCheckInterval(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := senderCheckInterval
+	senderCheckInterval = d
+	t.Cleanup(func() { senderCheckInterval = old })
+}
+
+func relayPID(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
+func waitGone(t *testing.T, pid int) {
+	t.Helper()
+	eventually(t, 30*time.Second, "process "+strconv.Itoa(pid)+" to end", func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
+}
+
+func TestRelayChecksSendersWhileTheConnectionStaysOpen(t *testing.T) {
+	setSenderCheckInterval(t, 100*time.Millisecond)
+	rig := newLogRig(t, `echo '{"offset":0,"caught_up":true}'
+sh -c "echo \$\$ > '$dir/child'; exec sleep 300" &
+wait`)
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rig.relay.Run(ctx, "rpi") }()
+	eventually(t, 30*time.Second, "the transport child", func() bool {
+		_, err := os.Stat(filepath.Join(rig.dir, "child"))
+		return err == nil
+	})
+	child := relayPID(t, filepath.Join(rig.dir, "child"))
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err := os.Remove(filepath.Join(rig.st.Root(), "agents", "manager.json")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("relay kept the connection open with no live sender")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("relay ran until its context ended")
+	}
+	waitGone(t, child)
+	if got, err := os.ReadFile(filepath.Join(rig.dir, "tries")); err != nil || string(got) != "1\n" {
+		t.Fatalf("tries = %q, %v; want one connection", got, err)
+	}
+}
+
+type blockingHarness struct {
+	started chan struct{}
+	release chan struct{}
+	pushes  atomic.Int32
+}
+
+func (h *blockingHarness) Name() string          { return "block" }
+func (h *blockingHarness) QueuesWhileBusy() bool { return true }
+func (h *blockingHarness) Shims() []harness.Shim { return nil }
+func (h *blockingHarness) Check() error          { return nil }
+func (h *blockingHarness) Push(store.Agent, harness.Outgoing) error {
+	if h.pushes.Add(1) == 1 {
+		close(h.started)
+	}
+	<-h.release
+	return nil
+}
+
+func TestRelayDoesNotExitInTheMiddleOfADelivery(t *testing.T) {
+	setSenderCheckInterval(t, 100*time.Millisecond)
+	rig := newLogRig(t, `printf '{"offset":1,"envelope":%s}\n' "$(cat "$dir/envelope")"
+echo '{"offset":1,"caught_up":true}'
+sh -c "echo \$\$ > '$dir/child'; exec sleep 300" &
+wait`)
+	push := &blockingHarness{started: make(chan struct{}), release: make(chan struct{})}
+	rig.relay.Delivery.Harnesses = harness.Set{push}
+	rig.envelopeFor(t, "manager")
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid(), Harness: "block"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rig.relay.Run(ctx, "rpi") }()
+	select {
+	case <-push.started:
+	case <-time.After(30 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("the delivery did not start")
+	}
+	eventually(t, 30*time.Second, "the transport child", func() bool {
+		_, err := os.Stat(filepath.Join(rig.dir, "child"))
+		return err == nil
+	})
+	child := relayPID(t, filepath.Join(rig.dir, "child"))
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err := os.Remove(filepath.Join(rig.st.Root(), "agents", "manager.json")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("relay ended in the middle of a delivery: %v", err)
+	case <-time.After(time.Second):
+	}
+	if err := syscall.Kill(child, 0); err != nil {
+		t.Fatalf("relay ended the connection in the middle of a delivery: %v", err)
+	}
+	close(push.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("relay did not end after the delivery")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("relay ran until its context ended")
+	}
+	if got := push.pushes.Load(); got != 1 {
+		t.Fatalf("pushes = %d, want 1", got)
+	}
+	messages, err := rig.st.Messages("manager")
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("messages = %d, %v; want 1", len(messages), err)
+	}
+	waitGone(t, child)
+}
+
+func TestRelayWithNoLiveSenderSkipsTheReconnectDelay(t *testing.T) {
+	rig := newLogRig(t, `if [ "$n" = 5 ]; then
+	rm "$root/agents/manager.json"
+	: > "$dir/parked"
+fi
+echo 'ssh: refused' >&2
+exit 255`)
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rig.relay.Run(ctx, "rpi") }()
+	eventually(t, 30*time.Second, "the last sender to go", func() bool {
+		_, err := os.Stat(filepath.Join(rig.dir, "parked"))
+		return err == nil
+	})
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("relay waited out the reconnection delay with no live sender")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("relay ran until its context ended")
+	}
+}
