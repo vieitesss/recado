@@ -200,12 +200,17 @@ func writeStopDecision(w io.Writer, response harness.HookResponse, stored []stor
 	return err
 }
 
+func isDamaged(err error) bool {
+	var damaged *store.DamagedError
+	return errors.As(err, &damaged)
+}
+
 func (s *Service) refuseForeignAgent(agent store.Agent) error {
 	if agent.Harness == "" {
 		return nil
 	}
 	owner, err := s.Store.Lookup(agent.ID)
-	if errors.Is(err, store.ErrUnknownAgent) {
+	if errors.Is(err, store.ErrUnknownAgent) || isDamaged(err) {
 		return nil
 	}
 	if err != nil {
@@ -258,6 +263,12 @@ func (s *Service) register(agent store.Agent, goesOn bool) error {
 				return err
 			}
 		}
+	case isDamaged(err):
+		// A damaged entry is replaced like a missing one, and whatever was
+		// queued for its process returns to stored.
+		if err := s.Store.ReleaseQueued(agent.ID); err != nil {
+			return err
+		}
 	case !errors.Is(err, store.ErrUnknownAgent):
 		return err
 	}
@@ -273,7 +284,7 @@ func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent
 	if err == nil {
 		return nil
 	}
-	if !errors.Is(err, store.ErrUnknownAgent) {
+	if !errors.Is(err, store.ErrUnknownAgent) && !isDamaged(err) {
 		return err
 	}
 	if configure != nil {
@@ -288,6 +299,12 @@ func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent
 	defer release()
 	_, err = s.Store.Lookup(agent.ID)
 	if errors.Is(err, store.ErrUnknownAgent) {
+		return s.Store.Register(agent)
+	}
+	if isDamaged(err) {
+		if err := s.Store.ReleaseQueued(agent.ID); err != nil {
+			return err
+		}
 		return s.Store.Register(agent)
 	}
 	if err != nil {
