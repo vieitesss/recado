@@ -300,3 +300,32 @@ func TestPullDeliversOnceWhenAnAmbiguousNameBecomesUniqueWithinGrace(t *testing.
 		t.Fatalf("records = %+v, notices = %+v; want none", records, notices)
 	}
 }
+
+func TestPullMovesPastAnOverlongRecipientAfterGrace(t *testing.T) {
+	rig, fake := bossRig(t)
+	long := strings.Repeat("a", 300)
+	stuck := appendStreamMessageTo(t, rig.remote, "host", long, "stuck")
+	appendStreamMessageTo(t, rig.remote, "host", "boss", "next")
+
+	if _, err := rig.pull(t, t0); !errors.Is(err, store.ErrUnknownAgent) {
+		t.Fatalf("pull within grace = %v, want unknown agent", err)
+	}
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("pull after grace done=%v err=%v, want caught up", done, err)
+	}
+	if got := rig.bodies(t, bossID); !slices.Equal(got, []string{"next"}) {
+		t.Fatalf("boss got %q, want the message behind the overlong recipient", got)
+	}
+	records := rig.records(t)
+	if !slices.Equal(recordedIDs(records), []string{stuck.ID}) || !strings.Contains(records[0].Reason, "unknown agent") {
+		t.Fatalf("records = %+v, want %s with unknown agent", records, stuck.ID)
+	}
+	notices := rig.notices(t)
+	if len(notices) != 1 || notices[0].Kind != envelope.KindUndeliverable || !strings.Contains(notices[0].Body, "unknown agent") {
+		t.Fatalf("notices = %+v, want one undeliverable notice", notices)
+	}
+	if strings.Contains(notices[0].Body, rig.local.Root()) {
+		t.Fatalf("notice leaks a local path: %s", notices[0].Body)
+	}
+	nothingRepeated(t, rig, fake, 1, 1)
+}
