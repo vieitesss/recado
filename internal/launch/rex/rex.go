@@ -157,16 +157,16 @@ func (c *Client) WhoamiSession(ctx context.Context) (string, error) {
 // EnsureSession returns the session_id of the Rex session matching label (or id)
 // on server, creating it in cwd when missing.
 func (c *Client) EnsureSession(ctx context.Context, server, label, cwd string) (string, error) {
-	raw, err := c.run(ctx, server, "ls", "--json")
+	raw, stderr, err := c.runWithStderr(ctx, server, "ls", "--json")
 	if err != nil {
-		return "", fmt.Errorf("cannot find or create the remote Rex session '%s' on %s", label, server)
+		return "", ensureSessionError(label, server, stderr, raw, err)
 	}
 	if sid := findSessionID(raw, label); sid != "" {
 		return sid, nil
 	}
-	created, err := c.run(ctx, server, "new", label, "-c", cwd, "--json")
+	created, stderr, err := c.runWithStderr(ctx, server, "new", label, "-c", cwd, "--json")
 	if err != nil {
-		return "", fmt.Errorf("cannot find or create the remote Rex session '%s' on %s", label, server)
+		return "", ensureSessionError(label, server, stderr, created, err)
 	}
 	var payload struct {
 		SessionID string `json:"session_id"`
@@ -175,6 +175,17 @@ func (c *Client) EnsureSession(ctx context.Context, server, label, cwd string) (
 		return "", fmt.Errorf("cannot find or create the remote Rex session '%s' on %s", label, server)
 	}
 	return payload.SessionID, nil
+}
+
+func ensureSessionError(label, server, stderr string, stdout []byte, err error) error {
+	detail := strings.TrimSpace(stderr)
+	if detail == "" {
+		detail = strings.TrimSpace(string(stdout))
+	}
+	if detail == "" {
+		detail = err.Error()
+	}
+	return fmt.Errorf("cannot find or create the remote Rex session '%s' on %s: %s", label, server, detail)
 }
 
 func findSessionID(raw []byte, label string) string {
