@@ -7,6 +7,21 @@ import (
 	"testing"
 )
 
+func TestLaunchHelpDocumentsSession(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.run("launch", "--help")
+	if code != 0 {
+		t.Fatalf("launch --help exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stdout, "--session NAME")
+	assertContains(t, stdout, "works outside a Rex terminal")
+	assertContains(t, stdout, "REX_BLOCK identifies the caller's Rex terminal")
+	assertContains(t, stdout, "--session does not need REX_BLOCK or rex whoami")
+	if f.readLog("rex.log") != "" {
+		t.Fatalf("rex should not be called for --help")
+	}
+}
+
 func TestLaunchWithSessionLocal(t *testing.T) {
 	t.Run("creates new session in main checkout without REX_BLOCK", func(t *testing.T) {
 		f := newFixture(t)
