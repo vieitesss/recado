@@ -20,7 +20,8 @@ Usage:
       profile, and skills.
 
   recado subagent launch [--host HOST] [--stage STAGE [--axis AXIS]] --item ITEM [--cwd DIR]
-                  [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT] < BRIEF
+                  [--harness HARNESS] [--model ROLE|MODEL] [--effort EFFORT]
+                  [--file PATH ...] < BRIEF
       Build the prompt, open a Rex window in the caller's session, and print
       {"name", "window", "block", "report"} as JSON. The brief comes on stdin.
       --host runs the Subagent on a recado ssh machine HOST, or local, and
@@ -36,6 +37,10 @@ Usage:
       "fallback":{"from":"HARNESS/MODEL/EFFORT","to":...,"reason":...}.
       --axis is required by --stage review, and rejected otherwise.
       --cwd defaults to the current directory.
+      --file repeats; each regular file is checked (readable, at most 5 MB
+          total) before any Host or window is created. On a remote Host the
+          files are copied to the recado state directory under
+          files/<subagent-name>/ and listed in the prompt above the brief.
       --harness overrides the harness: pi, agy, claude, or opencode.
       --model takes a role (builder, writer, critic) to swap the whole profile,
           or a harness-appropriate model id (e.g. provider/model for pi/opencode,
@@ -88,11 +93,11 @@ Usage:
       Close the Subagent's Rex window, then stop the processes the window
       left running in its worktree (SIGINT, then SIGTERM after 3 seconds),
       printing every pid and command it stopped. Only that window's own process tree is stopped.
-      A remote Subagent closes through rex -S HOST, then its remote worktree and
-      branch are removed; removal is refused while the branch has commits not
-      in the local repo or the worktree has uncommitted changes. It does not
-      copy the report. recado://HOST/<name> is accepted for a known remote
-      Host; unknown hosts are rejected.
+      A remote Subagent closes through rex -S HOST, then its remote worktree,
+      branch and copied launch files are removed; removal is refused while the
+      branch has commits not in the local repo or the worktree has uncommitted
+      changes. It does not copy the report. recado://HOST/<name> is accepted
+      for a known remote Host; unknown hosts are rejected.
 
   recado subagent ls
       List every open Subagent on this machine, then every Host in machines.toml

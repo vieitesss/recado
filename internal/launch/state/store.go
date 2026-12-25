@@ -30,6 +30,7 @@ type Record struct {
 	Host         string    `json:"host"`
 	Report       string    `json:"report"`
 	RemoteReport string    `json:"remote_report,omitempty"`
+	RemoteFiles  string    `json:"remote_files,omitempty"`
 	Main         string    `json:"main,omitempty"`
 	Base         string    `json:"base,omitempty"`
 	LaunchTime   time.Time `json:"launch_time"`
