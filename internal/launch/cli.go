@@ -73,6 +73,22 @@ Usage:
       as a local branch of the same name, and copy its report back. A local
       Subagent says so and exits 0.
 
+  recado subagent check NAME|WINDOW [--base REF] [-- GATE COMMAND...]
+      Print the evidence a Manager needs to judge a Subagent's finished work:
+      the first 12 lines of its report, its commits and diff stat since the base
+      commit recorded at launch (or --base REF), any uncommitted files as a
+      warning, and the gate result. The gate is the command after --, run
+      directly with no shell in the Subagent's worktree, with no time limit;
+      Ctrl-C or SIGTERM stops it and its children. Without a command it prints
+      ` + "`gate: not run`" + `. A failed gate prints its exit code, the last 40 lines of
+      its combined output, and the path of the full log next to the report
+      (report path with .md replaced by -gate.log); only a failure keeps the log.
+      Exits non-zero when the gate fails or evidence is missing. A remote
+      Subagent is fetched first (updating its local branch and report), then
+      its commits and diff stat come from that local branch, while uncommitted
+      files and the gate run on its Host in the Subagent's worktree. Ctrl-C or
+      SIGTERM stops a remote gate and its children on the Host too.
+
   recado subagent close WINDOW|NAME|recado://HOST/.../<name>
       Close the Subagent's Rex window, then stop the processes the window
       left running in its worktree (SIGINT, then SIGTERM after 3 seconds),
@@ -128,6 +144,8 @@ func run(ctx context.Context, cmd string, args []string) (int, error) {
 		return 0, runWait(ctx, args, os.Stdout)
 	case "fetch":
 		return 0, runFetch(ctx, os.Stderr, args)
+	case "check":
+		return runCheck(ctx, args, os.Stdout, os.Stderr)
 	case "close":
 		return 0, runClose(ctx, os.Stderr, args)
 	case "ls":

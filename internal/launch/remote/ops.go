@@ -1,16 +1,21 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vieitesss/recado/internal/launch/machines"
 	"github.com/vieitesss/recado/internal/launch/shell"
+	"github.com/vieitesss/recado/internal/launch/ssh"
 	"github.com/vieitesss/recado/internal/launch/state"
 )
 
@@ -185,4 +190,162 @@ git -C "$1" branch -D "$3"`
 func (c Conn) DiscardCommand(wt string) (string, error) {
 	script := buildRemoteScript([]string{wt}, `git -C "$1" reset --hard HEAD && git -C "$1" clean -ffd`)
 	return "ssh " + shell.Quote(c.sshTarget) + " " + shell.Quote(script), nil
+}
+
+const gateExitMarker = "__RECADO_GATE_EXIT__"
+
+func posixScript(args []string, body string) string {
+	return "/bin/sh -c " + shell.Quote(buildRemoteScript(args, body))
+}
+
+// GateResult is the outcome of a gate command run on a Host.
+type GateResult struct {
+	ExitCode    int
+	Interrupted bool
+}
+
+// RunGate runs argv in dir on the Host with combined output written to out.
+// On ctx cancellation it stops the gate and its children on the Host before
+// returning Interrupted. A missing or unusable SSH session is an error, not a
+// gate failure.
+func (c Conn) RunGate(ctx context.Context, argv []string, dir string, out io.Writer) (GateResult, error) {
+	if len(argv) == 0 {
+		return GateResult{}, errors.New("gate command is empty")
+	}
+	token := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	args := make([]string, 0, 2+len(argv))
+	args = append(args, dir, token)
+	args = append(args, argv...)
+	const body = `dir="$1"; token="$2"; shift 2
+base="${TMPDIR:-/tmp}/recado-check-$token"
+pidfile="$base.pid"
+stopfile="$base.stop"
+if [ -e "$stopfile" ]; then rm -f "$stopfile"; exit 0; fi
+cd "$dir" || {
+  if [ -e "$stopfile" ]; then rm -f "$stopfile"; exit 0; fi
+  printf 'cannot enter worktree %s on host\n' "$dir" >&2
+  exit 1
+}
+printf '%s\n' "$$" > "$pidfile.tmp" && mv -f "$pidfile.tmp" "$pidfile" || {
+  rm -f "$pidfile.tmp"
+  if [ -e "$stopfile" ]; then rm -f "$stopfile"; exit 0; fi
+  printf 'cannot record gate process in %s\n' "$pidfile" >&2
+  exit 1
+}
+if [ -e "$stopfile" ]; then rm -f "$pidfile" "$stopfile"; exit 0; fi
+rc=0
+"$@" 2>&1 || rc=$?
+rm -f "$pidfile"
+printf '` + gateExitMarker + ` %s\n' "$rc" >&2
+exit 0`
+	script := posixScript(args, body)
+	cmd, err := ssh.Command(context.WithoutCancel(ctx), c.sshTarget, script)
+	if err != nil {
+		return GateResult{}, fmt.Errorf("ssh %s failed while running the gate: %w", c.host, err)
+	}
+	cmd.Stdout = out
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		return GateResult{}, fmt.Errorf("ssh %s failed while running the gate: %w", c.host, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case waitErr := <-done:
+		return c.parseGateResult(waitErr, errBuf.String())
+	case <-ctx.Done():
+		select {
+		case waitErr := <-done:
+			return c.parseGateResult(waitErr, errBuf.String())
+		default:
+		}
+		stopErr := c.stopGate(token)
+		if stopErr != nil {
+			_ = cmd.Process.Kill()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+			}
+			return GateResult{}, fmt.Errorf("ssh %s failed while stopping the gate; the gate may still be running on %s: %w", c.host, c.host, stopErr)
+		}
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			_ = cmd.Process.Kill()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+			}
+			return GateResult{}, fmt.Errorf("ssh %s timed out waiting for the gate to stop; the gate may still be running on %s", c.host, c.host)
+		}
+		return GateResult{Interrupted: true}, nil
+	}
+}
+
+func (c Conn) parseGateResult(waitErr error, stderr string) (GateResult, error) {
+	for _, line := range strings.Split(stderr, "\n") {
+		if rest, ok := strings.CutPrefix(line, gateExitMarker+" "); ok {
+			code, err := strconv.Atoi(strings.TrimSpace(rest))
+			if err == nil && code >= 0 && code <= 255 {
+				return GateResult{ExitCode: code}, nil
+			}
+		}
+	}
+	msg := strings.TrimSpace(stderr)
+	if msg == "" && waitErr != nil {
+		msg = waitErr.Error()
+	}
+	if msg == "" {
+		msg = "gate exit status was not reported"
+	}
+	return GateResult{}, fmt.Errorf("ssh %s failed while running the gate: %s; the gate may still be running on %s", c.host, msg, c.host)
+}
+
+func (c Conn) stopGate(token string) error {
+	const body = `base="${TMPDIR:-/tmp}/recado-check-$1"
+pidfile="$base.pid"
+stopfile="$base.stop"
+: > "$stopfile" || { printf 'cannot record gate stop in %s\n' "$stopfile" >&2; exit 1; }
+i=0
+while [ ! -s "$pidfile" ] && [ -e "$stopfile" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i + 1)); done
+if [ ! -e "$stopfile" ]; then rm -f "$pidfile.tmp"; exit 0; fi
+if [ ! -s "$pidfile" ]; then rm -f "$pidfile.tmp"; exit 0; fi
+root=$(cat "$pidfile" 2>/dev/null) || root=
+case $root in
+  ''|*[!0-9]*) rm -f "$pidfile" "$pidfile.tmp" "$stopfile"; exit 0 ;;
+esac
+tree() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
+    { parent[$1] = $2; list[++n] = $1 }
+    END {
+      tree[root] = 1
+      changed = 1
+      while (changed) {
+        changed = 0
+        for (i = 1; i <= n; i++) {
+          p = list[i]
+          if (!(p in tree) && (parent[p] in tree)) { tree[p] = 1; changed = 1 }
+        }
+      }
+      for (p in tree) printf "%s ", p
+    }'
+}
+kill -STOP "$root" 2>/dev/null || true
+pids=$(tree "$root")
+if [ -n "$pids" ]; then kill -STOP $pids 2>/dev/null || true; fi
+pids="$pids $(tree "$root")"
+kill -STOP $pids 2>/dev/null || true
+kill -TERM $pids 2>/dev/null || true
+kill -CONT $pids 2>/dev/null || true
+sleep 0.2
+kill -KILL $pids 2>/dev/null || true
+rm -f "$pidfile" "$pidfile.tmp" "$stopfile"
+exit 0`
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := runRemoteScriptText(ctx, c.sshTarget, nil, posixScript([]string{token}, body))
+	return err
 }
