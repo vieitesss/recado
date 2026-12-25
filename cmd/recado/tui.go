@@ -16,7 +16,7 @@ func (a *app) newTuiCmd() *cobra.Command {
 		Short: "Watch the live agents on this machine",
 		Long: `Watch the live agents on this machine in a read-only terminal view.
 
-Agents waiting on the owner come first, with idle Subagents nested under the
+Agents waiting on the owner come first, with Subagents nested under the
 agent that launched them. Up/down and j/k select, r refreshes and q, esc or
 ctrl+c quits. The view needs a terminal on stdin and stdout.`,
 		Args: cobra.NoArgs,
