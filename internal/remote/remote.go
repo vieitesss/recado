@@ -30,6 +30,10 @@ type Client struct {
 }
 
 func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
+	return c.commandContext(context.Background(), machineName, args...)
+}
+
+func (c Client) commandContext(ctx context.Context, machineName string, args ...string) (*exec.Cmd, error) {
 	if c.Machines == nil {
 		return nil, fmt.Errorf("machine registry not configured")
 	}
@@ -43,7 +47,7 @@ func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
 	}
 	argv := append(append([]string{}, prefix[1:]...), "recado")
 	argv = append(argv, args...)
-	return exec.Command(prefix[0], argv...), nil
+	return exec.CommandContext(ctx, prefix[0], argv...), nil
 }
 
 func run(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool) ([]byte, error) {
@@ -187,263 +191,191 @@ func (s *Stream) Close() {
 
 // oldFlagRejection is what a recado that predates the outbox --attachments
 // flag prints before exiting 2.
-var oldFlagRejection = []string{
-	"unknown flag: --attachments",
-	"recado: unknown flag: --attachments",
+var oldFlagRejection = []string{"unknown flag: --attachments", "recado: unknown flag: --attachments"}
+
+// stderrQuiet is how long stderr waits with no new output before it is passed
+// on, so a slow connection still logs what it printed while it runs.
+const stderrQuiet = 500 * time.Millisecond
+
+// heldStderr holds stderr while it could be a rejected old-flag attempt, and
+// passes it on once stdout has produced something, the command stopped, or it
+// has been quiet long enough to be a slow connection.
+type heldStderr struct {
+	mu       sync.Mutex
+	out      io.Writer
+	buf      bytes.Buffer
+	released bool
+	found    bool
+	timer    *time.Timer
 }
 
-// stderrGuard holds back stderr that could be the old flag rejection until the
-// process either proves it is that rejection or prints anything else.
-type stderrGuard struct {
-	target io.Writer
-	hold   bool
-	mu     sync.Mutex
-	buf    []byte
-	done   bool
-}
-
-func (g *stderrGuard) Write(p []byte) (int, error) {
-	if !g.hold {
-		return g.target.Write(p)
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.done {
-		_, err := g.target.Write(p)
-		return len(p), err
-	}
-	g.buf = append(g.buf, p...)
-	if couldBeOldFlagRejection(g.buf) {
-		return len(p), nil
-	}
-	_, err := g.target.Write(g.buf)
-	g.buf = nil
-	g.done = true
-	return len(p), err
-}
-
-func couldBeOldFlagRejection(buf []byte) bool {
-	trimmed := bytes.TrimRight(buf, "\r\n")
-	for _, want := range oldFlagRejection {
-		if bytes.HasPrefix([]byte(want), trimmed) {
-			return true
+func oldFlagLine(p []byte) bool {
+	for _, line := range bytes.Split(p, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		for _, want := range oldFlagRejection {
+			if string(line) == want {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func (g *stderrGuard) commit() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.done {
-		return
+func (h *heldStderr) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.released {
+		if oldFlagLine(p) {
+			h.found = true
+		}
+		return h.out.Write(p)
 	}
-	g.done = true
-	if len(g.buf) > 0 {
-		_, _ = g.target.Write(g.buf)
-		g.buf = nil
+	h.buf.Write(p)
+	if h.timer == nil {
+		h.timer = time.AfterFunc(stderrQuiet, h.quiet)
+	} else {
+		h.timer.Reset(stderrQuiet)
+	}
+	return len(p), nil
+}
+
+func (h *heldStderr) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.timer != nil {
+		h.timer.Stop()
+		h.timer = nil
+	}
+	if !h.released {
+		h.released = true
+		_, _ = h.out.Write(h.buf.Bytes())
+		h.buf = bytes.Buffer{}
 	}
 }
 
-func (g *stderrGuard) isOldFlagRejection(waitErr error) bool {
+func (h *heldStderr) quiet() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.timer = nil
+	if oldFlagLine(h.buf.Bytes()) {
+		return
+	}
+	h.released = true
+	_, _ = h.out.Write(h.buf.Bytes())
+	h.buf = bytes.Buffer{}
+}
+
+func (h *heldStderr) oldFlag(err error) bool {
 	var exit *exec.ExitError
-	if !errors.As(waitErr, &exit) || exit.ExitCode() != 2 {
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
 		return false
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.done {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.timer != nil {
+		h.timer.Stop()
+		h.timer = nil
+	}
+	if !h.released {
+		h.found = oldFlagLine(h.buf.Bytes())
+	}
+	if !h.found {
 		return false
 	}
-	msg := string(bytes.TrimRight(g.buf, "\r\n"))
-	for _, want := range oldFlagRejection {
-		if msg == want {
-			g.done = true
-			g.buf = nil
-			return true
-		}
-	}
-	return false
+	h.released, h.found = true, true
+	h.buf = bytes.Buffer{}
+	return true
 }
 
-// streamProcess is one launched outbox command and its stderr.
-type streamProcess struct {
-	cmd             *exec.Cmd
-	stdout          *os.File
-	stderr          *stderrGuard
-	withAttachments bool
-	done            chan struct{}
-	waitErr         error
+type releaseOnWrite struct {
+	w    io.Writer
+	held *heldStderr
 }
 
-func (p *streamProcess) kill() {
-	select {
-	case <-p.done:
-		return
-	default:
-		_ = p.cmd.Process.Kill()
+func (r *releaseOnWrite) Write(p []byte) (int, error) {
+	if r.held != nil {
+		r.held.release()
+		r.held = nil
 	}
-}
-
-// processStream streams a remote outbox; when an older recado rejects
-// --attachments, it retries once without the flag within the same pull.
-type processStream struct {
-	ctx     context.Context
-	client  Client
-	machine string
-	names   []string
-	after   int64
-	stderr  io.Writer
-	mu      sync.Mutex
-	proc    *streamProcess
-	closed  bool
-	stop    func() bool
-}
-
-func (p *processStream) start(withAttachments bool) (*streamProcess, error) {
-	args := []string{"outbox", "--follow"}
-	if withAttachments {
-		args = append(args, "--attachments")
-	}
-	for _, name := range p.names {
-		args = append(args, "--host", name)
-	}
-	cmd, err := p.client.command(p.machine, append(args, "--after", strconv.FormatInt(p.after, 10), "--json")...)
-	if err != nil {
-		return nil, err
-	}
-	stdout, writeEnd, err := os.Pipe()
-	if err != nil {
-		return nil, err
-	}
-	guard := &stderrGuard{target: p.stderr, hold: withAttachments}
-	cmd.Stdout = writeEnd
-	cmd.Stderr = guard
-	cmd.WaitDelay = streamWaitDelay
-	if err := cmd.Start(); err != nil {
-		_ = stdout.Close()
-		_ = writeEnd.Close()
-		return nil, err
-	}
-	_ = writeEnd.Close()
-	proc := &streamProcess{
-		cmd: cmd, stdout: stdout, stderr: guard,
-		withAttachments: withAttachments, done: make(chan struct{}),
-	}
-	go func() {
-		proc.waitErr = cmd.Wait()
-		close(proc.done)
-	}()
-	return proc, nil
-}
-
-func (p *processStream) killCurrent() {
-	p.mu.Lock()
-	proc := p.proc
-	p.mu.Unlock()
-	if proc != nil {
-		proc.kill()
-	}
-}
-
-// Read reads stdout, transparently falling back once to an outbox command
-// without --attachments when the remote recado rejects only that flag.
-func (p *processStream) Read(b []byte) (int, error) {
-	for {
-		p.mu.Lock()
-		if p.closed {
-			p.mu.Unlock()
-			return 0, io.ErrClosedPipe
-		}
-		proc := p.proc
-		p.mu.Unlock()
-		if proc == nil {
-			return 0, io.EOF
-		}
-		n, err := proc.stdout.Read(b)
-		if n > 0 {
-			proc.stderr.commit()
-			return n, err
-		}
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, io.EOF) {
-			proc.stderr.commit()
-			return 0, err
-		}
-		<-proc.done
-		if proc.withAttachments && p.ctx.Err() == nil && proc.stderr.isOldFlagRejection(proc.waitErr) {
-			_ = proc.stdout.Close()
-			next, startErr := p.start(false)
-			if startErr != nil {
-				return 0, startErr
-			}
-			if p.ctx.Err() != nil {
-				next.kill()
-				<-next.done
-				_ = next.stdout.Close()
-				return 0, io.EOF
-			}
-			p.mu.Lock()
-			if p.closed {
-				p.mu.Unlock()
-				next.kill()
-				<-next.done
-				_ = next.stdout.Close()
-				return 0, io.EOF
-			}
-			p.proc = next
-			p.mu.Unlock()
-			continue
-		}
-		proc.stderr.commit()
-		_ = proc.stdout.Close()
-		return 0, io.EOF
-	}
-}
-
-func (p *processStream) Close() error {
-	p.close()
-	return nil
-}
-
-func (p *processStream) close() {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return
-	}
-	p.closed = true
-	proc := p.proc
-	stop := p.stop
-	p.mu.Unlock()
-	if stop != nil {
-		stop()
-	}
-	if proc != nil {
-		proc.kill()
-		<-proc.done
-		_ = proc.stdout.Close()
-	}
+	return r.w.Write(p)
 }
 
 // OutboxStream starts recado outbox --follow on machine for the Upstream
 // names this machine goes by, streaming JSON frames from stdout and writing
 // remote stderr to stderr. The last name wins on a remote recado that reads
-// only one --host, so callers put the installation id last.
+// only one --host, so callers put the installation id last. When an older
+// recado rejects --attachments, it retries once without the flag.
 func (c Client) OutboxStream(ctx context.Context, machineName string, names []string, after int64, stderr io.Writer) (*Stream, error) {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	p := &processStream{ctx: ctx, client: c, machine: machineName, names: names, after: after, stderr: stderr}
-	proc, err := p.start(true)
+	ctx, cancel := context.WithCancel(ctx)
+	start := func(withAttachments bool) (*exec.Cmd, *os.File, *heldStderr, error) {
+		args := []string{"outbox", "--follow"}
+		if withAttachments {
+			args = append(args, "--attachments")
+		}
+		for _, name := range names {
+			args = append(args, "--host", name)
+		}
+		cmd, err := c.commandContext(ctx, machineName, append(args, "--after", strconv.FormatInt(after, 10), "--json")...)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		out, writeEnd, err := os.Pipe()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		cmd.Stderr, cmd.Stdout, cmd.WaitDelay = stderr, writeEnd, streamWaitDelay
+		var held *heldStderr
+		if withAttachments {
+			held = &heldStderr{out: stderr}
+			cmd.Stderr = held
+		}
+		if err := cmd.Start(); err != nil {
+			_ = out.Close()
+			_ = writeEnd.Close()
+			return nil, nil, nil, err
+		}
+		_ = writeEnd.Close()
+		return cmd, out, held, nil
+	}
+	cmd, stdout, held, err := start(true)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	p.proc = proc
-	p.stop = context.AfterFunc(ctx, p.killCurrent)
-	return &Stream{Stdout: p, close: p.close}, nil
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	stopCtx := context.AfterFunc(ctx, func() { _ = pw.Close() })
+	go func() {
+		defer stopCtx()
+		defer cancel()
+		defer close(done)
+		defer pw.Close()
+		for {
+			n, copyErr := io.Copy(&releaseOnWrite{w: pw, held: held}, stdout)
+			_ = stdout.Close()
+			waitErr := cmd.Wait()
+			if held != nil && n == 0 && held.oldFlag(waitErr) {
+				nextCmd, nextOut, _, err := start(false)
+				if err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+				cmd, stdout, held = nextCmd, nextOut, nil
+				continue
+			}
+			if held != nil {
+				held.release()
+			}
+			if copyErr != nil {
+				_ = pw.CloseWithError(copyErr)
+			}
+			return
+		}
+	}()
+	return &Stream{Stdout: pr, close: func() { cancel(); _ = pw.Close(); <-done }}, nil
 }
 
 // Agents runs `recado agents --json` on machine, with --all when withGone, and
