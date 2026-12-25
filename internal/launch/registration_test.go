@@ -285,7 +285,8 @@ fi`, callsFile, callsFile, callsFile)
 
 func TestLaunchRegistrationTimeoutAfterSuccessWarnsUnregistered(t *testing.T) {
 	f := newFixture(t)
-	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "80")
+	f.setEnv("SUBAGENT_POLL_MS", "50")
+	f.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "2000")
 	callsFile := filepath.Join(f.root, "slow-after-success-calls")
 	body := fmt.Sprintf(`
 if [ "${1:-}" = "agents" ]; then
@@ -307,8 +308,8 @@ fi`, callsFile, callsFile, callsFile)
 		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
 	}
 	parseLaunchJSON(t, stdout)
-	if elapsed < 50*time.Millisecond || elapsed > 10*time.Second {
-		t.Fatalf("launch took %s, want near 80ms registration timeout", elapsed)
+	if elapsed < 1500*time.Millisecond || elapsed > 10*time.Second {
+		t.Fatalf("launch took %s, want near 2000ms registration timeout", elapsed)
 	}
 	// An earlier call succeeded without finding the agent.
 	assertContains(t, stderr, "hasn't registered with recado")
