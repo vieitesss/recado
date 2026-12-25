@@ -83,6 +83,7 @@ type launchOptions struct {
 	model   stringFlag
 	effort  stringFlag
 	host    stringFlag
+	session stringFlag
 	files   stringListFlag
 }
 
@@ -139,6 +140,7 @@ func parseLaunchArgs(args []string) (launchOptions, bool, error) {
 	fs.Var(&opts.model, "model", "")
 	fs.Var(&opts.effort, "effort", "")
 	fs.Var(&opts.host, "host", "")
+	fs.Var(&opts.session, "session", "")
 	fs.Var(&opts.files, "file", "")
 
 	if err := fs.Parse(args); err != nil {
@@ -215,7 +217,7 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		rec.Base = commit
 	}
 
-	target := remote.Open(rec.Host, localCWD, localMain)
+	target := remote.Open(rec.Host, localCWD, localMain, opts.session.val)
 	if err := target.ValidateLocal(stageEntry.Skills); err != nil {
 		return err
 	}

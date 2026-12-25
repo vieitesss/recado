@@ -28,6 +28,7 @@ type remoteTarget struct {
 	Conn
 	localCWD    string
 	localMain   string
+	sessionName string
 	repoRel     string
 	headCommit  string
 	baseCommits []string
@@ -120,7 +121,11 @@ func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name 
 	if err != nil {
 		return Prepared{}, err
 	}
-	session, err := rexClient.EnsureSession(ctx, r.host, "subagents", r.remoteHome)
+	label := r.sessionName
+	if label == "" {
+		label = "subagents"
+	}
+	session, err := rexClient.EnsureSession(ctx, r.host, label, r.remoteHome)
 	if err != nil {
 		return Prepared{}, err
 	}
