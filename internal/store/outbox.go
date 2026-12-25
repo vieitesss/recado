@@ -2,6 +2,8 @@ package store
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -9,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/vieitesss/recado/internal/envelope"
 )
@@ -111,12 +115,13 @@ func (s *Store) ReadOutbox(after int64, names []string) (OutboxBatch, error) {
 		}
 		start := batch.End
 		batch.End += int64(len(line))
-		env, err := envelope.Decode(line)
-		if err != nil {
-			return failed, fmt.Errorf("outbox at %d: %w", start, err)
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
 		}
-		if !env.To.Upstream {
-			return failed, fmt.Errorf("invalid outbox recipient %q", env.To)
+		env, err := decodeOutboxRecord(line)
+		if err != nil {
+			s.warnDamaged(f, start, err)
+			continue
 		}
 		if !slices.Contains(names, env.To.Machine) {
 			if batch.Others == nil {
@@ -130,42 +135,150 @@ func (s *Store) ReadOutbox(after int64, names []string) (OutboxBatch, error) {
 	}
 }
 
+func decodeOutboxRecord(line []byte) (envelope.Envelope, error) {
+	env, err := envelope.Decode(line)
+	if err != nil {
+		return envelope.Envelope{}, err
+	}
+	if !env.To.Upstream {
+		return envelope.Envelope{}, fmt.Errorf("invalid outbox recipient %q", env.To)
+	}
+	return env, nil
+}
+
+// SetOutboxWarning makes s write one line to w for each damaged outbox record
+// it skips while reading the outbox.
+func (s *Store) SetOutboxWarning(w io.Writer) {
+	if w == nil {
+		outboxWarners.Delete(s)
+		return
+	}
+	outboxWarners.Store(s, w)
+}
+
+var outboxWarners sync.Map // *Store -> io.Writer
+
+func (s *Store) warnDamaged(f *os.File, offset int64, cause error) {
+	w, ok := outboxWarners.Load(s)
+	if !ok {
+		return
+	}
+	line, err := lineNumberAt(f, offset)
+	if err != nil {
+		line = 0
+	}
+	fmt.Fprintf(w.(io.Writer), "warning: outbox.jsonl line %d at byte %d: skipping damaged record: %v\n", line, offset, cause)
+}
+
+func lineNumberAt(f *os.File, offset int64) (int, error) {
+	n := 1
+	buf := make([]byte, 32<<10)
+	for at := int64(0); at < offset; {
+		want := int64(len(buf))
+		if left := offset - at; left < want {
+			want = left
+		}
+		got, err := f.ReadAt(buf[:want], at)
+		if got > 0 {
+			n += bytes.Count(buf[:got], []byte{'\n'})
+			at += int64(got)
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if got == 0 {
+			break
+		}
+	}
+	return n, nil
+}
+
+// outboxFingerprint is the cached fingerprint of the outbox bytes through its
+// first readable record. It fits in Store.outboxCachedInfo without adding
+// fields to Store.
+type outboxFingerprint struct {
+	sum   [32]byte
+	n     int64
+	found bool
+}
+
+func (outboxFingerprint) Name() string       { return "outbox.jsonl" }
+func (f outboxFingerprint) Size() int64      { return f.n }
+func (outboxFingerprint) Mode() os.FileMode  { return 0 }
+func (outboxFingerprint) ModTime() time.Time { return time.Time{} }
+func (outboxFingerprint) IsDir() bool        { return false }
+func (outboxFingerprint) Sys() any           { return nil }
+
 // cachedOutboxID returns the outbox id for f, reusing the last decoded id
-// while the outbox file is unchanged. An idle poll only stats the file.
+// while the bytes of its first readable record are unchanged.
 func (s *Store) cachedOutboxID(f *os.File, info os.FileInfo) (string, error) {
 	s.outboxMu.Lock()
 	defer s.outboxMu.Unlock()
-	if s.outboxCachedInfo != nil && os.SameFile(s.outboxCachedInfo, info) &&
-		s.outboxCachedInfo.Size() == info.Size() &&
-		s.outboxCachedInfo.ModTime().Equal(info.ModTime()) {
-		return s.outboxCachedID, nil
+	if fp, ok := s.outboxCachedInfo.(outboxFingerprint); ok {
+		if fp.found || info.Size() == fp.n {
+			sum, n, err := hashPrefix(f, fp.n)
+			if err == nil && n == fp.n && sum == fp.sum {
+				return s.outboxCachedID, nil
+			}
+		}
 	}
 	if s.outboxRead != nil {
 		s.outboxRead()
 	}
-	id, err := outboxID(f)
+	id, n, found, sum, err := outboxScan(f)
 	if err != nil {
 		return "", err
 	}
-	s.outboxCachedInfo = info
+	s.outboxCachedInfo = outboxFingerprint{sum: sum, n: n, found: found}
 	s.outboxCachedID = id
 	return id, nil
 }
 
-// outboxID names the outbox in f: the envelope id of its first complete record,
-// whichever name that record is for. It is empty when there is none; reading a
-// damaged record from the start fails anyway.
-func outboxID(f *os.File) (string, error) {
-	line, err := bufio.NewReader(io.NewSectionReader(f, 0, math.MaxInt64)).ReadBytes('\n')
-	if errors.Is(err, io.EOF) {
-		return "", nil
+func hashPrefix(f *os.File, n int64) ([32]byte, int64, error) {
+	h := sha256.New()
+	var got int64
+	if n > 0 {
+		copied, err := io.Copy(h, io.NewSectionReader(f, 0, n))
+		if err != nil {
+			return [32]byte{}, 0, err
+		}
+		got = copied
 	}
-	if err != nil {
-		return "", err
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum, got, nil
+}
+
+// outboxScan names the outbox in f: the envelope id of its first readable
+// complete record, whichever name that record is for. It also fingerprints the
+// bytes through that record, so unchanged polls need no decode. A file with no
+// readable record has an empty id and is fingerprinted through its end.
+func outboxScan(f *os.File) (id string, n int64, found bool, sum [32]byte, err error) {
+	h := sha256.New()
+	r := bufio.NewReader(io.NewSectionReader(f, 0, math.MaxInt64))
+	for {
+		line, rerr := r.ReadBytes('\n')
+		if errors.Is(rerr, io.EOF) {
+			if len(line) > 0 {
+				h.Write(line)
+				n += int64(len(line))
+			}
+			copy(sum[:], h.Sum(nil))
+			return "", n, false, sum, nil
+		}
+		if rerr != nil {
+			return "", 0, false, [32]byte{}, rerr
+		}
+		h.Write(line)
+		n += int64(len(line))
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		env, derr := decodeOutboxRecord(line)
+		if derr != nil {
+			continue
+		}
+		copy(sum[:], h.Sum(nil))
+		return env.ID, n, true, sum, nil
 	}
-	env, err := envelope.Decode(line)
-	if err != nil {
-		return "", nil
-	}
-	return env.ID, nil
 }
