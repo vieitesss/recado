@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/machine"
@@ -390,4 +391,38 @@ func TestPullDeliversToADamagedRecipientRepairedWithinGrace(t *testing.T) {
 		t.Fatalf("records = %+v, notices = %+v; want none", records, notices)
 	}
 	nothingRepeated(t, rig, fake, 2, 0)
+}
+
+func TestPullKeepsBlockingOnAnErrorThatIsNotAnUnresolvedRecipient(t *testing.T) {
+	rig := newPullRig(t)
+	if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	upstream, err := addr.Parse("recado+upstream://host/manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid, err := envelope.New(addr.Address{Machine: "other", Agent: "worker"}, upstream, envelope.KindMessage, "bad", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.remote.AppendOutbox(invalid); err != nil {
+		t.Fatal(err)
+	}
+	appendStreamMessageTo(t, rig.remote, "host", "manager", "behind")
+
+	for _, at := range []time.Time{t0, t0.Add(undeliverableGrace), t0.Add(time.Hour)} {
+		if _, err := rig.pull(t, at); err == nil || !strings.Contains(err.Error(), "invalid remote sender") {
+			t.Fatalf("pull at %v = %v, want the invalid remote sender error", at.Sub(t0), err)
+		}
+	}
+	if got := rig.bodies(t, "manager"); got != nil {
+		t.Fatalf("manager got %q behind a non-unresolved failure", got)
+	}
+	if rig.cursor != 0 {
+		t.Fatalf("cursor = %d, want it still at 0", rig.cursor)
+	}
+	if records, notices := rig.records(t), rig.notices(t); records != nil || notices != nil {
+		t.Fatalf("records = %+v, notices = %+v; want none", records, notices)
+	}
 }
