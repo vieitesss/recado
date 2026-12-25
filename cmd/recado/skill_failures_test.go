@@ -193,9 +193,16 @@ func TestPlainSkillPrintsTheGuide(t *testing.T) {
 	}
 }
 
+func TestSkillSubagentsPrintsTheGuide(t *testing.T) {
+	a, _ := newTestApp(t, true)
+	if out := mustExec(t, a, "", "skill", "subagents"); out != skill.SubagentsGuide {
+		t.Errorf("skill subagents printed %d bytes, want the guide's %d", len(out), len(skill.SubagentsGuide))
+	}
+}
+
 func TestSkillUsageErrorsExit2(t *testing.T) {
 	a, _ := claudeApp(t)
-	for _, command := range []string{"setup", "status", "remove"} {
+	for _, command := range []string{"setup", "status", "remove", "subagents"} {
 		if _, err := exec(t, a, "", "skill", command, "extra"); exitCode(err) != 2 {
 			t.Errorf("skill %s extra: %v, exits %d, want 2", command, err, exitCode(err))
 		}
