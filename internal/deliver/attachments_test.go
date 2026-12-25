@@ -533,22 +533,49 @@ func TestMessagesWithoutAttachmentBytesSkipTheFilesLock(t *testing.T) {
 	}
 }
 
-func TestAttachmentsToUpstreamAreRejectedBeforeOutbox(t *testing.T) {
+func TestAttachmentsToUpstreamTravelInOutbox(t *testing.T) {
 	f := setup(t, false)
 	to, err := addr.Parse("recado+upstream://host/agent")
 	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "x.txt")
+	if err := os.WriteFile(source, []byte("payload"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	env, err := envelope.New(addr.Local("asker"), to, envelope.KindMessage, "hi", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.Attachments = []envelope.Attachment{{Name: "x.txt", Path: "/tmp/x.txt", Data: []byte("x")}}
-	if _, err := f.svc.Deliver(env); err == nil || !strings.Contains(err.Error(), "Upstream") {
-		t.Fatalf("Deliver = %v, want clear Upstream rejection", err)
+	env.Attachments = []envelope.Attachment{{Name: "x.txt", Path: source, Data: []byte("payload")}}
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatalf("Deliver = %v, want attachments stored in the outbox", err)
 	}
-	if _, err := os.Stat(filepath.Join(f.st.Root(), "outbox.jsonl")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected send wrote outbox: err=%v", err)
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := f.st.ReadOutbox(0, []string{"host"})
+	if err != nil || len(batch.Records) != 1 {
+		t.Fatalf("outbox records = %+v, err = %v", batch.Records, err)
+	}
+	record := batch.Records[0].Envelope
+	if record.V != envelope.Version || len(record.Attachments) != 1 {
+		t.Fatalf("outbox envelope v=%d attachments=%+v", record.V, record.Attachments)
+	}
+	got := record.Attachments[0]
+	if got.Name != "x.txt" || string(got.Data) != "payload" || got.Path != "" {
+		t.Fatalf("outbox attachment = %+v, want name and bytes without the local path", got)
+	}
+	raw, err := os.ReadFile(filepath.Join(f.st.Root(), "outbox.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), source) || strings.Contains(string(raw), `"path"`) {
+		t.Fatalf("outbox leaked the local path: %s", raw)
+	}
+	if _, err := os.Stat(filepath.Join(f.st.Root(), "files")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("upstream send created files directory: err=%v", err)
 	}
 
 	f.register(t, "worker", deadPID, "")
@@ -563,10 +590,34 @@ func TestAttachmentsToUpstreamAreRejectedBeforeOutbox(t *testing.T) {
 	if _, err := f.svc.Deliver(question); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.Reply(addr.Local("worker"), question.ID, "answer", envelope.Attachment{Name: "x.txt", Path: "/tmp/x.txt", Data: []byte("x")}); err == nil || !strings.Contains(err.Error(), "Upstream") {
-		t.Fatalf("Reply = %v, want clear Upstream rejection", err)
+	if _, err := f.svc.Reply(addr.Local("worker"), question.ID, "answer", envelope.Attachment{Name: "x.txt", Path: source, Data: []byte("reply")}); err != nil {
+		t.Fatalf("Reply = %v, want attachment stored in the outbox", err)
 	}
-	if _, err := os.Stat(filepath.Join(f.st.Root(), "outbox.jsonl")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected reply wrote outbox: err=%v", err)
+	batch, err = f.st.ReadOutbox(0, []string{"host"})
+	if err != nil || len(batch.Records) != 2 {
+		t.Fatalf("outbox records = %+v, err = %v", batch.Records, err)
+	}
+	reply := batch.Records[1].Envelope
+	if len(reply.Attachments) != 1 || reply.Attachments[0].Name != "x.txt" || string(reply.Attachments[0].Data) != "reply" || reply.Attachments[0].Path != "" {
+		t.Fatalf("reply attachment = %+v, want name and bytes without path", reply.Attachments)
+	}
+
+	plain, err := envelope.New(addr.Local("asker"), to, envelope.KindMessage, "no files", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Deliver(plain); err != nil {
+		t.Fatal(err)
+	}
+	line, err := plain.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(filepath.Join(f.st.Root(), "outbox.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(raw), string(line)) {
+		t.Fatalf("record without files = %s, want byte-for-byte %s", raw, line)
 	}
 }
