@@ -103,6 +103,23 @@ type switchbed struct {
 	env            []string
 }
 
+// writeExecutable writes a binary or script the tests will execute. Holding
+// ForkLock for reading keeps a parallel test's fork from inheriting the write
+// descriptor until exec, which would make executing the file fail ETXTBSY.
+func writeExecutable(path string, data []byte, mode os.FileMode) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func newSwitchbed(t *testing.T) *switchbed {
 	t.Helper()
 	dir := t.TempDir()
@@ -121,7 +138,7 @@ func newSwitchbed(t *testing.T) *switchbed {
 		if err := os.MkdirAll(filepath.Dir(*path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(*path, code, 0o700); err != nil {
+		if err := writeExecutable(*path, code, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -139,7 +156,7 @@ shift 2
 unset RECADO_STATE_DIR
 exec %q "$@"
 `, filepath.Join(dir, "remote"), built)
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o700); err != nil {
+	if err := writeExecutable(filepath.Join(dir, "ssh"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	b.env = append(hermeticEnv(),

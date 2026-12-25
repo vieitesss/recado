@@ -42,7 +42,7 @@ shift 2
 unset RECADO_STATE_DIR
 exec %q "$@"
 `, shellQuote(marker), filepath.Join(dir, "remote"), builtRecado(b.t))
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o700); err != nil {
+	if err := writeExecutable(filepath.Join(dir, "ssh"), []byte(script), 0o700); err != nil {
 		b.t.Fatal(err)
 	}
 }
