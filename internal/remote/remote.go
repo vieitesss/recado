@@ -44,11 +44,7 @@ func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
 	return exec.Command(prefix[0], argv...), nil
 }
 
-func run(machineName string, cmd *exec.Cmd, stdin []byte) ([]byte, error) {
-	return runWith(machineName, cmd, stdin, false)
-}
-
-func runWith(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool) ([]byte, error) {
+func run(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool) ([]byte, error) {
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -141,7 +137,7 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 	if err != nil {
 		return Delivered{}, err
 	}
-	out, err := runWith(machineName, cmd, line, hasAttachments)
+	out, err := run(machineName, cmd, line, hasAttachments)
 	if err != nil {
 		return Delivered{}, err
 	}
@@ -227,7 +223,7 @@ func (c Client) Agents(machineName string, withGone bool, out any) error {
 	if err != nil {
 		return err
 	}
-	data, err := run(machineName, cmd, nil)
+	data, err := run(machineName, cmd, nil, false)
 	if err != nil {
 		return err
 	}
