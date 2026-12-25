@@ -112,7 +112,8 @@ func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name 
 	if err != nil {
 		return Prepared{}, err
 	}
-	if err := r.runMiseAndSetup(ctx); err != nil {
+	recadoAttachesReport, err := r.runMiseAndSetup(ctx)
+	if err != nil {
 		return Prepared{}, err
 	}
 	skillsText, err := r.resolveSkills(ctx, skills)
@@ -124,12 +125,13 @@ func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name 
 		return Prepared{}, err
 	}
 	return Prepared{
-		CWD:            r.remoteWT,
-		Main:           r.localMain,
-		Skills:         skillsText,
-		Session:        session,
-		Attachments:    placed,
-		AttachmentsDir: filesDir,
+		CWD:                  r.remoteWT,
+		Main:                 r.localMain,
+		Skills:               skillsText,
+		Session:              session,
+		Attachments:          placed,
+		AttachmentsDir:       filesDir,
+		RecadoAttachesReport: recadoAttachesReport,
 	}, nil
 }
 
@@ -197,11 +199,16 @@ func (r *remoteTarget) gitPush(ctx context.Context, branch string) error {
 	return nil
 }
 
-func (r *remoteTarget) runMiseAndSetup(ctx context.Context) error {
-	if _, err := r.runScript(ctx, nil, []string{r.remoteWT},
-		`cd "$1" && if command -v mise >/dev/null 2>&1; then mise trust; fi`); err != nil {
-		return fmt.Errorf("mise trust failed in %s on %s", r.remoteWT, r.host)
+func (r *remoteTarget) runMiseAndSetup(ctx context.Context) (bool, error) {
+	const probeMarker = "recado-attaches-report="
+	out, err := r.runScript(ctx, nil, []string{r.remoteWT},
+		`cd "$1" || exit 1; `+
+			`if command -v mise >/dev/null 2>&1; then mise trust || exit $?; fi; `+
+			`if recado outbox --attachments --help >/dev/null 2>&1; then printf '`+probeMarker+`1\n'; else printf '`+probeMarker+`0\n'; fi`)
+	if err != nil {
+		return false, fmt.Errorf("mise trust failed in %s on %s", r.remoteWT, r.host)
 	}
+	attachesReport := strings.HasSuffix(strings.TrimSpace(out), probeMarker+"1")
 
 	const setupScript = `wt="$1"; repo="$2"; ` +
 		`hook="$wt/.agents/worktree-setup"; ` +
@@ -216,9 +223,9 @@ func (r *remoteTarget) runMiseAndSetup(ctx context.Context) error {
 		`if [ "$rc" -eq 0 ]; then exit 0; fi; ` +
 		`printf '%s\n%s\n%d\n' '` + remoteHookFailMarker + `' "$hook" "$rc"; cat "$out_file"`
 
-	out, err := r.runScript(ctx, nil, []string{r.remoteWT, r.remoteRepo}, setupScript)
+	out, err = r.runScript(ctx, nil, []string{r.remoteWT, r.remoteRepo}, setupScript)
 	if err != nil {
-		return fmt.Errorf("worktree setup failed in %s on %s: %w", r.remoteWT, r.host, err)
+		return false, fmt.Errorf("worktree setup failed in %s on %s: %w", r.remoteWT, r.host, err)
 	}
 	prefix := remoteHookFailMarker + "\n"
 	if strings.HasPrefix(out, prefix) {
@@ -235,9 +242,9 @@ func (r *remoteTarget) runMiseAndSetup(ctx context.Context) error {
 			hookOut = strings.TrimRight(lines[2], "\n")
 		}
 		code, _ := strconv.Atoi(rcStr)
-		return fmt.Errorf("worktree setup failed (%s) in %s (exit %d):\n%s", hookPath, r.remoteWT, code, hookOut)
+		return false, fmt.Errorf("worktree setup failed (%s) in %s (exit %d):\n%s", hookPath, r.remoteWT, code, hookOut)
 	}
-	return nil
+	return attachesReport, nil
 }
 
 func (r *remoteTarget) resolveSkills(ctx context.Context, names []string) (string, error) {

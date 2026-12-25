@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/vieitesss/recado/internal/envelope"
 )
 
 type remoteFixture struct {
@@ -1284,6 +1286,231 @@ func TestRemoteLaunchSpecialCharsInPathAndItem(t *testing.T) {
 	rec := rf.onlyRecord()
 	if rec.Main != specialRepo || rec.CWD != wantRemoteWT || rec.RemoteReport != wantRemoteReport || rec.Item != item {
 		t.Fatalf("unexpected special-chars record: %+v", rec)
+	}
+}
+
+func completionCommand(t *testing.T, prompt string) string {
+	t.Helper()
+	const prefix = `recado send "$RECADO_MANAGER" --kind complete`
+	var found []string
+	for _, line := range strings.Split(prompt, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			found = append(found, line)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("prompt has %d completion commands, want 1:\n%s", len(found), prompt)
+	}
+	return found[0]
+}
+
+func readOutboxEnvelopes(t *testing.T, stateDir string) []envelope.Envelope {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(stateDir, "outbox.jsonl"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read outbox: %v", err)
+	}
+	var envs []envelope.Envelope
+	for i, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		env, err := envelope.Decode([]byte(line))
+		if err != nil {
+			t.Fatalf("decode outbox line %d: %v", i+1, err)
+		}
+		envs = append(envs, env)
+	}
+	return envs
+}
+
+func runCompletionCommand(t *testing.T, stateDir, command, addr, manager string) (string, error) {
+	t.Helper()
+	home := t.TempDir()
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = home
+	cmd.Env = []string{
+		"PATH=" + filepath.Dir(binaryPath) + ":/usr/bin:/bin",
+		"HOME=" + home,
+		"RECADO_STATE_DIR=" + stateDir,
+		"XDG_CONFIG_HOME=" + filepath.Join(t.TempDir(), "config"),
+		"RECADO_ADDR=" + addr,
+		"RECADO_MANAGER=" + manager,
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestRemoteLaunchPromptAttachesReportAndWarnsAboutReportPath(t *testing.T) {
+	rf := newRemoteFixture(t)
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "Build the widget.\n",
+		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	if code != 0 {
+		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+	}
+	parseLaunchJSON(t, stdout)
+	rec := rf.onlyRecord()
+	prompt := rf.readLog("prompt.md")
+
+	sendLine := completionCommand(t, prompt)
+	wantFileArg := " --file " + rec.RemoteReport + " "
+	if !strings.Contains(sendLine, wantFileArg) {
+		t.Fatalf("completion command = %q, want %q", sendLine, wantFileArg)
+	}
+	assertContains(t, sendLine, "--meta report="+rec.Report)
+	assertContains(t, prompt, "The --meta report= path is on the launching machine, where fetch and wait copy the report; the completion command attaches the report itself, and fails when the report file is missing, so write it first.")
+
+	var askLines []string
+	for _, line := range strings.Split(prompt, "\n") {
+		if strings.HasPrefix(line, `recado ask "$RECADO_MANAGER"`) {
+			askLines = append(askLines, line)
+		}
+	}
+	if len(askLines) != 1 {
+		t.Fatalf("prompt has %d ask commands, want 1", len(askLines))
+	}
+	if strings.Contains(askLines[0], "--file") {
+		t.Fatalf("ask command changed: %q", askLines[0])
+	}
+
+	assertNotContains(t, stderr, "update recado")
+}
+
+func TestLocalLaunchPromptUnchangedByReportAttachment(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.runWithStdin("Build the widget.\n",
+		"launch", "--host", "local", "--stage", "build", "--item", "widget")
+	if code != 0 {
+		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+	}
+	resp := parseLaunchJSON(t, stdout)
+	prompt := f.readLog("prompt.md")
+
+	sendLine := completionCommand(t, prompt)
+	wantSend := `recado send "$RECADO_MANAGER" --kind complete --meta item=widget --meta stage=build --meta report=` + resp.Report +
+		` "[` + resp.Name + ` · widget · build] TASK COMPLETE: <one line>"`
+	if sendLine != wantSend {
+		t.Fatalf("local completion command = %q, want %q", sendLine, wantSend)
+	}
+	assertNotContains(t, prompt, "--file")
+	assertNotContains(t, prompt, "on the launching machine")
+	wantAsk := `recado ask "$RECADO_MANAGER" "[` + resp.Name + ` · widget · build] QUESTION: <question>"`
+	assertContains(t, prompt, wantAsk)
+}
+
+func TestRemoteCompletionCommandAttachesReportToOutbox(t *testing.T) {
+	t.Run("report present with a quote and space in its path", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		stdout, stderr, code := rf.runInDir(rf.workRepo, "Build the quoted widget.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", `widget "q" it's`)
+		if code != 0 {
+			t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+		}
+		parseLaunchJSON(t, stdout)
+		rec := rf.onlyRecord()
+		if !strings.ContainsAny(rec.RemoteReport, " \"'") {
+			t.Fatalf("remote report path %q lacks a space or quote", rec.RemoteReport)
+		}
+		command := completionCommand(t, rf.readLog("prompt.md"))
+
+		content := []byte("Remote report body.\n")
+		if err := os.MkdirAll(filepath.Dir(rec.RemoteReport), 0o755); err != nil {
+			t.Fatalf("mkdir report dir: %v", err)
+		}
+		if err := os.WriteFile(rec.RemoteReport, content, 0o644); err != nil {
+			t.Fatalf("write report: %v", err)
+		}
+
+		stateDir := filepath.Join(t.TempDir(), "state")
+		if out, err := runCompletionCommand(t, stateDir, command, rec.Name, rec.Caller); err != nil {
+			t.Fatalf("completion command failed: %v\n%s", err, out)
+		}
+		envs := readOutboxEnvelopes(t, stateDir)
+		if len(envs) != 1 {
+			t.Fatalf("outbox has %d envelopes, want 1", len(envs))
+		}
+		env := envs[0]
+		if env.Kind != "complete" {
+			t.Fatalf("kind = %q, want complete", env.Kind)
+		}
+		if env.Meta["report"] != rec.Report {
+			t.Fatalf("meta report = %q, want launching path %q", env.Meta["report"], rec.Report)
+		}
+		if len(env.Attachments) != 1 {
+			t.Fatalf("attachments = %d, want 1", len(env.Attachments))
+		}
+		if got := string(env.Attachments[0].Data); got != string(content) {
+			t.Fatalf("attached report = %q, want %q", got, content)
+		}
+	})
+
+	t.Run("missing report fails and leaves outbox empty", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		stdout, stderr, code := rf.runInDir(rf.workRepo, "Build the missing report widget.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "missing")
+		if code != 0 {
+			t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+		}
+		parseLaunchJSON(t, stdout)
+		rec := rf.onlyRecord()
+		command := completionCommand(t, rf.readLog("prompt.md"))
+		stateDir := filepath.Join(t.TempDir(), "state")
+
+		out, err := runCompletionCommand(t, stateDir, command, rec.Name, rec.Caller)
+		if err == nil {
+			t.Fatalf("completion without report succeeded:\n%s", out)
+		}
+		if envs := readOutboxEnvelopes(t, stateDir); len(envs) != 0 {
+			t.Fatalf("outbox has %d envelopes after missing report, want 0", len(envs))
+		}
+	})
+}
+
+func TestRemoteCompletionCommandAttachesUpdatedReportOnFollowUp(t *testing.T) {
+	rf := newRemoteFixture(t)
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "Build the follow-up widget.\n",
+		"launch", "--host", "rpi", "--stage", "build", "--item", "followup")
+	if code != 0 {
+		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+	}
+	parseLaunchJSON(t, stdout)
+	rec := rf.onlyRecord()
+	command := completionCommand(t, rf.readLog("prompt.md"))
+	if err := os.MkdirAll(filepath.Dir(rec.RemoteReport), 0o755); err != nil {
+		t.Fatalf("mkdir report dir: %v", err)
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+
+	first := []byte("First report.\n")
+	if err := os.WriteFile(rec.RemoteReport, first, 0o644); err != nil {
+		t.Fatalf("write first report: %v", err)
+	}
+	if out, err := runCompletionCommand(t, stateDir, command, rec.Name, rec.Caller); err != nil {
+		t.Fatalf("first completion failed: %v\n%s", err, out)
+	}
+
+	second := []byte("Updated report after follow-up.\n")
+	if err := os.WriteFile(rec.RemoteReport, second, 0o644); err != nil {
+		t.Fatalf("write updated report: %v", err)
+	}
+	if out, err := runCompletionCommand(t, stateDir, command, rec.Name, rec.Caller); err != nil {
+		t.Fatalf("follow-up completion failed: %v\n%s", err, out)
+	}
+
+	envs := readOutboxEnvelopes(t, stateDir)
+	if len(envs) != 2 {
+		t.Fatalf("outbox has %d envelopes, want 2", len(envs))
+	}
+	for i, want := range [][]byte{first, second} {
+		if len(envs[i].Attachments) != 1 {
+			t.Fatalf("message %d attachments = %d, want 1", i+1, len(envs[i].Attachments))
+		}
+		if got := string(envs[i].Attachments[0].Data); got != string(want) {
+			t.Fatalf("message %d attached report = %q, want %q", i+1, got, want)
+		}
 	}
 }
 
