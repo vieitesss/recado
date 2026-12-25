@@ -46,14 +46,49 @@ func builtRecado(t *testing.T) string {
 			return
 		}
 		build.bin = filepath.Join(build.dir, "recado")
-		if out, err := osExec.Command("go", "build", "-o", build.bin, ".").CombinedOutput(); err != nil {
-			build.err = fmt.Errorf("build: %v: %s", err, out)
-		}
+		build.err = buildTestRecado(build.bin)
 	})
 	if build.err != nil {
 		t.Fatal(build.err)
 	}
 	return build.bin
+}
+
+// buildTestRecado builds recado with a longer Pi push timeout than the product's
+// 2 s: these tests hold a push open while they do their own work, and on a slow
+// machine that work takes longer than the timeout. The timeout itself is tested
+// in the harness package.
+func buildTestRecado(bin string) error {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		return err
+	}
+	pi := filepath.Join(root, "internal", "harness", "pi.go")
+	source, err := os.ReadFile(pi)
+	if err != nil {
+		return err
+	}
+	const want = "const piTimeout = 2 * time.Second"
+	if !strings.Contains(string(source), want) {
+		return fmt.Errorf("%s no longer has %q", pi, want)
+	}
+	changed := strings.Replace(string(source), want, "const piTimeout = time.Minute", 1)
+	testPi := filepath.Join(filepath.Dir(bin), "pi.go")
+	if err := os.WriteFile(testPi, []byte(changed), 0o600); err != nil {
+		return err
+	}
+	overlay := filepath.Join(filepath.Dir(bin), "overlay.json")
+	mapping, err := json.Marshal(map[string]map[string]string{"Replace": {pi: testPi}})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(overlay, mapping, 0o600); err != nil {
+		return err
+	}
+	if out, err := osExec.Command("go", "build", "-overlay", overlay, "-o", bin, ".").CombinedOutput(); err != nil {
+		return fmt.Errorf("build: %v: %s", err, out)
+	}
+	return nil
 }
 
 // switchbed is one temporary state directory, the remote machine "rpi" its
