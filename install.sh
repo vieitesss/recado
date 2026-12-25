@@ -88,10 +88,10 @@ main() {
 	stage="$(mktemp "$dir/.$name.XXXXXX")" || fail "cannot create a staging file in $dir"
 	cp "$tmp/recado" "$stage"
 	chmod 755 "$stage"
+	version="$("$stage" --version)" || fail "downloaded binary did not run"
 	mv -f "$stage" "$dir/$name"
 	stage=""
 
-	version="$("$dir/$name" --version)" || fail "$dir/$name did not run"
 	echo "installed $version to $dir/$name"
 	case ":$PATH:" in
 	*":$dir:"*) ;;
