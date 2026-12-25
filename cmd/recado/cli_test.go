@@ -46,7 +46,7 @@ func hermeticEnv() []string {
 	for _, kv := range env {
 		name, _, _ := strings.Cut(kv, "=")
 		switch {
-		case name == "RECADO_HARNESS", name == "REX_SESSION", name == "REX_BLOCK",
+		case name == "RECADO_HARNESS", name == "RECADO_MANAGER", name == "REX_SESSION", name == "REX_BLOCK",
 			strings.HasPrefix(name, "ANTIGRAVITY_"),
 			strings.HasPrefix(name, "CODEX_"),
 			strings.HasPrefix(name, "CLAUDE_CODE_"),
@@ -82,6 +82,7 @@ func testRelayStarter(string) error { return nil }
 func newTestApp(t *testing.T, queues bool) (*app, *harness.Fake) {
 	t.Helper()
 	t.Setenv("RECADO_HARNESS", "")
+	t.Setenv("RECADO_MANAGER", "")
 	fake := &harness.Fake{Dir: t.TempDir(), Queue: queues}
 	return &app{
 		Root:       filepath.Join(t.TempDir(), "state"),
@@ -816,7 +817,7 @@ func TestSkillManagesThePiExtension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), `// recado-shim: "6"`+"\n") {
+	if !strings.HasPrefix(string(data), `// recado-shim: "7"`+"\n") {
 		t.Errorf("the installed extension is not version-stamped: %q", string(data[:40]))
 	}
 	if out := mustExec(t, a, "", "skill", "status"); !strings.Contains(lineWith(out, shimPath), "current") {
@@ -871,7 +872,7 @@ func TestSkillManagesTheOpenCodePlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), `// recado-shim: "4"`+"\n") {
+	if !strings.HasPrefix(string(data), `// recado-shim: "5"`+"\n") {
 		t.Errorf("the installed plugin is not version-stamped: %q", string(data[:40]))
 	}
 	if out := mustExec(t, a, "", "skill", "status"); !strings.Contains(lineWith(out, pluginPath), "current") {

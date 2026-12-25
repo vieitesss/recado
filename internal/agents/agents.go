@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
@@ -22,6 +23,10 @@ type Agent struct {
 	Live       bool   `json:"live"`
 	State      string `json:"state,omitempty"`
 	CWD        string `json:"cwd,omitempty"`
+	LaunchedBy string `json:"launched_by,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Started    string `json:"started,omitempty"`
+	StateTS    string `json:"state_ts,omitempty"`
 	RexSession string `json:"rex_session,omitempty"`
 	RexBlock   string `json:"rex_block,omitempty"`
 	RexLabel   string `json:"rex_label,omitempty"`
@@ -55,6 +60,7 @@ func (l Lister) List(machineName string, withGone bool) (list []Agent, damaged [
 				continue
 			}
 			a.State = ""
+			a.StateTS = ""
 		}
 		shown = append(shown, a)
 	}
@@ -84,9 +90,14 @@ func (l Lister) local(withGone bool) ([]Agent, []error, error) {
 	rexSessions := l.Rex.rexSessions(entries)
 	list := make([]Agent, 0, len(entries))
 	for _, e := range entries {
+		started := ""
+		if !e.Started.IsZero() {
+			started = envelope.FormatTime(e.Started)
+		}
 		list = append(list, Agent{
 			ID: e.ID, Address: addr.Local(e.ID).String(), Name: e.Display, Harness: e.Harness,
 			PID: e.PID, Live: e.Live(), State: string(e.State), CWD: e.CWD,
+			LaunchedBy: e.LaunchedBy, Model: e.Model, Started: started, StateTS: e.StateTS,
 			RexSession: rexSessions[e.ID].ID, RexBlock: e.RexBlock, RexLabel: rexSessions[e.ID].Label,
 		})
 	}

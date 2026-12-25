@@ -49,6 +49,8 @@ turn, because a turn-end hook runs inside the turn it would push into.`,
 	cmd.Flags().String("endpoint", "", "where the harness accepts pushed messages (session-start)")
 	cmd.Flags().BoolVar(&options.Store, "store", false, "keep what this event cannot hand over for the next turn end (session-start)")
 	cmd.Flags().BoolVar(&options.Hold, "hold", false, "return the waiting messages as the stop decision instead of pushing (turn-end)")
+	cmd.Flags().StringVar(&options.Model, "model", "", "model the harness is running (shims that report it)")
+	cmd.Flags().BoolVar(&options.Launched, "launched", false, "this session was started by a launcher (shims that overwrite the launcher pair)")
 	return cmd
 }
 
@@ -66,6 +68,8 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 		return err
 	}
 	reg := a.registry(h, id)
+	reg.Model = req.Model
+	reg.LaunchedBy = (harness.Identity{Harnesses: a.Harnesses, Env: req.Env}).LaunchedBy(req.Launched)
 	if plan.Event == "session-start" {
 		if reg.Endpoint, err = cmd.Flags().GetString("endpoint"); err != nil {
 			return err

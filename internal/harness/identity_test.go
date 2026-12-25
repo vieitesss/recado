@@ -117,6 +117,32 @@ func TestIdentityWhoami(t *testing.T) {
 	}
 }
 
+func TestIdentityLaunchedBy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		env      []string
+		launched bool
+		want     string
+	}{
+		{"no manager records nothing", []string{"RECADO_ADDR=worker"}, false, ""},
+		{"manager without an address records nothing", []string{"RECADO_MANAGER=recado://local/manager"}, false, ""},
+		{"empty address records nothing", []string{"RECADO_ADDR=", "RECADO_MANAGER=recado://local/manager"}, false, ""},
+		{"a launched shim without an address records nothing", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=", "RECADO_MANAGER=recado://local/manager"}, true, ""},
+		{"launcher pair records the manager", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager"}, false, "recado://local/manager"},
+		{"an inherited harness marker is not a launch", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=parent", "RECADO_MANAGER=recado://local/manager"}, false, ""},
+		{"a shim says its session was launched", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager"}, true, "recado://local/manager"},
+		{"a shim without the signal is nested", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager"}, false, ""},
+		{"empty manager records nothing", []string{"RECADO_ADDR=worker", "RECADO_MANAGER="}, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := (Identity{Harnesses: Default(), Env: tc.env}).LaunchedBy(tc.launched)
+			if got != tc.want {
+				t.Errorf("LaunchedBy = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIdentityHookAgent(t *testing.T) {
 	agy, _ := Default().Lookup("agy")
 	claude, _ := Default().Lookup("claude")

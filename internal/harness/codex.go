@@ -97,6 +97,7 @@ func (c *Codex) HookSettings() (skill.Hooks, error) {
 type codexHookInput struct {
 	SessionID string `json:"session_id"`
 	CWD       string `json:"cwd"`
+	Model     string `json:"model"`
 }
 
 // PrepareHook owns Codex's hook input, session configuration, delivery policy
@@ -138,6 +139,9 @@ func (c *Codex) start(agent *store.Agent, in codexHookInput) error {
 	}
 	if endpoint := strings.TrimSpace(in.SessionID); endpoint != "" {
 		agent.Endpoint = endpoint
+	}
+	if in.Model != "" {
+		agent.Model = in.Model
 	}
 	if pid := os.Getppid(); pid > 0 {
 		agent.PID = pid

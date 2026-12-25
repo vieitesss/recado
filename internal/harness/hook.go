@@ -9,11 +9,13 @@ import (
 // HookRequest is one shim invocation. Store and Hold retain the installed
 // Claude hook flags; adapters decide what they mean for their hook dialect.
 type HookRequest struct {
-	Event string
-	Input io.Reader
-	Env   []string
-	Store bool
-	Hold  bool
+	Event    string
+	Input    io.Reader
+	Env      []string
+	Store    bool
+	Hold     bool
+	Model    string // the model the harness is running, when its shim reports it
+	Launched bool   // the harness session was started by a launcher (shims that overwrite the launcher pair)
 }
 
 // HookResponse is the stdout dialect a harness expects from a hook. The

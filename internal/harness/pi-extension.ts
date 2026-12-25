@@ -25,9 +25,10 @@ function ownedDir(dir: string): void {
 // launcherAddr is RECADO_ADDR as the launcher set it, before this extension
 // writes a session id. Beside RECADO_HARNESS, even "pi", it was exported by the
 // parent session that spawned Pi. Shutdown restores both before /reload
-// reevaluates the extension, so this session's own pair reads as neither.
+// reevaluates the extension, so this session's own pair reads as neither. An
+// empty RECADO_ADDR is unset, as agentID treats it.
 const startHarness = process.env.RECADO_HARNESS;
-const launcherAddr = startHarness ? undefined : process.env.RECADO_ADDR;
+const launcherAddr = startHarness ? undefined : process.env.RECADO_ADDR || undefined;
 
 function agentID(ctx: ExtensionContext): string {
 	if (launcherAddr) return launcherAddr.slice(launcherAddr.lastIndexOf("/") + 1);
@@ -44,9 +45,11 @@ function hookFailure(err: ExecFileException, stderr: string): string {
 
 type pending = { id?: string; text: string };
 
-function hook(event: string, sock?: string): Promise<pending[]> {
+function hook(event: string, sock?: string, model?: string): Promise<pending[]> {
 	const args = ["hook", "pi", event, "--json"];
 	if (sock) args.push("--endpoint", sock);
+	if (model) args.push("--model", model);
+	if (launcherAddr !== undefined) args.push("--launched");
 	// The child may push a backlog to this very socket while draining. Keep
 	// the event loop free to acknowledge it before the child can exit.
 	return new Promise((resolve, reject) => {
@@ -112,8 +115,9 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function report(ctx: ExtensionContext, event: string, endpoint?: string) {
+		const model = ctx.model && typeof ctx.model.id === "string" ? ctx.model.id : undefined;
 		try {
-			for (const msg of await hook(event, endpoint)) enqueue(msg);
+			for (const msg of await hook(event, endpoint, model)) enqueue(msg);
 		} catch (err) {
 			ctx.ui.notify(`recado: hook ${event} failed: ${(err as Error).message}`, "error");
 		}

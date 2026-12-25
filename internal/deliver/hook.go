@@ -42,6 +42,16 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	if plan.Ignore {
 		return nil
 	}
+	configure := plan.Configure
+	plan.Configure = func(agent *store.Agent) error {
+		if configure != nil {
+			if err := configure(agent); err != nil {
+				return err
+			}
+		}
+		agent.Model = strings.TrimSpace(agent.Model)
+		return nil
+	}
 	id := agent.ID
 	if err := s.refuseForeignAgent(agent); err != nil {
 		return err
@@ -194,7 +204,9 @@ func (s *Service) retirePrior(agent store.Agent) error {
 // register records the session that just started. Messages still queued for an
 // earlier process return to stored first, so that a crash in between is
 // repaired by the next start. A session that goes on keeps the state it had
-// recorded.
+// recorded. Without a reported model, a start in the same process keeps the
+// recorded model and another process leaves it empty. The creator stays with
+// the agent until a start reports one.
 func (s *Service) register(agent store.Agent, goesOn bool) error {
 	release, err := s.Store.LockDelivery(agent.ID)
 	if err != nil {
@@ -207,7 +219,14 @@ func (s *Service) register(agent store.Agent, goesOn bool) error {
 		if goesOn {
 			agent.State, agent.StateTS = old.State, old.StateTS
 		}
-		if old.ReplacedBy(agent.PID) {
+		restarted := old.ReplacedBy(agent.PID)
+		if agent.Model == "" && !restarted {
+			agent.Model = old.Model
+		}
+		if agent.LaunchedBy == "" {
+			agent.LaunchedBy = old.LaunchedBy
+		}
+		if restarted {
 			if err := s.Store.ReleaseQueued(agent.ID); err != nil {
 				return err
 			}

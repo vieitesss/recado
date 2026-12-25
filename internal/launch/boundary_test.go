@@ -31,7 +31,7 @@ func TestOnlyTheCommandLineImportsLaunch(t *testing.T) {
 			}
 		}
 	}
-	for _, pkg := range []string{"deliver", "relay", "remote", "store", "machine"} {
+	for _, pkg := range []string{"deliver", "relay", "remote", "store", "machine", "tui"} {
 		if !checked[module+"internal/"+pkg] {
 			t.Errorf("internal/%s was not checked", pkg)
 		}

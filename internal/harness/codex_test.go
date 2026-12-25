@@ -309,6 +309,9 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			if agent.State != store.AgentIdle || agent.StateTS == "" {
 				t.Errorf("state = %q at %q, want the session recorded idle", agent.State, agent.StateTS)
 			}
+			if agent.Model != "gpt-6-luna" {
+				t.Errorf("model = %q, want the model its hook input reported", agent.Model)
+			}
 		})
 	}
 }
@@ -322,12 +325,15 @@ func TestCodexHookInputWithoutASessionID(t *testing.T) {
 		if plan.AgentID != "" {
 			t.Errorf("PrepareHook(%q) AgentID = %q, want none: the input named no session", input, plan.AgentID)
 		}
-		agent := store.Agent{ID: "55547f35", Harness: "codex", Endpoint: "01a2231d-2d78-7922-9df2-27c155547f35"}
+		agent := store.Agent{ID: "55547f35", Harness: "codex", Endpoint: "01a2231d-2d78-7922-9df2-27c155547f35", Model: "gpt-6-luna"}
 		if err := plan.Configure(&agent); err != nil {
 			t.Fatal(err)
 		}
 		if want := "01a2231d-2d78-7922-9df2-27c155547f35"; agent.Endpoint != want {
 			t.Errorf("PrepareHook(%q) endpoint = %q, want the recorded %q kept", input, agent.Endpoint, want)
+		}
+		if agent.Model != "gpt-6-luna" {
+			t.Errorf("PrepareHook(%q) model = %q, want the recorded model kept", input, agent.Model)
 		}
 	}
 }

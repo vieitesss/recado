@@ -84,9 +84,39 @@ func TestRegistryFileKeepsDocumentedFields(t *testing.T) {
 			t.Errorf("registry %s has no %q field", data, key)
 		}
 	}
-	for _, key := range []string{"state", "rex_session", "rex_block"} {
+	for _, key := range []string{"state", "rex_session", "rex_block", "launched_by", "model"} {
 		if _, ok := fields[key]; ok {
 			t.Errorf("registry %s has a %s field on a plain entry", data, key)
+		}
+	}
+}
+
+func TestRegistryKeepsLaunchedByAndModel(t *testing.T) {
+	s, root := open(t)
+	a := Agent{ID: "sub-1", Harness: "claude", PID: os.Getpid(), LaunchedBy: "recado://local/manager", Model: "claude-sonnet-4-5"}
+	if err := s.Register(a); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.Lookup("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LaunchedBy != a.LaunchedBy || got.Model != a.Model {
+		t.Errorf("Lookup = %+v, want launched_by %q model %q", got, a.LaunchedBy, a.Model)
+	}
+
+	data, err := os.ReadFile(filepath.Join(root, "agents", "sub-1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"launched_by": `"` + a.LaunchedBy + `"`, "model": `"` + a.Model + `"`} {
+		if string(fields[key]) != want {
+			t.Errorf("registry %s field = %s, want %s", key, fields[key], want)
 		}
 	}
 }

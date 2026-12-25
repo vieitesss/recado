@@ -17,7 +17,7 @@ import (
 
 func newClaudeApp(t *testing.T) *app {
 	t.Helper()
-	for _, name := range []string{"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_ENV_FILE", "RECADO_HARNESS"} {
+	for _, name := range []string{"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_ENV_FILE", "RECADO_HARNESS", "RECADO_MANAGER"} {
 		t.Setenv(name, "")
 	}
 	return &app{

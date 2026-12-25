@@ -83,14 +83,24 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		return HookPlan{}, err
 	}
 	plan := DefaultHook(req)
-	plan.Configure = func(agent *store.Agent) error { return c.start(agent, req.Env) }
 	var in struct {
 		SessionID string  `json:"session_id"`
 		Event     string  `json:"hook_event_name"`
 		Source    any     `json:"source"`   // how a SessionStart's session began
 		AgentID   any     `json:"agent_id"` // set when a subagent is what the hook is about
 		Prompt    *string `json:"prompt"`
+		Model     string  `json:"model"`
 	}
+	configure := func(agent *store.Agent) error {
+		if err := c.start(agent, req.Env); err != nil {
+			return err
+		}
+		if in.Model != "" {
+			agent.Model = in.Model
+		}
+		return nil
+	}
+	plan.Configure = configure
 	if json.Unmarshal(input, &in) == nil {
 		if id := shortSessionID(in.SessionID, idHead); addr.ValidID(id) {
 			plan.AgentID = id
@@ -101,9 +111,11 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 			// the turn is over, so one recado first hears of here is busy.
 			plan.KeepSession = true
 			plan.Configure = func(agent *store.Agent) error {
-				err := c.start(agent, req.Env)
+				if err := configure(agent); err != nil {
+					return err
+				}
 				agent.State = store.AgentBusy
-				return err
+				return nil
 			}
 		case req.Event == "turn-start":
 			// UserPromptSubmit names the prompt this turn carries. Claude Code

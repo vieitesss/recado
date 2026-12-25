@@ -63,14 +63,16 @@ export default {
 		function hook(event, sessionID, endpoint) {
 			const args = ["hook", "opencode", event, "--json"]
 			if (endpoint) args.push("--endpoint", endpoint)
-			const env = { ...process.env, RECADO_HARNESS: "opencode", RECADO_ADDR: agentFor(sessionID) }
+			const agent = agentFor(sessionID)
+			if (agent === launcherID()) args.push("--launched")
+			const env = { ...process.env, RECADO_HARNESS: "opencode", RECADO_ADDR: agent }
 			// A drain can push to this plugin's own socket. The event loop must
 			// remain free to acknowledge that push before the hook can exit.
 			return new Promise((resolve) => {
 				execFile("recado", args, { encoding: "utf8", env, timeout: hookTimeout }, (err, stdout) => {
 					if (err || !stdout) return resolve(undefined)
 					try {
-						resolve((JSON.parse(stdout).pending ?? []).map((msg) => ({ agent: agentFor(sessionID), id: msg.id, text: msg.text })))
+						resolve((JSON.parse(stdout).pending ?? []).map((msg) => ({ agent, id: msg.id, text: msg.text })))
 					} catch {
 						resolve(undefined)
 					}

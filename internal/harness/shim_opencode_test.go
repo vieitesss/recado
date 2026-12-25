@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vieitesss/recado/internal/store"
 )
 
 const openCodeRunner = dialJS + `
@@ -375,6 +377,37 @@ func TestNestedOpenCodeSessionLeavesItsParentAlone(t *testing.T) {
 		t.Errorf("the nested session received %v, want none of the parent's messages", prompts)
 	}
 	parentUntouched()
+}
+
+func TestOpenCodeLaunchedSessionRecordsCreator(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	got := runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "lifecycle",
+		"RECADO_ADDR":      "recado://local/worker",
+		"RECADO_MANAGER":   "recado://local/manager",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	if failures, _ := got["failures"].([]any); len(failures) != 0 {
+		t.Errorf("the lifecycle logged failures: %v", failures)
+	}
+	st, err := store.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launched, err := st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launched.LaunchedBy != "recado://local/manager" {
+		t.Errorf("launched_by = %q, want the creating manager address", launched.LaunchedBy)
+	}
+	if launched.Model != "" {
+		t.Errorf("model = %q, want none: OpenCode reports no model", launched.Model)
+	}
 }
 
 func TestOpenCodePluginIgnoresAnInheritedAddress(t *testing.T) {

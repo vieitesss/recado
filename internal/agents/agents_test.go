@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/agents"
+	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -95,6 +97,44 @@ func TestListLabelsARecordedSession(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("sub-1 = %+v, want %+v", got, want)
+	}
+}
+
+func TestListCarriesLaunchedByModelAndTimestamps(t *testing.T) {
+	st := hermetic(t)
+	started := time.Date(2026, 8, 1, 10, 2, 3, 456000000, time.UTC)
+	register(t, st, store.Agent{
+		ID: "sub-1", Harness: "claude", PID: os.Getpid(), Started: started,
+		LaunchedBy: "recado://local/manager", Model: "claude-sonnet-4-5", State: store.AgentBusy,
+	})
+	register(t, st, store.Agent{
+		ID: "gone", Harness: "claude", PID: deadPID, Started: started,
+		LaunchedBy: "recado://local/manager", Model: "claude-sonnet-4-5", State: store.AgentBusy,
+	})
+	for _, id := range []string{"sub-1", "gone"} {
+		if err := st.SetState(id, store.AgentBusy); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	live := list(t, agents.Lister{}, "", false)["sub-1"]
+	if live.LaunchedBy != "recado://local/manager" || live.Model != "claude-sonnet-4-5" {
+		t.Errorf("sub-1 = %+v, want launched_by and model carried", live)
+	}
+	if live.Started != envelope.FormatTime(started) {
+		t.Errorf("started = %q, want %q", live.Started, envelope.FormatTime(started))
+	}
+	if live.StateTS == "" {
+		t.Error("live StateTS is empty, want the state change time")
+	}
+
+	all := list(t, agents.Lister{}, "", true)
+	gone := all["gone"]
+	if gone.StateTS != "" {
+		t.Errorf("gone state_ts = %q, want none", gone.StateTS)
+	}
+	if gone.Started != envelope.FormatTime(started) || gone.LaunchedBy != "recado://local/manager" || gone.Model != "claude-sonnet-4-5" {
+		t.Errorf("gone = %+v, want its session data kept without state_ts", gone)
 	}
 }
 
@@ -207,6 +247,19 @@ func TestListAsksAConfiguredMachineAndAddressesItsAgents(t *testing.T) {
 	all := list(t, l, "rpi", true)
 	if got := all["sub-2"]; len(all) != 2 || got.Live || got.State != "" || got.Address != "recado://rpi/sub-2" {
 		t.Errorf("with gone = %+v, want sub-2 gone, with no state", all)
+	}
+}
+
+func TestListReadsANewerRecadosOptionalFields(t *testing.T) {
+	l := remoteLister(t, `printf '{"agents":[{"id":"sub-1","harness":"claude","pid":7,"live":true,"state":"idle","launched_by":"recado://rpi/manager","model":"claude-sonnet-4-5","started":"2026-08-01T10:02:03.456Z","state_ts":"2026-08-01T10:05:00.000Z"},{"id":"sub-2","harness":"claude","pid":8,"live":false,"state":"idle","state_ts":"2026-08-01T10:05:00.000Z"}]}'`)
+
+	live := list(t, l, "rpi", false)["sub-1"]
+	if live.LaunchedBy != "recado://rpi/manager" || live.Model != "claude-sonnet-4-5" || live.Started != "2026-08-01T10:02:03.456Z" || live.StateTS != "2026-08-01T10:05:00.000Z" {
+		t.Errorf("live = %+v, want the remote optional fields kept", live)
+	}
+	gone := list(t, l, "rpi", true)["sub-2"]
+	if gone.State != "" || gone.StateTS != "" {
+		t.Errorf("gone = %+v, want no state or state_ts", gone)
 	}
 }
 
