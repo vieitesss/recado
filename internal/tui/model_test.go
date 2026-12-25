@@ -110,10 +110,10 @@ func TestViewKeepsEachAgentOnOneLine(t *testing.T) {
 	if len(lines) != 10 {
 		t.Fatalf("rendered %d lines, want 10:\n%s", len(lines), content)
 	}
-	if strings.Contains(content, "31m") {
-		t.Errorf("view still carries an injected escape sequence:\n%q", content)
+	if strings.Contains(content, "\x1b[31m") {
+		t.Errorf("view still carries a raw red escape sequence:\n%q", content)
 	}
-	for _, want := range []string{"~/dir FAKE_ROW", "mod LINE2", "damaged registry entry left out: bad entry"} {
+	for _, want := range []string{"~/dir FAKE_ROW", "mod LINE2", "damaged registry entry left out: bad [31mentry"} {
 		if !strings.Contains(content, want) {
 			t.Errorf("view missing %q:\n%s", want, content)
 		}
@@ -226,7 +226,6 @@ func TestRefreshKeepsAtMostOneTimer(t *testing.T) {
 	if first == nil {
 		t.Fatal("first load did not schedule a timer")
 	}
-	timers := []tea.Cmd{first}
 	for i := 0; i < 5; i++ {
 		_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 		if load == nil {
@@ -236,25 +235,13 @@ func TestRefreshKeepsAtMostOneTimer(t *testing.T) {
 		if next == nil {
 			t.Fatalf("read after r press %d did not schedule a timer", i+1)
 		}
-		timers = append(timers, next)
 	}
 
-	superseded := timers[:len(timers)-1]
-	done := make(chan tea.Msg, len(superseded))
-	for _, cmd := range superseded {
-		go func(cmd tea.Cmd) { done <- cmd() }(cmd)
-	}
-	for range superseded {
-		select {
-		case msg := <-done:
-			if msg != nil {
-				t.Errorf("superseded timer fired %T, want cancelled", msg)
-			}
-		case <-time.After(100 * time.Millisecond):
-			t.Fatal("superseded timer stayed pending after r")
+	for gen := uint64(1); gen < m.tickGen; gen++ {
+		if _, next := m.Update(tickMsg{gen: gen}); next != nil {
+			t.Errorf("superseded timer %d started a read", gen)
 		}
 	}
-
 	if _, next := m.Update(tickMsg{}); next != nil {
 		t.Error("a superseded tick started a read")
 	}

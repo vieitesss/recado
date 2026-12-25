@@ -3,7 +3,6 @@
 package tui
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -55,7 +54,6 @@ type Model struct {
 	loaded        bool
 	refreshing    bool
 	tickGen       uint64
-	cancelTick    context.CancelFunc
 	agents        []agents.Agent
 	damaged       []error
 	rows          []Row
@@ -89,31 +87,9 @@ func (m *Model) load() tea.Cmd {
 }
 
 func (m *Model) scheduleTick() tea.Cmd {
-	m.stopTick()
 	m.tickGen++
 	gen := m.tickGen
-	ctx, cancel := context.WithCancel(context.Background())
-	m.cancelTick = cancel
-	return func() tea.Msg {
-		timer := time.NewTimer(refreshInterval)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			if ctx.Err() != nil {
-				return nil
-			}
-			return tickMsg{gen: gen}
-		case <-ctx.Done():
-			return nil
-		}
-	}
-}
-
-func (m *Model) stopTick() {
-	if m.cancelTick != nil {
-		m.cancelTick()
-		m.cancelTick = nil
-	}
+	return tea.Tick(refreshInterval, func(time.Time) tea.Msg { return tickMsg{gen: gen} })
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {

@@ -275,10 +275,9 @@ func displayModel(model string) string {
 	return model
 }
 
-// printable keeps one line of printable text, dropping terminal escape
-// sequences and folding any whitespace to single spaces.
+// printable keeps one line of printable text, dropping unprintable runes
+// and folding any whitespace to single spaces.
 func printable(s string) string {
-	s = stripEscapes(s)
 	var b strings.Builder
 	space := false
 	for _, r := range s {
@@ -298,85 +297,6 @@ func printable(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
-}
-
-func stripEscapes(s string) string {
-	rs := []rune(s)
-	var b strings.Builder
-	for i := 0; i < len(rs); i++ {
-		switch r := rs[i]; r {
-		case '\x1b':
-			i = skipEscape(rs, i)
-		case '\u009b':
-			i = skipCSI(rs, i+1)
-		case '\u009d':
-			i = skipOSC(rs, i+1)
-		case '\u0090', '\u0098', '\u009e', '\u009f':
-			i = skipST(rs, i+1)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-func skipEscape(rs []rune, at int) int {
-	i := at + 1
-	if i >= len(rs) {
-		return len(rs) - 1
-	}
-	switch rs[i] {
-	case '[':
-		return skipCSI(rs, i+1)
-	case ']':
-		return skipOSC(rs, i+1)
-	case 'P', 'X', '^', '_':
-		return skipST(rs, i+1)
-	}
-	for i < len(rs) && rs[i] >= 0x20 && rs[i] <= 0x2f {
-		i++
-	}
-	if i < len(rs) && rs[i] >= 0x30 && rs[i] <= 0x7e {
-		return i
-	}
-	return at
-}
-
-func skipCSI(rs []rune, i int) int {
-	for ; i < len(rs); i++ {
-		if rs[i] >= 0x40 && rs[i] <= 0x7e {
-			return i
-		}
-	}
-	return len(rs) - 1
-}
-
-func skipOSC(rs []rune, i int) int {
-	for ; i < len(rs); i++ {
-		switch rs[i] {
-		case '\a', '\u009c':
-			return i
-		case '\x1b':
-			if i+1 < len(rs) && rs[i+1] == '\\' {
-				return i + 1
-			}
-		}
-	}
-	return len(rs) - 1
-}
-
-func skipST(rs []rune, i int) int {
-	for ; i < len(rs); i++ {
-		switch rs[i] {
-		case '\u009c':
-			return i
-		case '\x1b':
-			if i+1 < len(rs) && rs[i+1] == '\\' {
-				return i + 1
-			}
-		}
-	}
-	return len(rs) - 1
 }
 
 // RenderRows lays rows out in at most width columns. It drops the model, then
