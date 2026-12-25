@@ -40,8 +40,7 @@ var ErrOutboxReset = errors.New("outbox does not match the saved cursor")
 // JSON output with watermarks is what a relay follows: each frame names the
 // outbox, and a cursor past the end or off a line boundary is answered with a
 // frame and ErrOutboxCursorRefused.
-func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonOutput, watermark, heartbeat bool, includeAttachments ...bool) (int64, error) {
-	withAttachments := len(includeAttachments) > 0 && includeAttachments[0]
+func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonOutput, watermark, heartbeat, includeAttachments bool) (int64, error) {
 	follow := jsonOutput && watermark
 	batch, err := s.ReadOutbox(after, names)
 	end, id := batch.End, batch.ID
@@ -60,7 +59,7 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonO
 	}
 	for _, record := range batch.Records {
 		env := record.Envelope
-		if !withAttachments && len(env.Attachments) > 0 {
+		if !includeAttachments && len(env.Attachments) > 0 {
 			env = withoutAttachments(env)
 		}
 		if !jsonOutput {
