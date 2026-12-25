@@ -131,6 +131,9 @@ type Message struct {
 	Envelope envelope.Envelope
 	State    MessageState
 	Short    string // the shortest suffix that names it in this mailbox
+	// claimed marks a queued message whose receipt only claims it for a
+	// delivery, not one already handed to the harness.
+	claimed bool
 }
 
 // Appended is what Append found in the mailbox it stored into.
@@ -185,11 +188,12 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 		return got, nil
 	}
 	stored := slices.DeleteFunc(slices.Clone(msgs), func(m Message) bool { return m.State != StateStored })
-	if s.claim(id, stored) != nil {
+	if s.claim(id, stored, false) != nil {
 		return got, nil
 	}
 	if got.Message.State == StateStored {
 		got.Message.State = StateQueued
+		got.Message.claimed = true
 	}
 	got.Claimed, got.ClaimRecorded = stored, true
 	return got, nil
@@ -211,15 +215,22 @@ type MailboxOptions struct {
 	// Meta requires every value to match; a missing key matches an empty value.
 	Meta map[string]string
 	// ExcludeRead omits read messages. StoredOnly omits all non-stored messages.
-	ExcludeRead bool
-	StoredOnly  bool
+	// ClaimableOnly omits messages already handed over: it keeps stored messages
+	// and queued messages only claimed.
+	ExcludeRead   bool
+	StoredOnly    bool
+	ClaimableOnly bool
 	// Claim marks the selected stored messages queued; otherwise this is a peek.
-	Claim bool
+	// HandOver makes a claim a plain queued receipt instead of a claim: the
+	// caller takes those messages out of delivery at once.
+	Claim    bool
+	HandOver bool
 }
 
 // Mailbox returns matching messages in append order, with short ids unique in
 // the whole mailbox. Claim marks all matching stored messages queued in one
-// batch under the mailbox lock; an unsuccessful claim records none of them.
+// batch under the mailbox lock; HandOver records them as already handed over
+// instead of merely claimed; an unsuccessful claim records none of them.
 func (s *Store) Mailbox(id string, opts MailboxOptions) ([]Message, error) {
 	how := syscall.LOCK_SH
 	if opts.Claim {
@@ -239,6 +250,9 @@ func (s *Store) Mailbox(id string, opts MailboxOptions) ([]Message, error) {
 		if (opts.ExcludeRead && msg.State == StateRead) || (opts.StoredOnly && msg.State != StateStored) {
 			continue
 		}
+		if opts.ClaimableOnly && msg.State != StateStored && !(msg.State == StateQueued && msg.claimed) {
+			continue
+		}
 		match := true
 		for k, v := range opts.Meta {
 			if msg.Envelope.Meta[k] != v {
@@ -251,7 +265,7 @@ func (s *Store) Mailbox(id string, opts MailboxOptions) ([]Message, error) {
 		}
 	}
 	if opts.Claim {
-		if err := s.claim(id, selected); err != nil {
+		if err := s.claim(id, selected, opts.HandOver); err != nil {
 			return nil, err
 		}
 	}
@@ -259,13 +273,15 @@ func (s *Store) Mailbox(id string, opts MailboxOptions) ([]Message, error) {
 }
 
 // claim writes a queued receipt for every stored message of msgs, in one batch,
-// and only then marks them queued. The caller holds the mailbox lock.
-func (s *Store) claim(id string, msgs []Message) error {
+// and only then marks them queued. The receipt records the claim unless handed
+// is set, in which case it is a plain queued receipt already out of delivery.
+// The caller holds the mailbox lock.
+func (s *Store) claim(id string, msgs []Message, handed bool) error {
 	ts := envelope.FormatTime(time.Now())
 	var receipts []receipt
 	for _, msg := range msgs {
 		if msg.State == StateStored {
-			receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: StateQueued, TS: ts})
+			receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: StateQueued, Claimed: !handed, TS: ts})
 		}
 	}
 	if err := s.appendReceipts(id, receipts); err != nil {
@@ -274,6 +290,7 @@ func (s *Store) claim(id string, msgs []Message) error {
 	for i := range msgs {
 		if msgs[i].State == StateStored {
 			msgs[i].State = StateQueued
+			msgs[i].claimed = !handed
 		}
 	}
 	return nil
@@ -374,10 +391,86 @@ func (s *Store) Release(id string, msgIDs ...string) (map[string]MessageState, e
 	return now, nil
 }
 
-// MarkQueuedRead records read for every queued message: the harness reported
-// the turn started without naming the prompt it carried.
+// MarkQueuedRead records read for every handed-over queued message and returns
+// every message still only claimed to stored: the harness reported the turn
+// started without naming the prompt it carried.
 func (s *Store) MarkQueuedRead(id string) error {
-	return s.moveQueued(id, StateRead)
+	f, err := s.lockMailbox(id, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer Unlock(f)
+	msgs, err := s.messagesLocked(f, id)
+	if err != nil {
+		return err
+	}
+	ts := envelope.FormatTime(time.Now())
+	var receipts []receipt
+	for _, msg := range msgs {
+		if msg.State != StateQueued {
+			continue
+		}
+		state := StateRead
+		if msg.claimed {
+			state = StateStored
+		}
+		receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: state, TS: ts})
+	}
+	return s.appendReceipts(id, receipts)
+}
+
+// SettleClaim replaces each named message's claim receipt with a plain queued
+// one. The caller holds the delivery lock, so no turn boundary can change
+// these messages before the settlement lands.
+func (s *Store) SettleClaim(id string, msgIDs []string) error {
+	if len(msgIDs) == 0 {
+		return nil
+	}
+	f, err := s.lockMailbox(id, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer Unlock(f)
+	ts := envelope.FormatTime(time.Now())
+	receipts := make([]receipt, len(msgIDs))
+	for i, msgID := range msgIDs {
+		receipts[i] = receipt{ID: msgID, State: StateQueued, TS: ts}
+	}
+	return s.appendReceipts(id, receipts)
+}
+
+// MarkHandedOver replaces each named message's claimed queued receipt with a
+// plain queued one: the message was handed to the harness, not only claimed.
+// Messages no longer claimed queued are left alone.
+func (s *Store) MarkHandedOver(id string, msgIDs []string) error {
+	if len(msgIDs) == 0 {
+		return nil
+	}
+	wanted := make(map[string]bool, len(msgIDs))
+	for _, msgID := range msgIDs {
+		wanted[msgID] = true
+	}
+	f, err := s.lockMailbox(id, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer Unlock(f)
+	msgs, err := s.messagesLocked(f, id)
+	if err != nil {
+		return err
+	}
+	ts := envelope.FormatTime(time.Now())
+	var receipts []receipt
+	for _, msg := range msgs {
+		if msg.State == StateRead || !wanted[msg.Envelope.ID] {
+			continue
+		}
+		if msg.State == StateQueued && !msg.claimed {
+			continue
+		}
+		receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: StateQueued, TS: ts})
+	}
+	return s.appendReceipts(id, receipts)
 }
 
 // ReleaseQueued returns every queued message to stored: the process they were
@@ -591,13 +684,18 @@ func (s *Store) readInbox(f *os.File) ([]envelope.Envelope, error) {
 	return envs, sc.Err()
 }
 
-func (s *Store) states(id string) (map[string]MessageState, error) {
+type receiptState struct {
+	state   MessageState
+	claimed bool
+}
+
+func (s *Store) states(id string) (map[string]receiptState, error) {
 	if s.parsed != nil {
 		s.parsed(s.receiptsPath(id))
 	}
 	data, err := os.ReadFile(s.receiptsPath(id))
 	if errors.Is(err, os.ErrNotExist) {
-		return map[string]MessageState{}, nil
+		return map[string]receiptState{}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -605,7 +703,7 @@ func (s *Store) states(id string) (map[string]MessageState, error) {
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		data = data[:bytes.LastIndexByte(data, '\n')+1]
 	}
-	states := map[string]MessageState{}
+	states := map[string]receiptState{}
 	for n, line := range bytes.Split(data, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -614,15 +712,16 @@ func (s *Store) states(id string) (map[string]MessageState, error) {
 		if err := json.Unmarshal(line, &r); err != nil {
 			return nil, fmt.Errorf("receipts line %d: %w", n+1, err)
 		}
-		states[r.ID] = r.State
+		states[r.ID] = receiptState{state: r.State, claimed: r.State == StateQueued && r.Claimed}
 	}
 	return states, nil
 }
 
 type receipt struct {
-	ID    string       `json:"id"`
-	State MessageState `json:"state"`
-	TS    string       `json:"ts"`
+	ID      string       `json:"id"`
+	State   MessageState `json:"state"`
+	TS      string       `json:"ts"`
+	Claimed bool         `json:"claimed,omitempty"`
 }
 
 func (s *Store) appendReceipts(id string, receipts []receipt) error {
@@ -712,11 +811,11 @@ func (s *Store) withStates(id string, envs []envelope.Envelope) ([]Message, erro
 	}
 	msgs := make([]Message, len(envs))
 	for i, env := range envs {
-		state, ok := states[env.ID]
+		rec, ok := states[env.ID]
 		if !ok {
-			state = StateStored
+			rec = receiptState{state: StateStored}
 		}
-		msgs[i] = Message{Envelope: env, State: state}
+		msgs[i] = Message{Envelope: env, State: rec.state, claimed: rec.claimed}
 	}
 	counts := make(map[string]int)
 	for _, msg := range msgs {
