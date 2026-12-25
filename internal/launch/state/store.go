@@ -31,6 +31,7 @@ type Record struct {
 	Report       string    `json:"report"`
 	RemoteReport string    `json:"remote_report,omitempty"`
 	Main         string    `json:"main,omitempty"`
+	Base         string    `json:"base,omitempty"`
 	LaunchTime   time.Time `json:"launch_time"`
 	BriefRead    bool      `json:"brief_read"`
 }

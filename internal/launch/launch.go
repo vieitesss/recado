@@ -181,6 +181,9 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 	localMain := mainCheckout(ctx, localCWD)
+	if commit, ok := gitRefCommit(ctx, localCWD, "HEAD"); ok {
+		rec.Base = commit
+	}
 
 	target := remote.Open(rec.Host, localCWD, localMain)
 	if err := target.ValidateLocal(stageEntry.Skills); err != nil {
