@@ -17,6 +17,8 @@ func TestLaunchHelpDocumentsAgentIDFormat(t *testing.T) {
 	assertContains(t, stdout, "subagent-<stage>-<suffix>")
 	assertContains(t, stdout, "subagent-adhoc-<suffix>")
 	assertContains(t, stdout, "6 random lowercase letters or digits")
+	assertContains(t, stdout, "SUBAGENT_REGISTER_TIMEOUT_MS")
+	assertNotContains(t, stdout, "SUBAGENT_REGISTER_POLLS")
 	assertNotContains(t, stdout, "<pid>")
 }
 
