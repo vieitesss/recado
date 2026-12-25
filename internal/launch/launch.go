@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -391,7 +392,24 @@ func launchName(stage string) string {
 	if stage == "" {
 		stage = "adhoc"
 	}
-	return fmt.Sprintf("subagent-%s-%d", stage, os.Getpid())
+	taken := map[string]struct{}{}
+	if recs, err := state.Open().List(); err == nil {
+		for _, rec := range recs {
+			taken[rec.Name] = struct{}{}
+		}
+	}
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	for {
+		var b [6]byte
+		rand.Read(b[:])
+		for i := range b {
+			b[i] = alphabet[int(b[i])%len(alphabet)]
+		}
+		name := "subagent-" + stage + "-" + string(b[:])
+		if _, exists := taken[name]; !exists {
+			return name
+		}
+	}
 }
 
 func launchTag(rec state.Record) string {
