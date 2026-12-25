@@ -44,26 +44,29 @@ type Target interface {
 }
 
 // Open returns a Target for host ("local" or a configured SSH Host name).
-func Open(host, localCWD, localMain string) Target {
+func Open(host, localCWD, localMain, sessionName string) Target {
 	if host == "local" {
 		return &localTarget{
-			localCWD:  localCWD,
-			localMain: localMain,
+			localCWD:    localCWD,
+			localMain:   localMain,
+			sessionName: sessionName,
 		}
 	}
 	return &remoteTarget{
-		Conn:      Conn{host: host},
-		localCWD:  localCWD,
-		localMain: localMain,
+		Conn:        Conn{host: host},
+		localCWD:    localCWD,
+		localMain:   localMain,
+		sessionName: sessionName,
 	}
 }
 
 type localTarget struct {
-	localCWD   string
-	localMain  string
-	mainDir    string
-	skillsText string
-	session    string
+	localCWD    string
+	localMain   string
+	mainDir     string
+	skillsText  string
+	session     string
+	sessionName string
 }
 
 func (l *localTarget) ValidateLocal(skills []string) error {
@@ -82,8 +85,11 @@ func (l *localTarget) ValidateLocal(skills []string) error {
 }
 
 func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, caller string) (string, error) {
+	if l.sessionName != "" {
+		return caller, nil
+	}
 	if os.Getenv("REX_BLOCK") == "" {
-		return "", errors.New("REX_BLOCK is not set; run from a Rex terminal")
+		return "", errors.New("REX_BLOCK is not set; run from a Rex terminal or pass --session NAME")
 	}
 	session, err := rexClient.WhoamiSession(ctx)
 	if err != nil {
@@ -93,9 +99,16 @@ func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, ca
 	return caller, nil
 }
 
-func (l *localTarget) Prepare(ctx context.Context, _ *rex.Client, _ string, _ []string, _ []attachment.Attachment) (Prepared, error) {
+func (l *localTarget) Prepare(ctx context.Context, rexClient *rex.Client, _ string, _ []string, _ []attachment.Attachment) (Prepared, error) {
 	if err := runLocalWorktreeSetup(ctx, l.localCWD, l.mainDir); err != nil {
 		return Prepared{}, err
+	}
+	if l.sessionName != "" {
+		session, err := rexClient.EnsureSession(ctx, "local", l.sessionName, l.mainDir)
+		if err != nil {
+			return Prepared{}, err
+		}
+		l.session = session
 	}
 	return Prepared{
 		CWD:     l.localCWD,

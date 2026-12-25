@@ -6,8 +6,11 @@ messages guide, and `recado subagent --help` for the full flag reference.
 
 ## Requirements
 
-- Run from a Rex terminal. `recado subagent launch` fails with
-  `REX_BLOCK is not set` otherwise.
+- Launch from a Rex terminal, or pass `--session NAME` to name (and create
+  when missing) the Rex session on the target Host and launch from outside
+  Rex. Without `--session`, a local launch needs a Rex terminal and fails with
+  `REX_BLOCK is not set; run from a Rex terminal or pass --session NAME`; a
+  remote launch uses the remote `subagents` session.
 - Configure any remote Machine as an ssh machine in `machines.toml` before
   targeting it.
 - Use `rex capture -b BLOCK` to inspect a window, or `rex window close WINDOW`
@@ -33,6 +36,11 @@ EOF
   on that Machine on a new branch named `NAME` from the last commit of `--cwd`.
 - `--host` runs on a specific Machine or `local` and skips Placement. Without
   it, Placement picks the Machine.
+- `--session NAME` names the Rex session on the target Host where the window
+  opens, creating it when missing. A new local session starts in the main
+  checkout, not `--cwd`. It works outside a Rex terminal, and inside one it
+  wins over the caller's session. Without it, a local launch uses the caller's
+  session and a remote launch uses `subagents`.
 - `--file` attaches a readable file outside the repo's commits so a remote
   Subagent can open it. Repeat `--file` for multiple files.
 - `--stage` is optional. Omit it for an ad-hoc Subagent with the `builder`
