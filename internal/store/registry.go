@@ -173,9 +173,13 @@ func (e *DamagedError) Error() string { return e.Err.Error() }
 
 func (e *DamagedError) Unwrap() error { return e.Err }
 
+// maxAgentIDLen keeps id.json within the 255-byte file name limit of common
+// file systems. An id that cannot name its entry file is unknown.
+const maxAgentIDLen = 250
+
 // Lookup returns the registry entry for id, active or archived.
 func (s *Store) Lookup(id string) (Agent, error) {
-	if !addr.ValidID(id) {
+	if !addr.ValidID(id) || len(id) > maxAgentIDLen {
 		return Agent{}, fmt.Errorf("%w: %q", ErrUnknownAgent, id)
 	}
 	a, err := s.readEither(id, activeDir, archiveDir)
