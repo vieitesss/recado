@@ -329,3 +329,65 @@ func TestPullMovesPastAnOverlongRecipientAfterGrace(t *testing.T) {
 	}
 	nothingRepeated(t, rig, fake, 1, 1)
 }
+
+func TestPullMovesPastADamagedRecipientAfterGrace(t *testing.T) {
+	rig, fake := bossRig(t)
+	damaged := filepath.Join(rig.local.Root(), "agents", "broken-77.json")
+	if err := os.WriteFile(damaged, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stuck := appendStreamMessageTo(t, rig.remote, "host", "broken-77", "stuck")
+	appendStreamMessageTo(t, rig.remote, "host", "boss", "next")
+
+	if _, err := rig.pull(t, t0); err == nil {
+		t.Fatal("pull within grace delivered past the damaged registry entry")
+	}
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("pull after grace done=%v err=%v, want caught up", done, err)
+	}
+	if got := rig.bodies(t, bossID); !slices.Equal(got, []string{"next"}) {
+		t.Fatalf("boss got %q, want the message behind the damaged recipient", got)
+	}
+	records := rig.records(t)
+	if !slices.Equal(recordedIDs(records), []string{stuck.ID}) || !strings.Contains(records[0].Reason, "damaged") {
+		t.Fatalf("records = %+v, want %s recorded as damaged", records, stuck.ID)
+	}
+	notices := rig.notices(t)
+	if len(notices) != 1 || notices[0].Kind != envelope.KindUndeliverable || !strings.Contains(notices[0].Body, "damaged") {
+		t.Fatalf("notices = %+v, want one undeliverable notice", notices)
+	}
+	for _, private := range []string{rig.local.Root(), "agents/", "broken-77.json"} {
+		if strings.Contains(notices[0].Body, private) {
+			t.Fatalf("notice tells the other machine %q: %s", private, notices[0].Body)
+		}
+	}
+	nothingRepeated(t, rig, fake, 1, 1)
+}
+
+func TestPullDeliversToADamagedRecipientRepairedWithinGrace(t *testing.T) {
+	rig, fake := bossRig(t)
+	damaged := filepath.Join(rig.local.Root(), "agents", "broken-77.json")
+	if err := os.WriteFile(damaged, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendStreamMessageTo(t, rig.remote, "host", "broken-77", "heal")
+	appendStreamMessageTo(t, rig.remote, "host", "boss", "after")
+
+	if _, err := rig.pull(t, t0); err == nil {
+		t.Fatal("pull delivered to the damaged registry entry")
+	}
+	register(t, rig, "broken-77", "healer")
+	if done, err := rig.pull(t, t0.Add(time.Minute)); err != nil || !done {
+		t.Fatalf("pull after repair done=%v err=%v, want caught up", done, err)
+	}
+	if got := rig.bodies(t, "broken-77"); !slices.Equal(got, []string{"heal"}) {
+		t.Fatalf("healed agent got %q", got)
+	}
+	if got := rig.bodies(t, bossID); !slices.Equal(got, []string{"after"}) {
+		t.Fatalf("boss got %q", got)
+	}
+	if records, notices := rig.records(t), rig.notices(t); records != nil || notices != nil {
+		t.Fatalf("records = %+v, notices = %+v; want none", records, notices)
+	}
+	nothingRepeated(t, rig, fake, 2, 0)
+}
