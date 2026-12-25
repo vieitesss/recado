@@ -213,9 +213,39 @@ func TestPullRejectsBadAttachmentsAndDeliversTextWithReason(t *testing.T) {
 			if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
 				t.Fatal(err)
 			}
-			first := appendPulledEnvelope(t, rig.remote, "manager", "first text", tc.attachments)
-			appendPulledReply(t, rig.remote, first, "later reply")
-			if done, err := rig.pull(t, t0); err != nil || !done {
+			var first envelope.Envelope
+			var done bool
+			var err error
+			if tc.name == "name with control character" {
+				to, parseErr := addr.Parse("recado+upstream://host/manager")
+				if parseErr != nil {
+					t.Fatal(parseErr)
+				}
+				first, err = envelope.New(addr.Local("worker"), to, envelope.KindMessage, "first text", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				first.Attachments = tc.attachments
+				reply, replyErr := envelope.New(addr.Local("worker"), to, envelope.KindAnswer, "later reply", nil)
+				if replyErr != nil {
+					t.Fatal(replyErr)
+				}
+				reply.ReplyTo = first.ID
+				firstRaw, rawErr := json.Marshal(first)
+				if rawErr != nil {
+					t.Fatal(rawErr)
+				}
+				replyRaw, rawErr := json.Marshal(reply)
+				if rawErr != nil {
+					t.Fatal(rawErr)
+				}
+				done, err = pullRawEnvelopeJSON(t, rig, firstRaw, replyRaw)
+			} else {
+				first = appendPulledEnvelope(t, rig.remote, "manager", "first text", tc.attachments)
+				appendPulledReply(t, rig.remote, first, "later reply")
+				done, err = rig.pull(t, t0)
+			}
+			if err != nil || !done {
 				t.Fatalf("pull done=%v err=%v", done, err)
 			}
 			body := assertPulledRejected(t, rig, first, tc.wantReason)

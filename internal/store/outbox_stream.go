@@ -2,12 +2,10 @@ package store
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/vieitesss/recado/internal/envelope"
 )
@@ -95,58 +93,6 @@ func withoutAttachments(env envelope.Envelope) envelope.Envelope {
 	return env
 }
 
-// decodeOutboxAttachmentEnvelope decodes an envelope stored in an outbox,
-// treating an attachments field envelope.Decode would reject as an attachment
-// rejection rather than a damaged message.
-func decodeOutboxAttachmentEnvelope(raw []byte) (envelope.Envelope, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return envelope.Decode(raw)
-	}
-	var keys []string
-	for key := range fields {
-		if strings.EqualFold(key, "attachments") {
-			keys = append(keys, key)
-		}
-	}
-	if len(keys) == 0 {
-		return envelope.Decode(raw)
-	}
-	exact := false
-	for _, key := range keys {
-		if key == "attachments" {
-			exact = true
-		}
-	}
-	rawAttachments := fields["attachments"]
-	for _, key := range keys {
-		delete(fields, key)
-	}
-	clean, err := json.Marshal(fields)
-	if err != nil {
-		return envelope.Envelope{}, err
-	}
-	env, err := envelope.Decode(clean)
-	if err != nil {
-		return envelope.Envelope{}, err
-	}
-	if len(keys) > 1 || !exact {
-		env.Body = envelope.AttachmentsRejected(env.Body, `the "attachments" field is spelled differently`)
-		return env, nil
-	}
-	if trimmed := bytes.TrimSpace(rawAttachments); len(trimmed) == 0 || trimmed[0] != '[' {
-		env.Body = envelope.AttachmentsRejected(env.Body, `the "attachments" field is not a list of files`)
-		return env, nil
-	}
-	var attachments []envelope.Attachment
-	if err := json.Unmarshal(rawAttachments, &attachments); err != nil {
-		env.Body = envelope.AttachmentsRejected(env.Body, `the "attachments" field is not a list of files`)
-		return env, nil
-	}
-	env.Attachments = attachments
-	return env, nil
-}
-
 // OutboxConsumer delivers a stream and persists its cursor only after delivery.
 // CaughtUp decides whether a watermark ends consumption; false keeps reading.
 // Others, when set, sees the records a frame skipped before it moves the
@@ -172,7 +118,6 @@ type OutboxConsumer struct {
 // one, resets the cursor to 0 and ends consumption with an error: the next
 // stream reads from the start.
 func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) {
-	decode := decodeOutboxAttachmentEnvelope
 	reader := bufio.NewReader(r)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -202,7 +147,7 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 			}
 		}
 		if f.Envelope != nil {
-			env, err := decode(f.Envelope)
+			env, err := envelope.DecodeRelayed(f.Envelope)
 			if err != nil {
 				return false, progressed, err
 			}

@@ -2,6 +2,7 @@
 package envelope
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -101,6 +102,180 @@ func Decode(line []byte) (Envelope, error) {
 	if err := json.Unmarshal(line, &wire); err != nil {
 		return Envelope{}, fmt.Errorf("envelope: %w", err)
 	}
+	return fromWire(wire)
+}
+
+// DecodeRelayed parses one JSON line read from another machine's outbox. An
+// attachments field Decode would reject becomes an attachment rejection note;
+// with duplicate exact "attachments" keys the last value wins.
+func DecodeRelayed(line []byte) (Envelope, error) {
+	type member struct {
+		key string
+		raw []byte
+	}
+	i := skipJSONSpace(line, 0)
+	if i >= len(line) || line[i] != '{' {
+		return Decode(line)
+	}
+	i = skipJSONSpace(line, i+1)
+	var members []member
+	var lastExact []byte
+	folded, exact := false, false
+	if i < len(line) && line[i] == '}' {
+		i++
+	} else {
+		for {
+			keyStart := i
+			keyEnd, ok := scanJSONString(line, keyStart)
+			if !ok {
+				return Decode(line)
+			}
+			var key string
+			if err := json.Unmarshal(line[keyStart:keyEnd], &key); err != nil {
+				return Decode(line)
+			}
+			i = skipJSONSpace(line, keyEnd)
+			if i >= len(line) || line[i] != ':' {
+				return Decode(line)
+			}
+			valueStart := skipJSONSpace(line, i+1)
+			valueEnd, ok := scanJSONValue(line, valueStart)
+			if !ok {
+				return Decode(line)
+			}
+			raw := bytes.TrimSpace(line[valueStart:valueEnd])
+			i = skipJSONSpace(line, valueEnd)
+			if strings.EqualFold(key, "attachments") {
+				if key == "attachments" {
+					if lastExact != nil && !json.Valid(lastExact) {
+						return Decode(line)
+					}
+					exact, lastExact = true, raw
+				} else {
+					if !json.Valid(raw) {
+						return Decode(line)
+					}
+					folded = true
+				}
+			} else {
+				members = append(members, member{key: key, raw: raw})
+			}
+			if i < len(line) && line[i] == '}' {
+				i++
+				break
+			}
+			if i >= len(line) || line[i] != ',' {
+				return Decode(line)
+			}
+			i = skipJSONSpace(line, i+1)
+		}
+	}
+	if skipJSONSpace(line, i) != len(line) {
+		return Decode(line)
+	}
+	if !exact && !folded {
+		return Decode(line)
+	}
+	var clean bytes.Buffer
+	clean.WriteByte('{')
+	for i, m := range members {
+		if i > 0 {
+			clean.WriteByte(',')
+		}
+		key, err := json.Marshal(m.key)
+		if err != nil {
+			return Envelope{}, err
+		}
+		clean.Write(key)
+		clean.WriteByte(':')
+		clean.Write(m.raw)
+	}
+	clean.WriteByte('}')
+	env, err := Decode(clean.Bytes())
+	if err != nil {
+		return Envelope{}, err
+	}
+	if folded {
+		env.Body = AttachmentsRejected(env.Body, `the "attachments" field is spelled differently`)
+		return env, nil
+	}
+	if len(lastExact) == 0 || lastExact[0] != '[' {
+		env.Body = AttachmentsRejected(env.Body, `the "attachments" field is not a list of files`)
+		return env, nil
+	}
+	if err := json.Unmarshal(lastExact, &env.Attachments); err != nil {
+		if _, syntax := err.(*json.SyntaxError); syntax {
+			return Decode(line)
+		}
+		env.Attachments = nil
+		env.Body = AttachmentsRejected(env.Body, `the "attachments" field is not a list of files`)
+		return env, nil
+	}
+	return env, nil
+}
+
+func skipJSONSpace(line []byte, i int) int {
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+func scanJSONString(line []byte, i int) (int, bool) {
+	if i >= len(line) || line[i] != '"' {
+		return 0, false
+	}
+	for i++; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1, true
+		}
+	}
+	return 0, false
+}
+
+func scanJSONValue(line []byte, i int) (int, bool) {
+	if i >= len(line) {
+		return 0, false
+	}
+	switch line[i] {
+	case '"':
+		return scanJSONString(line, i)
+	case '{', '[':
+		depth := 0
+		for ; i < len(line); i++ {
+			switch line[i] {
+			case '"':
+				end, ok := scanJSONString(line, i)
+				if !ok {
+					return 0, false
+				}
+				i = end - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+		}
+		return 0, false
+	default:
+		start := i
+		for ; i < len(line); i++ {
+			switch line[i] {
+			case ',', '}', ']', ' ', '\t', '\r', '\n':
+				return i, i > start
+			}
+		}
+		return i, i > start
+	}
+}
+
+func fromWire(wire wireEnvelope) (Envelope, error) {
 	if wire.V != Version {
 		return Envelope{}, fmt.Errorf("envelope: version %d, this recado speaks %d", wire.V, Version)
 	}

@@ -111,7 +111,7 @@ func (s *Store) ReadOutbox(after int64, names []string) (OutboxBatch, error) {
 		}
 		start := batch.End
 		batch.End += int64(len(line))
-		env, err := decodeOutboxAttachmentEnvelope(line)
+		env, err := envelope.Decode(line)
 		if err != nil {
 			return failed, fmt.Errorf("outbox at %d: %w", start, err)
 		}
