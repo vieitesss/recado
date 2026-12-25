@@ -37,6 +37,11 @@ What a live agent's harness last reported: busy while a turn runs, idle
 between turns. A gone agent has no state.
 _Avoid_: status (for liveness)
 
+**Waiting**:
+A live, idle agent that needs its owner to act next: it isn't a Subagent, and
+none of its Subagents is busy.
+_Avoid_: idle (a Subagent can be idle without waiting), blocked
+
 **Harness**:
 The coding-agent program a session runs in, such as Claude Code, Antigravity,
 Codex, Pi or OpenCode.
