@@ -1,8 +1,12 @@
 package launch_test
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -12,13 +16,11 @@ func commitFile(t *testing.T, dir, name, content, message string) string {
 		t.Fatalf("write %s in %s: %v", name, dir, err)
 	}
 	gitOutput(t, dir, "add", name)
-	gitOutput(t, dir, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "-m", message)
+	gitOutput(t, dir, "-c", "user.email=subagent@test", "-c", "user.name=subagent", "commit", "-q", "-m", message)
 	return gitOutput(t, dir, "rev-parse", "HEAD")
 }
 
 func TestLaunchRecordsBaseCommit(t *testing.T) {
-	t.Parallel()
-
 	t.Run("local launch records cwd HEAD", func(t *testing.T) {
 		f := newFixture(t)
 		want := gitOutput(t, f.repoDir, "rev-parse", "HEAD")
@@ -78,4 +80,381 @@ func TestLaunchRecordsBaseCommit(t *testing.T) {
 			t.Fatalf("recorded base = %q, want %q", got, want)
 		}
 	})
+}
+
+func writeReport(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir report dir: %v", err)
+	}
+	content := ""
+	for _, line := range lines {
+		content += line + "\n"
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write report: %v", err)
+	}
+}
+
+func newCheckFixture(t *testing.T) (*fixture, string, string, stateRecord) {
+	t.Helper()
+	f := newFixture(t)
+	base := gitOutput(t, f.repoDir, "rev-parse", "HEAD")
+	wt := filepath.Join(f.root, "subagent-wt")
+	gitOutput(t, f.repoDir, "worktree", "add", "-q", "-b", "subagent-work", wt, base)
+	report := filepath.Join(f.repoDir, ".agents", "reports", "widget-build.md")
+	rec := stateRecord{
+		Window:    "win-check",
+		Block:     "blk-check",
+		Name:      "subagent-build-widget",
+		Stage:     "build",
+		Item:      "widget",
+		Caller:    "recado://local/manager",
+		CWD:       wt,
+		Host:      "local",
+		Report:    report,
+		Base:      base,
+		BriefRead: true,
+	}
+	return f, base, wt, rec
+}
+
+func TestCheckLocalEvidenceAndPassingGate(t *testing.T) {
+	f, _, wt, rec := newCheckFixture(t)
+	commitFile(t, wt, "work.txt", "work\n", "add widget work")
+	lines := make([]string, 0, 15)
+	for i := 1; i <= 15; i++ {
+		lines = append(lines, fmt.Sprintf("report line %02d", i))
+	}
+	writeReport(t, rec.Report, lines...)
+	f.seedRecord("", rec)
+
+	stdout, stderr, code := f.run("check", rec.Name, "--", "/bin/true")
+	if code != 0 {
+		t.Fatalf("check exit = %d, want 0; stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	if stderr != "" {
+		t.Fatalf("unexpected stderr:\n%s", stderr)
+	}
+	assertContains(t, stdout, "== report ==\nreport line 01\n")
+	assertContains(t, stdout, "report line 12\n")
+	assertNotContains(t, stdout, "report line 13")
+	assertContains(t, stdout, "== commits ==\n")
+	assertContains(t, stdout, "add widget work")
+	assertContains(t, stdout, "== diff stat ==\n")
+	assertContains(t, stdout, "work.txt")
+	assertNotContains(t, stdout, "uncommitted")
+	assertContains(t, stdout, "== gate ==\ngate: passed\n")
+	if !(strings.Index(stdout, "== report ==") < strings.Index(stdout, "== commits ==") &&
+		strings.Index(stdout, "== commits ==") < strings.Index(stdout, "== diff stat ==") &&
+		strings.Index(stdout, "== diff stat ==") < strings.Index(stdout, "== gate ==")) {
+		t.Fatalf("sections out of order:\n%s", stdout)
+	}
+	logPath := strings.TrimSuffix(rec.Report, ".md") + "-gate.log"
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("passing gate should not keep log %s: err=%v", logPath, err)
+	}
+}
+
+func TestCheckResolvesTargetAndBaseOverride(t *testing.T) {
+	f, _, wt, rec := newCheckFixture(t)
+	writeReport(t, rec.Report, "report body")
+	first := commitFile(t, wt, "first.txt", "first\n", "first work")
+	commitFile(t, wt, "second.txt", "second\n", "second work")
+	f.seedRecord("", rec)
+
+	for _, target := range []string{rec.Window, rec.Name} {
+		stdout, stderr, code := f.run("check", target, "--base", first)
+		if code != 0 {
+			t.Fatalf("check %s exit = %d, stderr:\n%s", target, code, stderr)
+		}
+		assertContains(t, stdout, "second work")
+		assertNotContains(t, stdout, "first work")
+		assertContains(t, stdout, "second.txt")
+		assertNotContains(t, stdout, "first.txt")
+	}
+
+	stdout, stderr, code := f.run("check", rec.Name)
+	if code != 0 {
+		t.Fatalf("check with recorded base exit = %d, stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stdout, "first work")
+	assertContains(t, stdout, "second work")
+	assertContains(t, stdout, "first.txt")
+	assertContains(t, stdout, "second.txt")
+}
+
+func TestCheckOldRecordWithoutBaseAsksForBase(t *testing.T) {
+	f, base, _, rec := newCheckFixture(t)
+	rec.Base = ""
+	writeReport(t, rec.Report, "report body")
+	f.seedRecord("", rec)
+
+	_, stderr, code := f.run("check", rec.Name)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit without a base")
+	}
+	assertContains(t, stderr, "pass --base REF")
+
+	stdout, stderr, code := f.run("check", rec.Name, "--base", base)
+	if code != 0 {
+		t.Fatalf("old record with --base exit = %d, stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stdout, "gate: not run")
+}
+
+func TestCheckNoCommitsOmitsDiffStat(t *testing.T) {
+	f, _, _, rec := newCheckFixture(t)
+	writeReport(t, rec.Report, "report body")
+	f.seedRecord("", rec)
+
+	stdout, stderr, code := f.run("check", rec.Name)
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stdout, "== commits ==\nno commits\n")
+	assertNotContains(t, stdout, "== diff stat ==")
+	assertContains(t, stdout, "gate: not run")
+	logPath := strings.TrimSuffix(rec.Report, ".md") + "-gate.log"
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("no gate command should not create log %s: err=%v", logPath, err)
+	}
+}
+
+func TestCheckUncommittedWarningStillRunsGate(t *testing.T) {
+	f, _, wt, rec := newCheckFixture(t)
+	writeReport(t, rec.Report, "report body")
+	commitFile(t, wt, "tracked.txt", "one\n", "tracked file")
+	if err := os.WriteFile(filepath.Join(wt, "tracked.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "untracked.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(f.root, "gate-ran")
+	gate := filepath.Join(f.root, "gate.sh")
+	writeExe(t, gate, fmt.Sprintf("#!/bin/sh\nprintf 'ran\\n' > %q\n", marker))
+	f.seedRecord("", rec)
+
+	stdout, stderr, code := f.run("check", rec.Name, "--", gate)
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stdout, "== uncommitted (warning) ==\n")
+	assertContains(t, stdout, " M tracked.txt")
+	assertContains(t, stdout, "?? untracked.txt")
+	assertContains(t, stdout, "gate: passed")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("gate did not run despite uncommitted files: %v", err)
+	}
+}
+
+func TestCheckGateFailureShowsExitCodeLast40AndLog(t *testing.T) {
+	f, _, _, rec := newCheckFixture(t)
+	writeReport(t, rec.Report, "report body")
+	f.seedRecord("", rec)
+	script := `i=1
+while [ "$i" -le 60 ]; do echo "gate line $i"; i=$((i+1)); done
+echo "gate stderr tail" >&2
+exit 7`
+	stdout, stderr, code := f.run("check", rec.Name, "--", "/bin/sh", "-c", script)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for failing gate")
+	}
+	if stderr != "" {
+		t.Fatalf("unexpected stderr:\n%s", stderr)
+	}
+	assertContains(t, stdout, "gate: failed (exit 7)")
+	assertNotContains(t, stdout, "gate line 1\n")
+	assertNotContains(t, stdout, "gate line 21\n")
+	assertContains(t, stdout, "gate line 22\n")
+	assertContains(t, stdout, "gate line 60")
+	assertContains(t, stdout, "gate stderr tail")
+	logPath := strings.TrimSuffix(rec.Report, ".md") + "-gate.log"
+	assertContains(t, stdout, "gate log: "+logPath)
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read full gate log: %v", err)
+	}
+	assertContains(t, string(data), "gate line 1\n")
+	assertContains(t, string(data), "gate line 60\n")
+	assertContains(t, string(data), "gate stderr tail")
+}
+
+func TestCheckGateRunsArgvInWorktreeWithoutShell(t *testing.T) {
+	f, _, wt, rec := newCheckFixture(t)
+	writeReport(t, rec.Report, "report body")
+	f.seedRecord("", rec)
+	record := filepath.Join(f.root, "gate-args")
+	gate := filepath.Join(f.root, "gate.sh")
+	writeExe(t, gate, fmt.Sprintf(`#!/bin/sh
+printf 'pwd=%%s\n' "$PWD" > %q
+printf 'argc=%%s\n' "$#" >> %q
+for arg in "$@"; do printf 'arg=%%s\n' "$arg" >> %q; done
+`, record, record, record))
+
+	stdout, stderr, code := f.run("check", rec.Name, "--", gate, "a b", "$HOME", "; echo injected")
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("read gate args record: %v", err)
+	}
+	got := string(data)
+	wantPWD, err := filepath.EvalSymlinks(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertContains(t, got, "pwd="+wantPWD)
+	assertContains(t, got, "argc=3")
+	assertContains(t, got, "arg=a b")
+	assertContains(t, got, "arg=$HOME")
+	assertContains(t, got, "arg=; echo injected")
+}
+
+func TestCheckEvidenceErrors(t *testing.T) {
+	t.Run("missing report", func(t *testing.T) {
+		f, _, _, rec := newCheckFixture(t)
+		rec.Report = filepath.Join(f.root, "missing-report.md")
+		f.seedRecord("", rec)
+		_, stderr, code := f.run("check", rec.Name)
+		if code == 0 {
+			t.Fatal("expected non-zero exit")
+		}
+		assertContains(t, stderr, "missing report")
+		assertContains(t, stderr, rec.Report)
+	})
+
+	t.Run("empty report", func(t *testing.T) {
+		f, _, _, rec := newCheckFixture(t)
+		if err := os.MkdirAll(filepath.Dir(rec.Report), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(rec.Report, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.seedRecord("", rec)
+		_, stderr, code := f.run("check", rec.Name)
+		if code == 0 {
+			t.Fatal("expected non-zero exit")
+		}
+		assertContains(t, stderr, "empty report")
+		assertContains(t, stderr, rec.Report)
+	})
+
+	t.Run("missing worktree", func(t *testing.T) {
+		f, _, _, rec := newCheckFixture(t)
+		writeReport(t, rec.Report, "report body")
+		rec.CWD = filepath.Join(f.root, "gone-worktree")
+		f.seedRecord("", rec)
+		_, stderr, code := f.run("check", rec.Name)
+		if code == 0 {
+			t.Fatal("expected non-zero exit")
+		}
+		assertContains(t, stderr, "missing worktree")
+		assertContains(t, stderr, rec.CWD)
+	})
+
+	t.Run("bad base", func(t *testing.T) {
+		f, _, _, rec := newCheckFixture(t)
+		writeReport(t, rec.Report, "report body")
+		f.seedRecord("", rec)
+		_, stderr, code := f.run("check", rec.Name, "--base", "no-such-base")
+		if code == 0 {
+			t.Fatal("expected non-zero exit")
+		}
+		assertContains(t, stderr, "bad base no-such-base")
+	})
+}
+
+func TestCheckRemoteNotSupportedYet(t *testing.T) {
+	rf := newRemoteFixture(t)
+	rf.seedRecord("", stateRecord{
+		Window: "win-remote-check",
+		Name:   "subagent-build-remote",
+		Host:   "rpi",
+	})
+	_, stderr, code := rf.run("check", "subagent-build-remote")
+	if code == 0 {
+		t.Fatal("expected non-zero exit for remote Subagent")
+	}
+	assertContains(t, stderr, "not supported yet")
+	assertContains(t, stderr, "rpi")
+	if rf.readLog("ssh.log") != "" {
+		t.Fatalf("remote check should not call ssh yet:\n%s", rf.readLog("ssh.log"))
+	}
+}
+
+func TestCheckSignalStopsGateAndChildren(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sig  syscall.Signal
+	}{
+		{name: "SIGINT", sig: syscall.SIGINT},
+		{name: "SIGTERM", sig: syscall.SIGTERM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, _, rec := newCheckFixture(t)
+			writeReport(t, rec.Report, "report body")
+			f.seedRecord("", rec)
+			gatePID := filepath.Join(f.root, "gate.pid")
+			childPID := filepath.Join(f.root, "gate-child.pid")
+			gate := filepath.Join(f.root, "slow-gate.sh")
+			writeExe(t, gate, fmt.Sprintf(`#!/bin/sh
+echo $$ > %q
+sleep 120 &
+echo $! > %q
+wait
+`, gatePID, childPID))
+
+			cmd := exec.Command(binaryPath, "subagent", "check", rec.Name, "--", gate)
+			cmd.Dir = f.repoDir
+			cmd.Env = f.buildEnv()
+			proc := startCmd(t, cmd)
+			gatePid := waitForPIDFile(t, gatePID)
+			childPid := waitForPIDFile(t, childPID)
+			registerPIDCleanup(t, gatePid)
+			registerPIDCleanup(t, childPid)
+			if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatalf("signal check: %v", err)
+			}
+			if err := proc.wait(); err == nil {
+				t.Fatalf("expected check to exit non-zero after %s", tc.name)
+			}
+			waitForCondition(t, "gate and child stopped", func() bool {
+				return !pidAlive(gatePid) && !pidAlive(childPid)
+			})
+		})
+	}
+}
+
+func TestCheckArgumentValidationAndHelp(t *testing.T) {
+	f := newFixture(t)
+	helpOut, helpErr, code := f.run("check", "--help")
+	if code != 0 {
+		t.Fatalf("check --help exit = %d, stderr:\n%s", code, helpErr)
+	}
+	assertContains(t, helpOut, "recado subagent check NAME|WINDOW [--base REF] [-- GATE COMMAND...]")
+	assertContains(t, helpOut, "--base REF")
+
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "missing target", args: []string{"check"}, want: "check needs a NAME or WINDOW"},
+		{name: "unknown option", args: []string{"check", "name", "--bogus"}, want: "check: unexpected option: --bogus"},
+		{name: "base missing value", args: []string{"check", "name", "--base"}, want: "check: --base needs a REF"},
+		{name: "base empty", args: []string{"check", "name", "--base="}, want: "check: --base needs a REF"},
+		{name: "extra argument", args: []string{"check", "name", "extra"}, want: "check: unexpected argument: extra"},
+		{name: "unknown target", args: []string{"check", "no-such-name"}, want: "no Subagent or window named no-such-name"},
+	}
+	for _, tc := range cases {
+		_, stderr, code := f.run(tc.args...)
+		if code == 0 {
+			t.Fatalf("%s: expected non-zero exit", tc.name)
+		}
+		assertContains(t, stderr, tc.want)
+	}
 }
