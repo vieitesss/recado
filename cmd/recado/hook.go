@@ -51,6 +51,8 @@ turn, because a turn-end hook runs inside the turn it would push into.`,
 	cmd.Flags().BoolVar(&options.Hold, "hold", false, "return the waiting messages as the stop decision instead of pushing (turn-end)")
 	cmd.Flags().StringVar(&options.Model, "model", "", "model the harness is running (shims that report it)")
 	cmd.Flags().BoolVar(&options.Launched, "launched", false, "this session was started by a launcher (shims that overwrite the launcher pair)")
+	cmd.Flags().StringVar(&options.CWD, "cwd", "", "the session's directory (session-start)")
+	cmd.Flags().BoolVar(&options.Moved, "moved", false, "the session moved and goes on in another directory (session-start)")
 	return cmd
 }
 

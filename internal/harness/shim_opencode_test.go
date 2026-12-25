@@ -17,6 +17,7 @@ import * as net from "node:net";
 
 const plugin = (await import(pathToFileURL(process.env.SHIM).href)).default;
 const scenario = process.env.SCENARIO;
+const attempts = [];
 const prompts = [];
 const refused = new Set((process.env.REFUSE ?? "").split(",").filter(Boolean));
 const tools = {};
@@ -24,12 +25,19 @@ const shells = {};
 const events = [];
 const failures = [];
 const held = new Map();
+const locations = {};
 const logError = console.error;
 console.error = (...args) => { failures.push(args.join(" ")); logError(...args); };
 
 const ctx = {
 	session: {
+		async get({ sessionID }) {
+			if (process.env.SESSION_GET_FAILS === "1" || sessionID === "ses_fail") throw new Error("session " + sessionID + " is gone");
+			if (sessionID === "ses_hang") return new Promise(() => {});
+			return { location: { directory: locations[sessionID] ?? "" } };
+		},
 		async prompt({ sessionID, text, delivery }) {
+			attempts.push({ sessionID, text });
 			if (refused.has(sessionID)) throw new Error("session " + sessionID + " is busy");
 			const wait = held.get(sessionID);
 			if (wait) await wait();
@@ -55,8 +63,8 @@ const ctx = {
 };
 const result = (value) => console.log("RESULT " + JSON.stringify(value));
 const stop = await plugin.setup(ctx);
-const emit = (type, sessionID) => new Promise((done) =>
-	events.push({ value: { type, data: { sessionID } }, done }));
+const emit = (type, sessionID, data = {}) => new Promise((done) =>
+	events.push({ value: { type, data: { sessionID, ...data } }, done }));
 
 const sockPath = process.env.RECADO_STATE_DIR + "/run/opencode-" + process.pid + "-1.sock";
 const push = (frame) => dial(sockPath, frameLine(frame)).reply;
@@ -90,6 +98,16 @@ async function occupy() {
 const recado = (...args) => new Promise((resolve, reject) =>
 	execFile("recado", args, { encoding: "utf8", env: { ...process.env, RECADO_ADDR: "sender", RECADO_HARNESS: "opencode" } },
 		(err, stdout, stderr) => err ? reject(new Error(stderr)) : resolve(stdout)));
+const recadoAs = (addr, ...args) => new Promise((resolve, reject) => {
+	const child = execFile("recado", args, { encoding: "utf8", env: { ...process.env, RECADO_ADDR: addr, RECADO_HARNESS: "opencode" } },
+		(err, stdout, stderr) => err ? reject(new Error(stderr)) : resolve(stdout));
+	child.stdin?.on("error", () => {});
+	child.stdin?.end("{}");
+});
+const waitFor = async (ready, ms = 4000) => {
+	const end = Date.now() + ms;
+	while (!ready() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
+};
 
 // retried has recado drain the message to B again, and reports how it ended.
 async function retried(sent) {
@@ -237,6 +255,100 @@ const cases = {
 		result({ mode: (fs.statSync(process.env.RECADO_STATE_DIR + "/run").mode & 0o777).toString(8) });
 	},
 
+	async sessionDirectory() {
+		await emit("session.created", "ses_a", { location: { directory: process.env.SESSION_DIR } });
+		result({});
+	},
+
+	async sessionDiscovered() {
+		locations["ses_a"] = process.env.SESSION_DIR;
+		await emit("session.execution.started", "ses_a");
+		await settle();
+		result({});
+	},
+
+	async sessionDirectoryUnknown() {
+		await emit("session.execution.started", "ses_a");
+		await settle();
+		result({});
+	},
+
+	async sessionLookupHangs() {
+		await emit("session.created", "ses_hang");
+		await emit("session.created", "ses_fail");
+		await emit("session.created", "ses_other", { location: { directory: process.env.SESSION_DIR } });
+		result({});
+	},
+
+	async refusedKeepsHandedOver() {
+		await twoSessions();
+		const gate = hold("ses_a");
+		const first = push({ agent: "ses_a", id: "ID-P", text: "pushed A" });
+		await gate.entered;
+		await emit("session.execution.succeeded", "ses_a");
+		gate.refuse();
+		const firstReply = await first;
+		const second = await push({ agent: "ses_b", id: "ID-B", text: "for B" });
+		await emit("session.execution.started", "ses_a");
+		result({ first: firstReply, second, prompts });
+	},
+
+	async handedOverAfterDelete() {
+		await twoSessions();
+		const gate = hold("ses_a");
+		await emit("session.execution.succeeded", "ses_a");
+		await gate.entered;
+		const errors = failures.length;
+		gate.refuse();
+		await waitFor(() => failures.length > errors);
+		await emit("session.deleted", "ses_a");
+		const b = await push({ agent: "ses_b", id: "ID-B", text: "for B" });
+		await emit("session.created", "ses_a");
+		result({ b, prompts });
+	},
+
+	async recreatedWhileInFlight() {
+		await emit("session.created", "ses_a");
+		const gate = hold("ses_a");
+		await emit("session.execution.succeeded", "ses_a");
+		await gate.entered;
+		await emit("session.deleted", "ses_a");
+		await emit("session.created", "ses_a");
+		gate.refuse();
+		await waitFor(() => prompts.some((p) => p.sessionID === "ses_a"));
+		result({ attempts: attempts.filter((p) => p.sessionID === "ses_a").length, prompts: prompts.filter((p) => p.sessionID === "ses_a") });
+	},
+
+	async refusedAfterEventsDuringPrompt() {
+		const gate = hold("ses_a");
+		await emit("session.created", "ses_a");
+		await gate.entered;
+		refused.add("ses_a");
+		await emit("session.execution.started", "ses_a");
+		await emit("session.execution.started", "ses_a");
+		gate.refuse();
+		await waitFor(() => attempts.filter((p) => p.sessionID === "ses_a").length >= 3);
+		await settle();
+		result({ attempts: attempts.filter((p) => p.sessionID === "ses_a").length });
+	},
+
+	async sessionMoved() {
+		if (process.env.SESSION_MODEL) {
+			await recadoAs("ses_a", "hook", "opencode", "session-start", "--model", process.env.SESSION_MODEL);
+		}
+		const first = process.env.SESSION_DIR;
+		const second = process.env.SESSION_DIR2;
+		await emit("session.created", "ses_a", { location: { directory: first } });
+		await emit("session.execution.started", "ses_a");
+		const gate = hold("ses_a");
+		const queued = push({ agent: "ses_a", text: "across the move" });
+		await gate.entered;
+		await emit("session.moved", "ses_a", { location: { directory: second } });
+		gate.release();
+		await queued;
+		result({ prompts });
+	},
+
 	async lifecycle() {
 		await emit("session.created", "ses_a");
 		await emit("session.execution.started", "ses_a");
@@ -295,6 +407,227 @@ func TestOpenCodePluginCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	if failures, _ := got["failures"].([]any); len(failures) != 0 {
 		t.Errorf("the lifecycle logged failures: %v", failures)
 	}
+}
+
+func TestOpenCodeSessionUsesItsOwnDirectory(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	dir := t.TempDir()
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionDirectory",
+		"SESSION_DIR":      dir,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	ag := lookupShimAgent(t, state, "ses_a")
+	if ag.CWD != dir {
+		t.Errorf("session cwd = %q, want its own directory %q", ag.CWD, dir)
+	}
+	if ag.Name != store.DeriveName(dir) {
+		t.Errorf("session name = %q, want %q", ag.Name, store.DeriveName(dir))
+	}
+}
+
+func TestOpenCodeSessionFoundByAnotherEventGetsItsDirectory(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	dir := t.TempDir()
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionDiscovered",
+		"SESSION_DIR":      dir,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	ag := lookupShimAgent(t, state, "ses_a")
+	if ag.CWD != dir {
+		t.Errorf("session cwd = %q, want its own directory %q", ag.CWD, dir)
+	}
+}
+
+func TestOpenCodeSessionMoveUpdatesDirectoryAndKeepsQueue(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	first, second := t.TempDir(), t.TempDir()
+	got := runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionMoved",
+		"SESSION_DIR":      first,
+		"SESSION_DIR2":     second,
+		"SESSION_MODEL":    "model-x",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	ag := lookupShimAgent(t, state, "ses_a")
+	if ag.CWD != second || ag.Name != store.DeriveName(second) {
+		t.Errorf("moved session = cwd %q name %q, want %q / %q", ag.CWD, ag.Name, second, store.DeriveName(second))
+	}
+	if ag.State != store.AgentBusy {
+		t.Errorf("state after move = %q, want busy kept", ag.State)
+	}
+	if ag.Model != "model-x" {
+		t.Errorf("model after move = %q, want model-x kept", ag.Model)
+	}
+	prompts, _ := got["prompts"].([]any)
+	if len(prompts) != 1 {
+		t.Fatalf("the session received %d prompts, want the queued one once: %v", len(prompts), prompts)
+	}
+	if prompt, _ := prompts[0].(map[string]any); prompt["text"] != "across the move" {
+		t.Errorf("prompt after move = %v, want the queued message", prompt)
+	}
+}
+
+func TestOpenCodeRefusalKeepsHandedOverMessagesInOrder(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "refusedKeepsHandedOver",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "turn-end",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-H1","text":"H one"},{"id":"ID-H2","text":"H two"}]}`,
+	}, 30*time.Second)
+	if reply, _ := got["first"].(string); !strings.Contains(reply, `"ok":false`) {
+		t.Errorf("the refused push reply = %v, want a refusal", got["first"])
+	}
+	if got["second"] != `{"ok":true}` {
+		t.Errorf("the other session's reply = %v, want an acceptance", got["second"])
+	}
+	prompts, _ := got["prompts"].([]any)
+	var handedOver []string
+	for _, p := range prompts {
+		m, _ := p.(map[string]any)
+		if m["sessionID"] == "ses_a" {
+			handedOver = append(handedOver, m["text"].(string))
+		}
+	}
+	if len(handedOver) != 2 || handedOver[0] != "H one" || handedOver[1] != "H two" {
+		t.Errorf("the refused session received %q, want the handed-over messages in order", handedOver)
+	}
+}
+
+func TestOpenCodeHandedOverMessageSurvivesDeletedSession(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "handedOverAfterDelete",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "turn-end",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-H","text":"after delete"}]}`,
+	}, 30*time.Second)
+	if got["b"] != `{"ok":true}` {
+		t.Errorf("the other session's reply = %v, want an acceptance", got["b"])
+	}
+	prompts, _ := got["prompts"].([]any)
+	aTexts := map[string][]string{}
+	for _, p := range prompts {
+		m, _ := p.(map[string]any)
+		session, _ := m["sessionID"].(string)
+		text, _ := m["text"].(string)
+		aTexts[session] = append(aTexts[session], text)
+	}
+	if len(aTexts["ses_a"]) != 1 || aTexts["ses_a"][0] != "after delete" {
+		t.Errorf("ses_a received %q, want the handed-over message after it registered again", aTexts["ses_a"])
+	}
+	if len(aTexts["ses_b"]) != 1 || aTexts["ses_b"][0] != "for B" {
+		t.Errorf("ses_b received %q, want its message while ses_a was gone", aTexts["ses_b"])
+	}
+}
+
+func TestOpenCodeRetriesHandedOverMessageAfterRecreationDuringPrompt(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "recreatedWhileInFlight",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "turn-end",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-H","text":"after delete"}]}`,
+	}, 30*time.Second)
+	if got["attempts"] != 2.0 {
+		t.Errorf("prompt attempts = %v, want the refused one and one retry", got["attempts"])
+	}
+	prompts, _ := got["prompts"].([]any)
+	if len(prompts) != 1 {
+		t.Fatalf("the session received %d prompts, want the handed-over message once: %v", len(prompts), prompts)
+	}
+	if p, _ := prompts[0].(map[string]any); p["sessionID"] != "ses_a" || p["text"] != "after delete" {
+		t.Errorf("the session was given %v, want its handed-over message", prompts[0])
+	}
+}
+
+func TestOpenCodeRetriesARefusedHandedOverMessageOncePerEvent(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "refusedAfterEventsDuringPrompt",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "session-start",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-H","text":"always refused"}]}`,
+	}, 30*time.Second)
+	if got["attempts"] != 3.0 {
+		t.Errorf("prompt attempts = %v, want the refused one and one retry per event", got["attempts"])
+	}
+}
+
+func TestOpenCodeSessionWithMissingDirectoryStillRegisters(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	missing := filepath.Join(root, "gone")
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionDirectory",
+		"SESSION_DIR":      missing,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	if ag := lookupShimAgent(t, state, "ses_a"); ag.CWD == missing {
+		t.Errorf("session cwd = %q, want the missing directory not recorded", ag.CWD)
+	}
+}
+
+func TestOpenCodeSessionWithUnknownDirectoryStillRegisters(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":          "sessionDirectoryUnknown",
+		"SESSION_GET_FAILS": "1",
+		"RECADO_STATE_DIR":  state,
+		"PATH":              bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	lookupShimAgent(t, state, "ses_a")
+}
+
+func TestOpenCodeSessionWhoseLookupHangsStillRegisters(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	dir := t.TempDir()
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionLookupHangs",
+		"SESSION_DIR":      dir,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 30*time.Second)
+	hang := lookupShimAgent(t, state, "ses_hang")
+	failed := lookupShimAgent(t, state, "ses_fail")
+	if hang.CWD != failed.CWD || hang.Name != failed.Name {
+		t.Errorf("hung lookup registered as cwd %q name %q, want the failed lookup's %q / %q", hang.CWD, hang.Name, failed.CWD, failed.Name)
+	}
+	if ag := lookupShimAgent(t, state, "ses_other"); ag.CWD != dir {
+		t.Errorf("session after the hung lookup has cwd %q, want %q", ag.CWD, dir)
+	}
+}
+
+func lookupShimAgent(t *testing.T, state, id string) store.Agent {
+	t.Helper()
+	st, err := store.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := st.Lookup(id)
+	if err != nil {
+		t.Fatalf("lookup %s: %v", id, err)
+	}
+	return ag
 }
 
 func TestOpenCodeRefusedBacklogRemainsStoredWithoutBlockingOtherSessions(t *testing.T) {
