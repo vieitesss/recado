@@ -550,7 +550,11 @@ func (l *launch) warnIfUnregistered(ctx context.Context, timings launchTimings) 
 	for {
 		ok, err := recado.Registered(checkCtx, rec.Name, rec.Host)
 		if err != nil {
-			lastErr = err
+			if checkCtx.Err() == nil || ctx.Err() != nil {
+				lastErr = err
+			} else if lastErr == nil {
+				lastErr = fmt.Errorf("recado agents did not finish within %s", timings.registerTimeout)
+			}
 		} else {
 			everSucceeded = true
 			lastErr = nil
