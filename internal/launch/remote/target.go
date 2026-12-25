@@ -19,17 +19,19 @@ import (
 // Prepared holds the resolved workspace paths, skills list, and Rex session ID
 // produced by Target.Prepare.
 type Prepared struct {
-	CWD     string
-	Main    string
-	Skills  string
-	Session string
+	CWD            string
+	Main           string
+	Skills         string
+	Session        string
+	Attachments    []PlacedAttachment
+	AttachmentsDir string
 }
 
 // Target encapsulates the launch steps that differ between local and SSH Hosts.
 type Target interface {
 	ValidateLocal(skills []string) error
 	CheckCaller(ctx context.Context, rexClient *rex.Client, caller string) (string, error)
-	Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string) (Prepared, error)
+	Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string, attachments []Attachment) (Prepared, error)
 	RemoteReport(ctx context.Context, store *state.Store, reportName string) (string, error)
 	WritePrompt(ctx context.Context, name, promptText string) (promptPath string, remove func(), err error)
 	Shell() []string
@@ -89,7 +91,7 @@ func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, ca
 	return caller, nil
 }
 
-func (l *localTarget) Prepare(ctx context.Context, _ *rex.Client, _ string, _ []string) (Prepared, error) {
+func (l *localTarget) Prepare(ctx context.Context, _ *rex.Client, _ string, _ []string, _ []Attachment) (Prepared, error) {
 	if err := runLocalWorktreeSetup(ctx, l.localCWD, l.mainDir); err != nil {
 		return Prepared{}, err
 	}

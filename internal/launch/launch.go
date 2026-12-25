@@ -60,6 +60,18 @@ func (f *stringFlag) Set(v string) error {
 	return nil
 }
 
+type stringListFlag []string
+
+func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *stringListFlag) Set(v string) error {
+	if v == "" {
+		return errors.New("an empty value is not allowed")
+	}
+	*f = append(*f, v)
+	return nil
+}
+
 type launchOptions struct {
 	stage   stringFlag
 	axis    stringFlag
@@ -69,6 +81,7 @@ type launchOptions struct {
 	model   stringFlag
 	effort  stringFlag
 	host    stringFlag
+	files   stringListFlag
 }
 
 type launchResult struct {
@@ -122,6 +135,7 @@ func parseLaunchArgs(args []string) (launchOptions, bool, error) {
 	fs.Var(&opts.model, "model", "")
 	fs.Var(&opts.effort, "effort", "")
 	fs.Var(&opts.host, "host", "")
+	fs.Var(&opts.files, "file", "")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -163,6 +177,18 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	brief := strings.TrimRight(string(rawBrief), "\n")
 	if strings.TrimSpace(brief) == "" {
 		return errors.New("the brief on stdin is empty; pass it with < brief.md")
+	}
+
+	attachments := []remote.Attachment(nil)
+	if len(opts.files) > 0 {
+		launchDir, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("cannot resolve launch directory: %w", err)
+		}
+		attachments, err = remote.ReadAttachments(opts.files, launchDir)
+		if err != nil {
+			return err
+		}
 	}
 
 	rec := state.Record{
@@ -222,15 +248,16 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	sigCtx, stop := catchSignals(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
-	prep, err := target.Prepare(sigCtx, rexClient, rec.Name, stageEntry.Skills)
+	prep, err := target.Prepare(sigCtx, rexClient, rec.Name, stageEntry.Skills, attachments)
 	if err != nil {
 		return err
 	}
 	rec.CWD = prep.CWD
 	rec.Main = prep.Main
+	rec.RemoteFiles = prep.AttachmentsDir
 
 	l := &launch{rexClient: rexClient, store: state.Open(), stderr: stderr, target: target, rec: &rec}
-	promptPath, removePrompt, opened, err := l.openAndRecord(sigCtx, profile, stageEntry.Role, prep.Skills, brief, prep.Session)
+	promptPath, removePrompt, opened, err := l.openAndRecord(sigCtx, profile, stageEntry.Role, prep.Skills, brief, prep.Session, prep.Attachments)
 	windowOpened = opened
 	if err != nil {
 		return err
@@ -384,7 +411,7 @@ type launch struct {
 	rec       *state.Record
 }
 
-func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, role, skillsText, brief, rexSession string) (string, func(), bool, error) {
+func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, role, skillsText, brief, rexSession string, attachments []remote.PlacedAttachment) (string, func(), bool, error) {
 	rec := l.rec
 	release, err := state.LockLaunches(sigCtx)
 	if err != nil {
@@ -403,7 +430,7 @@ func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, 
 		return "", nil, false, err
 	}
 
-	prompt := buildPrompt(*rec, role, skillsText, cmp.Or(rec.RemoteReport, rec.Report), brief)
+	prompt := buildPrompt(*rec, role, skillsText, cmp.Or(rec.RemoteReport, rec.Report), brief, attachments)
 
 	agentCmd, err := harness.Command(profile.Harness, role, profile.Model, profile.Effort, rec.CWD)
 	if err != nil {
@@ -560,7 +587,7 @@ recado ask "$RECADO_MANAGER" "[%s] QUESTION: <question>"
 
 %s`
 
-func buildPrompt(rec state.Record, role, skills, reportPath, brief string) string {
+func buildPrompt(rec state.Record, role, skills, reportPath, brief string, attachments []remote.PlacedAttachment) string {
 	meta := []string{"item=" + rec.Item}
 	if rec.Stage != "" {
 		meta = append(meta, "stage="+rec.Stage)
@@ -587,6 +614,16 @@ func buildPrompt(rec state.Record, role, skills, reportPath, brief string) strin
 		rules = catalog.AdhocRules
 	}
 
+	briefSection := brief
+	if len(attachments) > 0 {
+		var list strings.Builder
+		list.WriteString("Attachments on this machine:\n")
+		for _, attachment := range attachments {
+			fmt.Fprintf(&list, "%s \u2192 %s\n", attachment.Passed, attachment.Path)
+		}
+		briefSection = list.String() + "\n" + brief
+	}
+
 	return fmt.Sprintf(
 		promptTemplate,
 		role,
@@ -599,7 +636,7 @@ func buildPrompt(rec state.Record, role, skills, reportPath, brief string) strin
 		escapedTag,
 		escapedTag,
 		rules,
-		brief,
+		briefSection,
 	)
 }
 

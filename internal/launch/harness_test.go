@@ -307,6 +307,7 @@ type stateRecord struct {
 	Host         string    `json:"host"`
 	Report       string    `json:"report"`
 	RemoteReport string    `json:"remote_report,omitempty"`
+	RemoteFiles  string    `json:"remote_files,omitempty"`
 	Main         string    `json:"main,omitempty"`
 	LaunchTime   time.Time `json:"launch_time"`
 	BriefRead    bool      `json:"brief_read"`
@@ -943,7 +944,16 @@ if [ "${1:-}" != "true" ] && { [ -n "${SSH_STUB_HOME:-}" ] || [ -n "${SSH_STUB_R
     if [ -n "${SSH_STUB_HOME:-}" ]; then
         mkdir -p "$SSH_STUB_HOME"
         HOME="$SSH_STUB_HOME"
+        unset XDG_STATE_HOME RECADO_STATE_DIR
         export HOME
+        if [ -n "${SSH_STUB_XDG_STATE_HOME:-}" ]; then
+            XDG_STATE_HOME="$SSH_STUB_XDG_STATE_HOME"
+            export XDG_STATE_HOME
+        fi
+        if [ -n "${SSH_STUB_RECADO_STATE_DIR:-}" ]; then
+            RECADO_STATE_DIR="$SSH_STUB_RECADO_STATE_DIR"
+            export RECADO_STATE_DIR
+        fi
         cd "$SSH_STUB_HOME"
     fi
     if [ -n "${SSH_STUB_REMOTE_BIN:-}" ]; then
