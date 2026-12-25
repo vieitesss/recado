@@ -402,7 +402,7 @@ func TestInstallScriptInstallsUnderTheRequestedName(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, installName string
-	}{{"default name", ""}, {"requested name", "recado-dev"}} {
+	}{{"default name", ""}, {"requested name", "recado-dev"}, {"name with space", "recado dev"}, {"name with leading dash", "-recado"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			installDir := t.TempDir()
 			t.Setenv("RECADO_INSTALL_NAME", tc.installName)
@@ -438,6 +438,214 @@ func TestInstallScriptInstallsUnderTheRequestedName(t *testing.T) {
 				t.Errorf("out = %q, want it to report %s", out, wantPath)
 			}
 		})
+	}
+}
+
+func installScriptFixture(t *testing.T, payload []byte) string {
+	t.Helper()
+	archive := fmt.Sprintf("recado_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "recado", Mode: 0o755, Size: int64(len(payload))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fixture := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fixture, archive), buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	if err := os.WriteFile(filepath.Join(fixture, "checksums.txt"), []byte(fmt.Sprintf("%x  %s\n", sum, archive)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return fixture
+}
+
+func writeInstallCurl(t *testing.T, binDir string) {
+	t.Helper()
+	curl := "#!/bin/sh\ncp \"$RECADO_TEST_DOWNLOAD_SOURCE/$(basename \"$2\")\" \"$4\"\n"
+	if err := writeExecutable(filepath.Join(binDir, "curl"), []byte(curl), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runInstallScript(t *testing.T, fixture, binDir, installDir, name string) (string, error) {
+	t.Helper()
+	script, err := filepath.Abs(filepath.Join("..", "..", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RECADO_INSTALL_NAME", name)
+	t.Setenv("RECADO_INSTALL_DIR", installDir)
+	t.Setenv("RECADO_DOWNLOAD_URL", "https://downloads.invalid/releases")
+	t.Setenv("RECADO_VERSION", "")
+	t.Setenv("RECADO_UPDATING", "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("RECADO_TEST_DOWNLOAD_SOURCE", fixture)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd := osexec.Command("sh", script)
+	cmd.Env = os.Environ()
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func requireInstallOS(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skipf("install.sh supports linux and darwin, not %s", runtime.GOOS)
+	}
+}
+
+func TestInstallScriptRefusesANameThatIsAPath(t *testing.T) {
+	requireInstallOS(t)
+	fixture := installScriptFixture(t, []byte("#!/bin/sh\necho 'recado v9.9.9'\n"))
+	for _, name := range []string{".", "..", "sub/recado", "../recado", "/tmp/recado"} {
+		t.Run(name, func(t *testing.T) {
+			binDir := t.TempDir()
+			marker := filepath.Join(t.TempDir(), "downloaded")
+			curl := "#!/bin/sh\n: > \"$RECADO_TEST_CURL_CALLED\"\nexit 1\n"
+			if err := writeExecutable(filepath.Join(binDir, "curl"), []byte(curl), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("RECADO_TEST_CURL_CALLED", marker)
+			installDir := t.TempDir()
+			out, err := runInstallScript(t, fixture, binDir, installDir, name)
+			if err == nil {
+				t.Fatalf("install.sh accepted RECADO_INSTALL_NAME=%q: %s", name, out)
+			}
+			if !strings.Contains(out, "RECADO_INSTALL_NAME") {
+				t.Errorf("out = %q, want a message about RECADO_INSTALL_NAME", out)
+			}
+			if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+				t.Errorf("install.sh downloaded before refusing the name: %v", statErr)
+			}
+			entries, readErr := os.ReadDir(installDir)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Errorf("install.sh wrote %v before refusing the name", entries)
+			}
+		})
+	}
+}
+
+func TestInstallScriptStagesInTheInstallDirWithoutTakingAnotherRunsFile(t *testing.T) {
+	requireInstallOS(t)
+	payload := []byte("#!/bin/sh\necho 'recado v9.9.9'\n")
+	fixture := installScriptFixture(t, payload)
+	binDir := t.TempDir()
+	writeInstallCurl(t, binDir)
+	logPath := filepath.Join(t.TempDir(), "mv.log")
+	mv := "#!/bin/sh\nsource=\nfor arg in \"$@\"; do\n\tsource=$dest\n\tdest=$arg\ndone\nprintf '%s\\n' \"$source\" >> \"$RECADO_TEST_MV_LOG\"\nexec /bin/mv \"$@\"\n"
+	if err := writeExecutable(filepath.Join(binDir, "mv"), []byte(mv), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RECADO_TEST_MV_LOG", logPath)
+	installDir := t.TempDir()
+	other := filepath.Join(installDir, ".recado.new")
+	if err := os.WriteFile(other, []byte("other run"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runInstallScript(t, fixture, binDir, installDir, "")
+	if err != nil {
+		t.Fatalf("install.sh failed: %v: %s", err, out)
+	}
+	if got, err := os.ReadFile(other); err != nil || string(got) != "other run" {
+		t.Errorf("another run's staged file = %q, %v; want it untouched", got, err)
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Fields(string(log))
+	if len(lines) == 0 {
+		t.Fatal("install.sh did not rename the staged binary into place")
+	}
+	staged := lines[len(lines)-1]
+	if filepath.Dir(staged) != installDir {
+		t.Errorf("staged %s, want it in the install dir %s", staged, installDir)
+	}
+	if staged == other {
+		t.Errorf("install.sh used another run's staged file %s", staged)
+	}
+	if got, err := os.ReadFile(filepath.Join(installDir, "recado")); err != nil || !bytes.Equal(got, payload) {
+		t.Errorf("installed file = %q, %v; want the release binary", got, err)
+	}
+}
+
+func TestInstallScriptRemovesTheStagedFileWhenInstallFails(t *testing.T) {
+	requireInstallOS(t)
+	fixture := installScriptFixture(t, []byte("#!/bin/sh\necho 'recado v9.9.9'\n"))
+	binDir := t.TempDir()
+	writeInstallCurl(t, binDir)
+	if err := writeExecutable(filepath.Join(binDir, "mv"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	installDir := t.TempDir()
+	out, err := runInstallScript(t, fixture, binDir, installDir, "")
+	if err == nil {
+		t.Fatalf("install.sh succeeded when the rename failed: %s", out)
+	}
+	entries, readErr := os.ReadDir(installDir)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 0 {
+		t.Errorf("failed install left %v in %s", entries, installDir)
+	}
+}
+
+func TestInstallScriptFailsWhenTheTargetIsADirectory(t *testing.T) {
+	requireInstallOS(t)
+	fixture := installScriptFixture(t, []byte("#!/bin/sh\necho 'recado v9.9.9'\n"))
+	binDir := t.TempDir()
+	writeInstallCurl(t, binDir)
+	installDir := t.TempDir()
+	target := filepath.Join(installDir, "recado")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "keep"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runInstallScript(t, fixture, binDir, installDir, "")
+	if err == nil {
+		t.Fatalf("install.sh succeeded when the target is a directory: %s", out)
+	}
+	if strings.Contains(out, "installed") {
+		t.Errorf("out = %q, want no installed claim", out)
+	}
+	entries, readErr := os.ReadDir(target)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 1 || entries[0].Name() != "keep" {
+		t.Errorf("target directory now holds %v, want only keep", entries)
+	}
+}
+
+func TestInstallScriptFailsWhenTheInstalledBinaryDoesNotRun(t *testing.T) {
+	requireInstallOS(t)
+	fixture := installScriptFixture(t, []byte("#!/bin/sh\nexit 1\n"))
+	binDir := t.TempDir()
+	writeInstallCurl(t, binDir)
+	installDir := t.TempDir()
+	out, err := runInstallScript(t, fixture, binDir, installDir, "")
+	if err == nil {
+		t.Fatalf("install.sh succeeded when the installed binary failed: %s", out)
+	}
+	if strings.Contains(out, "installed") {
+		t.Errorf("out = %q, want no installed claim", out)
 	}
 }
 
