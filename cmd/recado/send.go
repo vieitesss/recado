@@ -34,7 +34,8 @@ means this machine; recado://<machine>/<id> sends through a configured machine.
 
 Use --file PATH (repeatable) to attach files. The recipient sees an attached:
 <path> line for each; paths written in TEXT are not attached. Up to 5 MB total
-per message. Attaching files to an Upstream address is not supported yet.`,
+per message. Attachments to an Upstream address travel inside the envelope
+through the Relay.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
@@ -62,7 +63,8 @@ It does not block: end your turn and the answer arrives as your next turn.
 
 Use --file PATH (repeatable) to attach files. The recipient sees an attached:
 <path> line for each; paths written in QUESTION are not attached. Up to 5 MB
-total per message. Attaching files to an Upstream address is not supported yet.`,
+total per message. Attachments to an Upstream address travel inside the
+envelope through the Relay.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
@@ -89,7 +91,8 @@ copies its meta. Always name the message: never "the last question".
 
 Use --file PATH (repeatable) to attach files; the recipient sees an attached:
 <path> line for each, up to 5 MB total. Paths written in TEXT are not attached.
-Attaching files to a message from an Upstream address is not supported yet.`,
+Attachments to a message from an Upstream address reply through the Relay
+inside the envelope.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
