@@ -184,6 +184,9 @@ func lineNumberAt(f *os.File, offset int64) (int, error) {
 // rewrite the same mtime, so within this window the cached bytes are checked.
 const outboxMtimeWindow = 2 * time.Second
 
+// outboxNow is replaced by tests to move the clock without sleeping.
+var outboxNow = time.Now
+
 // cachedOutboxID returns the outbox id for f, reusing the last decoded id
 // while the outbox stat evidence is unchanged and its mtime is old enough that
 // a later write could not share it. Within the mtime window it compares the
@@ -195,7 +198,7 @@ func (s *Store) cachedOutboxID(f *os.File, info os.FileInfo) (string, error) {
 		os.SameFile(s.outboxCachedInfo, info) &&
 		s.outboxCachedInfo.Size() == info.Size() &&
 		s.outboxCachedInfo.ModTime().Equal(info.ModTime()) {
-		if time.Since(info.ModTime()) >= outboxMtimeWindow {
+		if outboxNow().Sub(info.ModTime()) >= outboxMtimeWindow {
 			return s.outboxCachedID, nil
 		}
 		sum, n, err := hashPrefix(f, s.outboxCachedLen)
