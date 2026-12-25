@@ -1,6 +1,8 @@
 package deliver
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -162,5 +164,85 @@ func TestSessionStartKeepsTheOldEntryWhenReleasingQueuedFails(t *testing.T) {
 	}
 	if got := texts[len(before):]; len(got) != 1 || !strings.Contains(got[0], "first") {
 		t.Errorf("next session start handed over %q, want the message queued for the earlier process", got)
+	}
+}
+
+func TestSessionStartReplacesADamagedEntryAndReleasesItsQueuedMail(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentIdle)
+	old, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Model = "old-model"
+	old.LaunchedBy = "old-launcher"
+	if err := f.st.Rewrite(old); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(t, "worker", queued.Message.Envelope.ID); got != store.StateQueued {
+		t.Fatalf("state before damage = %s, want queued", got)
+	}
+	if err := os.WriteFile(filepath.Join(f.st.Root(), "agents", "worker.json"), []byte("{"), store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	next := store.Agent{ID: "worker", Harness: "fake", Endpoint: "/tmp/next.sock", PID: os.Getpid(), Started: time.Now().UTC()}
+	plan := harness.HookPlan{Event: "session-start", KeepSession: true}
+	var out bytes.Buffer
+	if err := f.svc.Hook(next, plan, &out, false, writeStored); err != nil {
+		t.Fatalf("session start over damaged entry: %v", err)
+	}
+	got, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Endpoint != "/tmp/next.sock" || got.PID != next.PID || got.Model != "" || got.LaunchedBy != "" || got.State != "" {
+		t.Errorf("entry = %+v, want a fresh entry as for an unknown agent", got)
+	}
+	held, err := f.st.Resolve("worker", queued.Message.Envelope.ID)
+	if err != nil {
+		t.Fatalf("mailbox lost the queued message: %v", err)
+	}
+	if held.State != store.StateStored {
+		t.Errorf("message state after replacing the entry = %s, want stored", held.State)
+	}
+}
+
+func TestTurnStartReplacesADamagedEntryAndReleasesItsQueuedMail(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentIdle)
+	queued, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(t, "worker", queued.Message.Envelope.ID); got != store.StateQueued {
+		t.Fatalf("state before damage = %s, want queued", got)
+	}
+	if err := os.WriteFile(filepath.Join(f.st.Root(), "agents", "worker.json"), []byte("{"), store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	next := store.Agent{ID: "worker", Harness: "fake", Endpoint: "/tmp/turn.sock", PID: os.Getpid()}
+	plan := harness.HookPlan{Event: "turn-start"}
+	if err := f.svc.Hook(next, plan, io.Discard, false, writeStored); err != nil {
+		t.Fatalf("turn-start over damaged entry: %v", err)
+	}
+	got, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Endpoint != "/tmp/turn.sock" || got.State != store.AgentBusy {
+		t.Errorf("entry = %+v, want a fresh busy entry", got)
+	}
+	held, err := f.st.Resolve("worker", queued.Message.Envelope.ID)
+	if err != nil {
+		t.Fatalf("mailbox lost the queued message: %v", err)
+	}
+	if held.State != store.StateStored {
+		t.Errorf("message state after replacing the entry = %s, want stored", held.State)
 	}
 }
