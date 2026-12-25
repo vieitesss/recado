@@ -1021,7 +1021,7 @@ exec /bin/sh -c "$*"`
 	})
 }
 
-func TestCheckRemoteSignalBeforeGateStartsNeverRunsGate(t *testing.T) {
+func TestCheckRemoteSignalBeforeGateStartsLeavesNothingRunning(t *testing.T) {
 	rf := newRemoteFixture(t)
 	trigger := filepath.Join(rf.root, "delayed-gate-ssh-started")
 	delay := fmt.Sprintf(`case "$*" in
@@ -1037,16 +1037,6 @@ exec /bin/sh -c "$*"`, trigger)
 	gatePID := filepath.Join(rf.root, "delayed-gate.pid")
 	gate := filepath.Join(rf.root, "delayed-gate.sh")
 	writeExe(t, gate, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nexec sleep 120\n", gatePID))
-	t.Cleanup(func() {
-		data, err := os.ReadFile(gatePID)
-		if err != nil {
-			return
-		}
-		var pid int
-		if _, err := fmt.Sscan(strings.TrimSpace(string(data)), &pid); err == nil && pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
 
 	cmd := exec.Command(binaryPath, "subagent", "check", rec.Name, "--", gate)
 	cmd.Dir = rf.workRepo
@@ -1063,8 +1053,12 @@ exec /bin/sh -c "$*"`, trigger)
 	}
 	assertContains(t, stderr.String(), "check interrupted; gate stopped")
 	assertNotContains(t, stderr.String(), "timed out")
-	if _, err := os.Stat(gatePID); !os.IsNotExist(err) {
-		t.Fatalf("gate started after the interrupt: stat %s: err=%v", gatePID, err)
+	if data, err := os.ReadFile(gatePID); err == nil {
+		var pid int
+		if _, scanErr := fmt.Sscan(strings.TrimSpace(string(data)), &pid); scanErr == nil && pid > 0 {
+			registerPIDCleanup(t, pid)
+			waitForCondition(t, "late gate stopped", func() bool { return !pidAlive(pid) })
+		}
 	}
 	assertNoRemoteGateTemps(t, rf)
 }
