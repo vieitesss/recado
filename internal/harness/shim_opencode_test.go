@@ -31,7 +31,8 @@ console.error = (...args) => { failures.push(args.join(" ")); logError(...args);
 const ctx = {
 	session: {
 		async get({ sessionID }) {
-			if (process.env.SESSION_GET_FAILS === "1") throw new Error("session " + sessionID + " is gone");
+			if (process.env.SESSION_GET_FAILS === "1" || sessionID === "ses_fail") throw new Error("session " + sessionID + " is gone");
+			if (sessionID === "ses_hang") return new Promise(() => {});
 			return { location: { directory: locations[sessionID] ?? "" } };
 		},
 		async prompt({ sessionID, text, delivery }) {
@@ -267,6 +268,13 @@ const cases = {
 	async sessionDirectoryUnknown() {
 		await emit("session.execution.started", "ses_a");
 		await settle();
+		result({});
+	},
+
+	async sessionLookupHangs() {
+		await emit("session.created", "ses_hang");
+		await emit("session.created", "ses_fail");
+		await emit("session.created", "ses_other", { location: { directory: process.env.SESSION_DIR } });
 		result({});
 	},
 
@@ -527,6 +535,28 @@ func TestOpenCodeSessionWithUnknownDirectoryStillRegisters(t *testing.T) {
 		"PATH":              bin + ":/usr/bin:/bin",
 	}, 15*time.Second)
 	lookupShimAgent(t, state, "ses_a")
+}
+
+func TestOpenCodeSessionWhoseLookupHangsStillRegisters(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	dir := t.TempDir()
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "sessionLookupHangs",
+		"SESSION_DIR":      dir,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 30*time.Second)
+	hang := lookupShimAgent(t, state, "ses_hang")
+	failed := lookupShimAgent(t, state, "ses_fail")
+	if hang.CWD != failed.CWD || hang.Name != failed.Name {
+		t.Errorf("hung lookup registered as cwd %q name %q, want the failed lookup's %q / %q", hang.CWD, hang.Name, failed.CWD, failed.Name)
+	}
+	if ag := lookupShimAgent(t, state, "ses_other"); ag.CWD != dir {
+		t.Errorf("session after the hung lookup has cwd %q, want %q", ag.CWD, dir)
+	}
 }
 
 func lookupShimAgent(t *testing.T, state, id string) store.Agent {
