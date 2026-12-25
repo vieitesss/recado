@@ -25,7 +25,15 @@ func requireNode(t *testing.T) string {
 	if err != nil {
 		t.Skip("node is not on PATH: the shim tests run the installed shim with it")
 	}
-	return node
+	out, err := exec.Command(node, "-p", "process.execPath").Output()
+	if err != nil {
+		t.Fatalf("node at %s cannot report its own path: %v", node, err)
+	}
+	real := strings.TrimSpace(string(out))
+	if real == "" {
+		t.Fatalf("node at %s reported no path", node)
+	}
+	return real
 }
 
 func TestRequireNodeResolvesAShimToTheRealNode(t *testing.T) {
