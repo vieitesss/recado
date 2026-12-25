@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -246,25 +247,25 @@ func TestSenderRejectsBadFilesNamingTheFileAndSendsNothing(t *testing.T) {
 	}
 }
 
-func TestAttachmentsToUpstreamFailWithoutOutbox(t *testing.T) {
+func TestAttachmentsToUpstreamTravelInOutbox(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	t.Setenv("RECADO_ADDR", "asker")
-	file := filepath.Join(t.TempDir(), "file.txt")
-	writeAttachment(t, file, []byte("x"))
-	for _, tc := range []struct {
-		name string
-		args []string
-	}{
-		{"send", []string{"send", "recado+upstream://host/manager", "hi", "--file", file}},
-		{"ask", []string{"ask", "recado+upstream://host/manager", "q?", "--file", file}},
-	} {
-		_, err := exec(t, a, "", tc.args...)
-		if err == nil || !strings.Contains(err.Error(), "Upstream") {
-			t.Fatalf("%s to upstream = %v, want clear Upstream error", tc.name, err)
-		}
-		if _, statErr := os.Stat(filepath.Join(a.Root, "outbox.jsonl")); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("rejected %s wrote outbox: err=%v", tc.name, statErr)
-		}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file.txt")
+	writeAttachment(t, file, []byte("payload"))
+	if _, err := exec(t, a, "", "send", "recado+upstream://host/manager", "hi", "--file", file); err != nil {
+		t.Fatalf("send to upstream with file = %v", err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	askFile := filepath.Join(dir, "ask.bin")
+	writeAttachment(t, askFile, []byte{0, 1, 2, 255})
+	if _, err := exec(t, a, "", "ask", "recado+upstream://host/manager", "q?", "--file", askFile); err != nil {
+		t.Fatalf("ask upstream with file = %v", err)
+	}
+	if err := os.Remove(askFile); err != nil {
+		t.Fatal(err)
 	}
 
 	startSession(t, a, "worker")
@@ -286,13 +287,73 @@ func TestAttachmentsToUpstreamFailWithoutOutbox(t *testing.T) {
 	if len(delivered.Delivered) != 1 {
 		t.Fatalf("deliver = %+v", delivered)
 	}
+	replyFile := filepath.Join(dir, "answer.txt")
+	writeAttachment(t, replyFile, []byte("answer bytes"))
 	t.Setenv("RECADO_ADDR", "worker")
-	_, err = exec(t, a, "", "reply", delivered.Delivered[0].Short, "answer", "--file", file)
-	if err == nil || !strings.Contains(err.Error(), "Upstream") {
-		t.Fatalf("reply to upstream = %v, want clear Upstream error", err)
+	if _, err := exec(t, a, "", "reply", delivered.Delivered[0].Short, "answer", "--file", replyFile); err != nil {
+		t.Fatalf("reply upstream with file = %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(a.Root, "outbox.jsonl")); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("rejected reply wrote outbox: err=%v", statErr)
+	if err := os.Remove(replyFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// A record without files stays exactly what envelope.Line writes today.
+	t.Setenv("RECADO_ADDR", "asker")
+	if _, err := exec(t, a, "", "send", "recado+upstream://host/manager", "plain"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(a.Root, "outbox.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("outbox records = %d, want 4", len(lines))
+	}
+	wantRecords := []struct {
+		body string
+		data []byte
+	}{
+		{"hi", []byte("payload")},
+		{"q?", []byte{0, 1, 2, 255}},
+		{"answer", []byte("answer bytes")},
+		{"plain", nil},
+	}
+	for i, want := range wantRecords {
+		raw := lines[i]
+		if strings.Contains(raw, dir) || strings.Contains(raw, `"path"`) {
+			t.Fatalf("record %d leaked a local path: %s", i, raw)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["v"]) != "1" {
+			t.Fatalf("record %d version = %s, want 1", i, fields["v"])
+		}
+		env, err := envelope.Decode([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env.Body != want.body {
+			t.Fatalf("record %d body = %q, want %q", i, env.Body, want.body)
+		}
+		if want.data == nil {
+			if len(env.Attachments) != 0 || strings.Contains(raw, "attachments") {
+				t.Fatalf("plain record %d carries attachments: %s", i, raw)
+			}
+			plain, err := env.Line()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(plain) != raw+"\n" {
+				t.Fatalf("plain record = %q, want envelope.Line %q byte-for-byte", raw+"\n", plain)
+			}
+			continue
+		}
+		if len(env.Attachments) != 1 || env.Attachments[0].Path != "" || !bytes.Equal(env.Attachments[0].Data, want.data) {
+			t.Fatalf("record %d attachments = %+v, want bytes %v and no path", i, env.Attachments, want.data)
+		}
 	}
 }
 

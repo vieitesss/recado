@@ -63,7 +63,7 @@ func TestOutboxStreamWireFormat(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var wire bytes.Buffer
-			end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, tc.json, tc.watermark, true)
+			end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, tc.json, tc.watermark, true, false)
 			if err != nil || end != 207 || wire.String() != tc.want {
 				t.Fatalf("end=%d wire=%q want=%q err=%v", end, wire.String(), tc.want, err)
 			}
@@ -80,7 +80,7 @@ func TestOutboxStreamSkipsOtherHostsAndAdvancesWatermark(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire bytes.Buffer
-	end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true)
+	end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestOutboxStreamReplaysAfterSavedCursor(t *testing.T) {
 		CaughtUp:   func() (bool, error) { return true, nil },
 	}
 	var wire bytes.Buffer
-	firstEnd, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true)
+	firstEnd, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestOutboxStreamReplaysAfterSavedCursor(t *testing.T) {
 	}
 	second := appendStreamMessage(t, remote, "host", "second")
 	cursor = saved // Restart from the persisted cursor.
-	end, err := remote.WriteOutboxBatch(&wire, cursor, []string{"host"}, true, true, true)
+	end, err := remote.WriteOutboxBatch(&wire, cursor, []string{"host"}, true, true, true, false)
 	if err != nil || strings.Contains(wire.String(), `"id":"`+first.ID+`"`) || !strings.Contains(wire.String(), `"id":"`+second.ID+`"`) {
 		t.Fatalf("replay wire=%s err=%v", wire.String(), err)
 	}
@@ -173,7 +173,7 @@ func TestOutboxStreamDoesNotAdvancePastFailedDelivery(t *testing.T) {
 	}
 	appendStreamMessage(t, remote, "other", "skipped")
 	var wire bytes.Buffer
-	end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true)
+	end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestOutboxStreamDoesNotAdvancePastFailedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	wire.Reset()
-	if _, err := remote.WriteOutboxBatch(&wire, saved, []string{"host"}, true, true, true); err != nil {
+	if _, err := remote.WriteOutboxBatch(&wire, saved, []string{"host"}, true, true, true, false); err != nil {
 		t.Fatal(err)
 	}
 	idle, progressed, err = consumer.Consume(&wire)
@@ -239,7 +239,7 @@ func TestOutboxStreamRetriesAfterCursorSaveFailure(t *testing.T) {
 		CaughtUp: func() (bool, error) { return true, nil },
 	}
 	var wire bytes.Buffer
-	end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true)
+	end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestOutboxStreamRetriesAfterCursorSaveFailure(t *testing.T) {
 	}
 	failSave = false
 	wire.Reset()
-	if _, err := remote.WriteOutboxBatch(&wire, saved, []string{"host"}, true, true, true); err != nil {
+	if _, err := remote.WriteOutboxBatch(&wire, saved, []string{"host"}, true, true, true, false); err != nil {
 		t.Fatal(err)
 	}
 	idle, progressed, err = consumer.Consume(&wire)
@@ -329,7 +329,7 @@ func TestOutboxStreamIgnoresPartialTrailingLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire bytes.Buffer
-	end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true)
+	end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, true, true, true, false)
 	if err != nil || end != info.Size() || strings.Contains(wire.String(), "partial") {
 		t.Fatalf("end=%d complete=%d wire=%s err=%v", end, info.Size(), wire.String(), err)
 	}

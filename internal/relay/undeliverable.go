@@ -122,6 +122,13 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, bas
 		Reason:   cause.Error(),
 		Time:     envelope.FormatTime(now),
 	}
+	if len(env.Attachments) > 0 {
+		names := make([]envelope.Attachment, len(env.Attachments))
+		for i, a := range env.Attachments {
+			names[i] = envelope.Attachment{Name: a.Name}
+		}
+		rec.Envelope.Attachments = names
+	}
 	appended, err := appendUndeliverable(svc.Store, base+".undeliverable", rec)
 	if err != nil {
 		return fmt.Errorf("record undeliverable %s: %w", env.ID, err)

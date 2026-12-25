@@ -58,7 +58,7 @@ func TestWatermarkAndRecordFramesNameSkippedUpstreams(t *testing.T) {
 	appendUpstream(t, st, "id1", "mine")
 	appendUpstream(t, st, "other", "skipped")
 	var wire bytes.Buffer
-	if _, err := st.WriteOutboxBatch(&wire, 0, []string{"id1"}, true, true, true); err != nil {
+	if _, err := st.WriteOutboxBatch(&wire, 0, []string{"id1"}, true, true, true, false); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(wire.String()), "\n")
@@ -75,7 +75,7 @@ func TestOutboxConsumerStopsBeforeSkippedNamesItRejects(t *testing.T) {
 	appendUpstream(t, st, "new-host", "skipped by a stale filter")
 	appendUpstream(t, st, "id1", "mine")
 	var wire bytes.Buffer
-	if _, err := st.WriteOutboxBatch(&wire, 0, []string{"id1"}, true, true, true); err != nil {
+	if _, err := st.WriteOutboxBatch(&wire, 0, []string{"id1"}, true, true, true, false); err != nil {
 		t.Fatal(err)
 	}
 	stale := errors.New("stale filter")

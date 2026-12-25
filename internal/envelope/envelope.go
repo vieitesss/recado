@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,6 +101,36 @@ func Decode(line []byte) (Envelope, error) {
 	if err := json.Unmarshal(line, &wire); err != nil {
 		return Envelope{}, fmt.Errorf("envelope: %w", err)
 	}
+	return fromWire(wire)
+}
+
+// DecodeRelayed parses one JSON line read from another machine's outbox. A
+// value for attachments that is not a list becomes an attachment rejection
+// note; unsafe attachments are left to ValidateIncomingAttachments. Field
+// names are matched case-insensitively, and the last duplicate wins.
+func DecodeRelayed(line []byte) (Envelope, error) {
+	type relayedWire struct {
+		wireEnvelope
+		Attachments json.RawMessage `json:"attachments"`
+	}
+	var wire relayedWire
+	if err := json.Unmarshal(line, &wire); err != nil {
+		return Envelope{}, fmt.Errorf("envelope: %w", err)
+	}
+	env, err := fromWire(wire.wireEnvelope)
+	if err != nil {
+		return Envelope{}, err
+	}
+	if len(wire.Attachments) > 0 {
+		if err := json.Unmarshal(wire.Attachments, &env.Attachments); err != nil {
+			env.Attachments = nil
+			env.Body = AttachmentsRejected(env.Body, `the "attachments" field is not a list of files`)
+		}
+	}
+	return env, nil
+}
+
+func fromWire(wire wireEnvelope) (Envelope, error) {
 	if wire.V != Version {
 		return Envelope{}, fmt.Errorf("envelope: version %d, this recado speaks %d", wire.V, Version)
 	}
@@ -229,6 +260,32 @@ type wireEnvelope struct {
 	ReplyTo     string            `json:"reply_to"`
 	Meta        map[string]string `json:"meta"`
 	Attachments []Attachment      `json:"attachments,omitempty"`
+}
+
+// AttachmentsLeftOut appends the note an older Relay receives in place of
+// attachments. Names are quoted and kept to one line.
+func AttachmentsLeftOut(body string, names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = oneLine(strconv.Quote(name))
+	}
+	return body + "\n\n[recado] attachments left out: " + strings.Join(quoted, ", ") +
+		" (update recado on the receiving machine to receive them)."
+}
+
+// AttachmentsRejected appends the note for attachments that could not be
+// accepted, keeping any remote data in reason on one line.
+func AttachmentsRejected(body, reason string) string {
+	return body + "\n\n[recado] attachments rejected: " + oneLine(reason) + "."
+}
+
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 // Render is how a message appears in the recipient's timeline. short is the

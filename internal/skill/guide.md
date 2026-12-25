@@ -33,7 +33,8 @@ recado reply 7k2q "Reuse the session helper."
   recipient sees an `attached: <path>` line per file, in order, and can open
   it. Up to 5 MB total per message. Paths written in the text are not picked
   up; only `--file` attaches a file. Attaching files to an Upstream address,
-  including replying with `--file` to a message from there, does not work yet.
+  including replying with `--file` to a message from there, carries the file
+  contents inside the envelope through the Relay.
 - `recado whoami --upstream` prints the address an agent on another machine
   replies to. Give that address to an agent you start there; never build one
   from the hostname.

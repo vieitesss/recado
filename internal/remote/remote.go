@@ -28,6 +28,10 @@ type Client struct {
 }
 
 func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
+	return c.commandContext(context.Background(), machineName, args...)
+}
+
+func (c Client) commandContext(ctx context.Context, machineName string, args ...string) (*exec.Cmd, error) {
 	if c.Machines == nil {
 		return nil, fmt.Errorf("machine registry not configured")
 	}
@@ -41,7 +45,7 @@ func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
 	}
 	argv := append(append([]string{}, prefix[1:]...), "recado")
 	argv = append(argv, args...)
-	return exec.Command(prefix[0], argv...), nil
+	return exec.CommandContext(ctx, prefix[0], argv...), nil
 }
 
 func run(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool) ([]byte, error) {
@@ -168,8 +172,7 @@ func (c Client) Validate(machineName string) error {
 // Stream is a running remote recado operation whose stdout is consumed.
 type Stream struct {
 	Stdout io.ReadCloser
-	cmd    *exec.Cmd
-	stop   func() bool
+	close  func()
 }
 
 // How long Close waits, once the command is dead, for another process that
@@ -179,37 +182,108 @@ const streamWaitDelay = 500 * time.Millisecond
 
 // Close kills the remote command and waits for it.
 func (s *Stream) Close() {
-	if s.stop != nil {
-		s.stop()
+	if s.close != nil {
+		s.close()
 	}
-	_ = s.cmd.Process.Kill()
-	_ = s.cmd.Wait()
 }
 
-// OutboxStream starts recado outbox --follow on machine for the Upstream
-// names this machine goes by, streaming JSON frames from stdout and writing
-// remote stderr to stderr. The last name wins on a remote recado that reads
-// only one --host, so callers put the installation id last.
+// oldFlagWatcher passes stderr through and notes whether a whole line is the
+// old-flag rejection, keeping at most 64 bytes of it.
+type oldFlagWatcher struct {
+	out   io.Writer
+	line  [64]byte
+	n     int
+	found bool
+}
+
+func (w *oldFlagWatcher) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if b == '\n' {
+			w.note()
+		} else if w.n < len(w.line) {
+			w.line[w.n] = b
+			w.n++
+		}
+	}
+	return w.out.Write(p)
+}
+
+func (w *oldFlagWatcher) note() {
+	s := string(bytes.TrimSuffix(w.line[:w.n], []byte("\r")))
+	if s == "unknown flag: --attachments" || s == "recado: unknown flag: --attachments" {
+		w.found = true
+	}
+	w.n = 0
+}
+
+func (w *oldFlagWatcher) oldFlag(err error) bool {
+	w.note()
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 2 && w.found
+}
+
+// OutboxStream streams recado outbox --follow from machine for the Upstream
+// names this machine goes by. The last name wins on a remote recado that reads
+// only one --host, so callers put the installation id last. When an older recado
+// rejects --attachments, it retries once without the flag.
 func (c Client) OutboxStream(ctx context.Context, machineName string, names []string, after int64, stderr io.Writer) (*Stream, error) {
-	args := []string{"outbox", "--follow"}
-	for _, name := range names {
-		args = append(args, "--host", name)
+	if stderr == nil {
+		stderr = io.Discard
 	}
-	cmd, err := c.command(machineName, append(args, "--after", strconv.FormatInt(after, 10), "--json")...)
+	ctx, cancel := context.WithCancel(ctx)
+	start := func(withAttachments bool, stderr io.Writer) (*exec.Cmd, io.ReadCloser, error) {
+		args := []string{"outbox", "--follow"}
+		if withAttachments {
+			args = append(args, "--attachments")
+		}
+		for _, name := range names {
+			args = append(args, "--host", name)
+		}
+		cmd, err := c.commandContext(ctx, machineName, append(args, "--after", strconv.FormatInt(after, 10), "--json")...)
+		if err != nil {
+			return nil, nil, err
+		}
+		cmd.Stderr, cmd.WaitDelay = stderr, streamWaitDelay
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := cmd.Start(); err != nil {
+			_ = out.Close()
+			return nil, nil, err
+		}
+		return cmd, out, nil
+	}
+	watch := &oldFlagWatcher{out: stderr}
+	cmd, stdout, err := start(true, watch)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	cmd.Stderr = stderr
-	cmd.WaitDelay = streamWaitDelay
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err = cmd.Start(); err != nil {
-		return nil, err
-	}
-	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
-	return &Stream{Stdout: stdout, cmd: cmd, stop: stop}, nil
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	stopCtx := context.AfterFunc(ctx, func() { _ = pw.Close() })
+	go func() {
+		defer stopCtx()
+		defer cancel()
+		defer close(done)
+		defer pw.Close()
+		n, copyErr := io.Copy(pw, stdout)
+		waitErr := cmd.Wait()
+		if n == 0 && watch.oldFlag(waitErr) {
+			next, nextOut, err := start(false, stderr)
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			_, copyErr = io.Copy(pw, nextOut)
+			_ = next.Wait()
+		}
+		if copyErr != nil {
+			_ = pw.CloseWithError(copyErr)
+		}
+	}()
+	return &Stream{Stdout: pr, close: func() { cancel(); _ = pw.Close(); <-done }}, nil
 }
 
 // Agents runs `recado agents --json` on machine, with --all when withGone, and

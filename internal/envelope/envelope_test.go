@@ -128,6 +128,33 @@ func TestAttachmentsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDecodeRelayedAttachments(t *testing.T) {
+	base := `{"v":1,"id":"01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7","ts":"2026-10-26T10:00:00.123Z","from":"a","to":"b","body":"x"`
+	for _, field := range []string{`,"attachments":null`, `,"attachments":[]`} {
+		env, err := DecodeRelayed([]byte(base + field + "}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(env.Attachments) != 0 || strings.Contains(env.Body, "attachments rejected") {
+			t.Errorf("DecodeRelayed(%s) = %+v, want no attachments and no note", field, env)
+		}
+	}
+	env, err := DecodeRelayed([]byte(base + `,"attachments":"bad"` + "}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Attachments) != 0 || !strings.Contains(env.Body, `the "attachments" field is not a list of files`) {
+		t.Errorf("DecodeRelayed bad shape = %+v, want no attachments and a rejection note", env)
+	}
+	env, err = DecodeRelayed([]byte(base + `,"attachments":[{"name":"a.txt","path":5,"data":"YQ=="}]` + "}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Attachments) != 0 || !strings.Contains(env.Body, `the "attachments" field is not a list of files`) {
+		t.Errorf("DecodeRelayed partial decode = %+v, want no attachments and a rejection note", env)
+	}
+}
+
 func TestDecodeRejectsAttachmentHeaderBreakers(t *testing.T) {
 	for _, field := range []string{
 		`"attachments":[{"name":"bad\nname","data":"eA=="}]`,

@@ -41,9 +41,13 @@ func (s *Service) Deliver(env envelope.Envelope) (Result, error) {
 	from, to := env.From, env.To
 	if len(env.Attachments) > 0 {
 		if to.Upstream {
-			return Result{}, fmt.Errorf("cannot attach files to a message for Upstream address %s: not supported yet", to)
-		}
-		if to.IsLocal() && hasAttachmentPaths(env.Attachments) {
+			// Only the bytes travel; the sender's local path stays local.
+			wire := make([]envelope.Attachment, len(env.Attachments))
+			for i, a := range env.Attachments {
+				wire[i] = envelope.Attachment{Name: a.Name, Data: a.Data}
+			}
+			env.Attachments = wire
+		} else if to.IsLocal() && hasAttachmentPaths(env.Attachments) {
 			local, err := localAttachments(env.Attachments)
 			if err != nil {
 				return Result{}, err

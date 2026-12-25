@@ -19,7 +19,7 @@ var outboxHeartbeat = 2 * time.Second
 func (a *app) newOutboxCmd() *cobra.Command {
 	var hosts []string
 	var after int64
-	var follow bool
+	var follow, attachments bool
 	cmd := &cobra.Command{
 		Use: "outbox", Short: "Read upstream messages for a machine's names", Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
@@ -40,7 +40,7 @@ func (a *app) newOutboxCmd() *cobra.Command {
 			var sent time.Time
 			for {
 				due := time.Since(sent) >= outboxHeartbeat
-				end, err := st.WriteOutboxBatch(cmd.OutOrStdout(), after, hosts, jsonFlag(cmd), follow, due)
+				end, err := st.WriteOutboxBatch(cmd.OutOrStdout(), after, hosts, jsonFlag(cmd), follow, due, attachments)
 				// The reader has been told to start over: there is nothing to follow.
 				if errors.Is(err, store.ErrOutboxCursorRefused) {
 					return nil
@@ -68,5 +68,7 @@ func (a *app) newOutboxCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&hosts, "host", nil, "upstream machine name to read (repeatable)")
 	cmd.Flags().Int64Var(&after, "after", 0, "start after this byte offset")
 	cmd.Flags().BoolVar(&follow, "follow", false, "stream new outbox lines")
+	cmd.Flags().BoolVar(&attachments, "attachments", false, "include attachment bytes in emitted envelopes")
+	_ = cmd.Flags().MarkHidden("attachments")
 	return cmd
 }
