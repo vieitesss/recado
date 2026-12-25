@@ -824,7 +824,20 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("expected non-zero exit")
 		}
-		assertContains(t, stderr, "cannot find or create the remote Rex session 'subagents' on rpi")
+		assertContains(t, stderr, "cannot find or create the remote Rex session 'subagents' on rpi: Error: no host named rpi")
+		rf.assertNoBranchesOrWorktrees(t)
+		rf.assertNoPromptFiles(t)
+	})
+
+	t.Run("remote rex ls failure reports rex error and cleans up worktree and branch", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.writeFixtureFile("rex-ls-fail-rpi", "1")
+		_, stderr, code := rf.runInDir(rf.workRepo, "Rex ls fail.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "cannot find or create the remote Rex session 'subagents' on rpi: Error: no host named rpi")
 		rf.assertNoBranchesOrWorktrees(t)
 		rf.assertNoPromptFiles(t)
 	})

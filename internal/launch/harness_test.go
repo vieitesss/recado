@@ -497,6 +497,7 @@ case "$sub" in
         ;;
     ls)
         if [ -f "$FIXTURE_DIR/rex-ls-fail-$server" ]; then
+            printf 'Error: no host named %s\n' "$server" >&2
             exit 1
         fi
         has_json=0
@@ -522,6 +523,7 @@ case "$sub" in
         ;;
     new)
         if [ -f "$FIXTURE_DIR/rex-new-fail-$server" ]; then
+            printf 'Error: no host named %s\n' "$server" >&2
             exit 1
         fi
         label=""
