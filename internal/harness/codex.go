@@ -140,8 +140,8 @@ func (c *Codex) start(agent *store.Agent, in codexHookInput) error {
 	if endpoint := strings.TrimSpace(in.SessionID); endpoint != "" {
 		agent.Endpoint = endpoint
 	}
-	if model := strings.TrimSpace(in.Model); model != "" {
-		agent.Model = model
+	if in.Model != "" {
+		agent.Model = in.Model
 	}
 	if pid := os.Getppid(); pid > 0 {
 		agent.PID = pid

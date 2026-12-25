@@ -42,6 +42,16 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	if plan.Ignore {
 		return nil
 	}
+	configure := plan.Configure
+	plan.Configure = func(agent *store.Agent) error {
+		if configure != nil {
+			if err := configure(agent); err != nil {
+				return err
+			}
+		}
+		agent.Model = strings.TrimSpace(agent.Model)
+		return nil
+	}
 	id := agent.ID
 	if err := s.refuseForeignAgent(agent); err != nil {
 		return err
