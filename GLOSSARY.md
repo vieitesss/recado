@@ -2,7 +2,8 @@
 
 recado carries messages between coding agents running in different harnesses
 and on different machines, including subagents a launcher starts, and delivers
-each one as the recipient's next turn.
+each one as the recipient's next turn, or, to a busy Pi, inside the running
+turn.
 
 ## Participants
 
@@ -31,6 +32,11 @@ and mailbox, and its messages wait until a new session takes it up. Only the
 agent's own machine can tell; while that machine can't be reached, it is
 unknown.
 _Avoid_: dead, offline, active
+
+**Archived**:
+A gone agent whose registry entry was moved aside. It keeps its **Address** and
+**Mailbox**, and comes back with its next session.
+_Avoid_: deleted, expired
 
 **State**:
 What a live agent's harness last reported: busy while a turn runs, idle
@@ -74,6 +80,11 @@ The short-lived process that brings messages back from a remote machine to the
 agents on this one.
 _Avoid_: daemon, proxy
 
+**Sender**:
+A local agent enrolled with a machine's **Relay** because it sent a message
+there. The Relay runs while one of its Senders is live.
+_Avoid_: subscriber, client
+
 **Upstream**:
 The machine that reached this one through a command prefix. Replies to it go
 through the Outbox.
@@ -82,6 +93,21 @@ _Avoid_: parent, origin
 **Outbox**:
 The append-only file where a machine stores messages bound for its Upstream.
 _Avoid_: queue, spool
+
+**Outbox id**:
+The message id that names an **Outbox**: that of its first readable message. A
+**Relay** that sees another one knows the Outbox was recreated.
+_Avoid_: cursor, version
+
+**Replay**:
+A **Relay** reading an **Outbox** again from an earlier position. Messages
+already dealt with are skipped.
+_Avoid_: resend, retry
+
+**Rex session**:
+The session of the Rex terminal multiplexer an agent runs in, shown by its
+label.
+_Avoid_: session (that is a run of a harness)
 
 ## Launching
 
@@ -132,6 +158,12 @@ is only the name of the command that lists it.
 _Avoid_: inbox, queue
 
 **Stored / queued / read**:
-The three message states. Stored means waiting, queued means handed to the
-harness, and read means drained into a turn.
+The three message states. Stored means waiting and safe on disk, queued means
+handed to the harness, and read means drained into a turn. A queued message
+returns to stored when its agent goes on in another process.
 _Avoid_: pending, sent, delivered
+
+**Undeliverable**:
+A message brought back by the **Relay** whose recipient can't be resolved. It
+leaves the queue, and its sender gets a notice.
+_Avoid_: bounced, dead letter, failed
