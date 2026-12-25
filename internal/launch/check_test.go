@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func commitFile(t *testing.T, dir, name, content, message string) string {
@@ -886,6 +888,141 @@ wait
 	waitForCondition(t, "SIGTERM-ignoring gate and child stopped", func() bool {
 		return !pidAlive(gatePid) && !pidAlive(childPid)
 	})
+}
+
+const gateTestDeadline = 15 * time.Second
+
+func waitForConditionWithin(t *testing.T, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(gateTestDeadline)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out after %s waiting for %s", gateTestDeadline, desc)
+}
+
+func waitForPIDFileWithin(t *testing.T, path string) int {
+	t.Helper()
+	var pid int
+	waitForConditionWithin(t, "pidfile "+path, func() bool {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || n <= 0 {
+			return false
+		}
+		pid = n
+		return true
+	})
+	return pid
+}
+
+func waitDoneWithin(t *testing.T, done <-chan struct{}, desc string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(gateTestDeadline):
+		t.Fatalf("timed out after %s waiting for %s", gateTestDeadline, desc)
+	}
+}
+
+func TestCheckRemoteOrphanedChildIgnoringSIGTERMIsKilled(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+	gatePID := filepath.Join(rf.root, "orphan-gate.pid")
+	childPID := filepath.Join(rf.root, "orphan-child.pid")
+	gate := filepath.Join(rf.root, "orphan-gate.sh")
+	writeExe(t, gate, fmt.Sprintf(`#!/bin/sh
+echo $$ > %q
+(trap '' TERM; exec sleep 120) &
+echo $! > %q
+wait
+`, gatePID, childPID))
+
+	cmd := exec.Command(binaryPath, "subagent", "check", rec.Name, "--", gate)
+	cmd.Dir = rf.workRepo
+	cmd.Env = rf.buildEnv()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	proc := startCmd(t, cmd)
+	gatePid := waitForPIDFileWithin(t, gatePID)
+	childPid := waitForPIDFileWithin(t, childPID)
+	registerPIDCleanup(t, gatePid)
+	registerPIDCleanup(t, childPid)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signal check: %v", err)
+	}
+	waitDoneWithin(t, proc.done, "check after SIGTERM")
+	if proc.err == nil {
+		t.Fatalf("expected check to exit non-zero after SIGTERM")
+	}
+	assertContains(t, stderr.String(), "check interrupted; gate stopped")
+	waitForConditionWithin(t, "orphaned SIGTERM-ignoring child stopped", func() bool {
+		return !pidAlive(childPid)
+	})
+}
+
+func TestCheckRemoteGateReadingStdinGetsEmptyInput(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skipf("zsh is not installed; skipping stdin redirection guard: %v", err)
+	}
+	rf := newRemoteFixture(t)
+	patchSSHStub(t, rf, `exec /bin/sh -c "$*"`, fmt.Sprintf(`case "$*" in
+  *__RECADO_GATE_EXIT__*)
+    rest=${*#/bin/sh -c }
+    eval "set -- $rest"
+    exec %s -c "$1" ;;
+  *) exec /bin/sh -c "$*" ;;
+esac`, zsh))
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+	gatePID := filepath.Join(rf.root, "stdin-gate.pid")
+	gate := filepath.Join(rf.root, "stdin-gate.sh")
+	writeExe(t, gate, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nexec cat\n", gatePID))
+
+	cmd := exec.Command(binaryPath, "subagent", "check", rec.Name, "--", gate)
+	cmd.Dir = rf.workRepo
+	cmd.Env = rf.buildEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	proc := startCmd(t, cmd)
+	gatePid := waitForPIDFileWithin(t, gatePID)
+	registerPIDCleanup(t, gatePid)
+	waitDoneWithin(t, proc.done, "check with a gate that reads stdin")
+	if proc.err != nil {
+		t.Fatalf("check exit = %v, stderr:\n%s\nstdout:\n%s", proc.err, stderr.String(), stdout.String())
+	}
+	assertContains(t, stdout.String(), "gate: passed")
+}
+
+func TestCheckRemoteGateRunsWithFd3Closed(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+	gate := filepath.Join(rf.root, "fd3-gate.sh")
+	writeExe(t, gate, `#!/bin/sh
+if (: <&3) 2>/dev/null; then
+  echo "fd 3 is open" >&2
+  exit 9
+fi
+`)
+
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", gate)
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stdout, "gate: passed")
 }
 
 func TestCheckRemoteNormalRunLeavesNoWatcher(t *testing.T) {
