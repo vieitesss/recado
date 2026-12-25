@@ -258,6 +258,9 @@ func TestRefreshKeepsAtMostOneTimer(t *testing.T) {
 	if _, next := m.Update(tickMsg{}); next != nil {
 		t.Error("a superseded tick started a read")
 	}
+	if _, load := m.Update(tickMsg{gen: m.tickGen}); load == nil {
+		t.Error("the current timer did not start a read")
+	}
 }
 
 func TestKeysMoveSelectionAndScrollTheWindow(t *testing.T) {
