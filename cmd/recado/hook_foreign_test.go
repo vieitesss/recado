@@ -439,6 +439,8 @@ func TestNestedWhoamiUsesTheInnermostHarness(t *testing.T) {
 	}{
 		{"Claude nested in Codex answers Claude", []string{"claude", "codex"}, claudeID},
 		{"Codex nested in Claude answers Codex", []string{"codex", "claude"}, codexID},
+		{"Codex nested in Claude as node answers Codex", []string{"sh", "node", "claude"}, codexID},
+		{"Codex nested in Claude as a versioned binary answers Codex", []string{"sh", "codex-0.1", "claude"}, codexID},
 		{"no harness in the chain keeps today's answer", nil, codexID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

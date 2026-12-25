@@ -625,6 +625,48 @@ func TestIdentityWhoamiPrefersTheInnermostHarness(t *testing.T) {
 	}
 }
 
+func TestIdentityWhoamiKeepsTheNativeAnswerBehindAnUnrecognisedProcess(t *testing.T) {
+	const claudeID = "01a177db"
+	env := []string{
+		"RECADO_HARNESS=claude",
+		"RECADO_ADDR=" + claudeID,
+		"CODEX_THREAD_ID=" + identityCodex,
+	}
+	for _, tc := range []struct {
+		name  string
+		chain map[int]process
+		want  string
+	}{
+		{
+			name:  "a codex running as node inside claude answers codex",
+			chain: ancestorChain("sh", "node", "claude"),
+			want:  identityCodexID,
+		},
+		{
+			name:  "a versioned codex inside claude answers codex",
+			chain: ancestorChain("sh", "codex-0.1", "claude"),
+			want:  identityCodexID,
+		},
+		{
+			name:  "claude nested in codex answers claude",
+			chain: ancestorChain("claude", "codex"),
+			want:  claudeID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := (Identity{
+				Harnesses: Default(),
+				Env:       env,
+				start:     400,
+				processes: func() map[int]process { return tc.chain },
+			}).Whoami()
+			if err != nil || got != addr.Local(tc.want) {
+				t.Fatalf("Whoami(%v) = %v, %v; want recado://local/%s", env, got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestIdentityWhoamiAndHookAgentAgreeForCodexAndAgyMarkers(t *testing.T) {
 	codex, _ := Default().Lookup("codex")
 	agy, _ := Default().Lookup("agy")
