@@ -321,6 +321,18 @@ func TestLaunchWithSessionFailuresCreateNoSession(t *testing.T) {
 			wantStderr: "launch needs --item",
 		},
 		{
+			name:       "session name starting with dash",
+			stdin:      "Do work.\n",
+			args:       []string{"launch", "--host", "local", "--stage", "build", "--item", "widget", "--session", "-fresh"},
+			wantStderr: `a --session value cannot start with "-"`,
+		},
+		{
+			name:       "session name starting with dash via equals",
+			stdin:      "Do work.\n",
+			args:       []string{"launch", "--host", "local", "--stage", "build", "--item", "widget", "--session=-fresh"},
+			wantStderr: `a --session value cannot start with "-"`,
+		},
+		{
 			name:       "empty brief",
 			stdin:      " \n",
 			args:       []string{"launch", "--host", "local", "--stage", "build", "--item", "widget", "--session", "fresh"},
