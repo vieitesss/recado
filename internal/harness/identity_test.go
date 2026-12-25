@@ -8,10 +8,11 @@ import (
 )
 
 const (
-	identityConv    = "1208f8ee-309e-4f0b-bf0c-6a0aa1262060"
-	identityConvID  = "1208f8ee"
-	identityCodex   = "01a22336-0000-7000-8000-969a76713fa4"
-	identityCodexID = "76713fa4"
+	identityConv         = "1208f8ee-309e-4f0b-bf0c-6a0aa1262060"
+	identityConvID       = "1208f8ee"
+	identityCodex        = "01a22336-0000-7000-8000-969a76713fa4"
+	identityCodexID      = "76713fa4"
+	identityCodexChildID = "abcdef12"
 )
 
 func TestIdentityWhoami(t *testing.T) {
@@ -133,6 +134,8 @@ func TestIdentityLaunchedBy(t *testing.T) {
 		{"a shim says its session was launched", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager"}, true, "recado://local/manager"},
 		{"a shim without the signal is nested", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager"}, false, ""},
 		{"empty manager records nothing", []string{"RECADO_ADDR=worker", "RECADO_MANAGER="}, false, ""},
+		{"a hook started from inside a codex session records no creator", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_THREAD_ID=" + identityCodex}, false, ""},
+		{"a settings harness hook with a codex variable records no creator even when launched", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=parent", "RECADO_MANAGER=recado://local/manager", "CODEX_SESSION_ID=" + identityCodex}, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := (Identity{Harnesses: Default(), Env: tc.env}).LaunchedBy(tc.launched)
@@ -266,29 +269,51 @@ func TestIdentityHookAgent(t *testing.T) {
 			want: identityConvID,
 		},
 		{
-			name: "foreign marker ignores the launcher address and uses the codex thread",
+			name: "foreign marker ignores the inherited codex thread and uses the payload",
 			h:    codex,
 			env: []string{
 				"RECADO_HARNESS=pi", "RECADO_ADDR=parent",
 				"CODEX_THREAD_ID=" + identityCodex,
 				"CODEX_SESSION_ID=01a2231d-2d78-7922-9df2-27c155547f35",
 			},
-			want: identityCodexID,
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
 		},
 		{
-			name: "own marker pair is inherited, so codex uses its thread",
+			name: "own marker pair is inherited, so codex uses the payload not the codex thread",
 			h:    codex,
 			env: []string{
 				"RECADO_HARNESS=codex", "RECADO_ADDR=worker",
 				"CODEX_THREAD_ID=" + identityCodex,
 			},
-			want: identityCodexID,
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
 		},
 		{
-			name: "launcher address overrides the codex thread without a marker",
+			name: "launcher address still names codex without the codex variables",
 			h:    codex,
-			env:  []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			env:  []string{"RECADO_ADDR=worker"},
 			want: "worker",
+		},
+		{
+			name:     "nested codex hook ignores the launcher address and uses the payload",
+			h:        codex,
+			env:      []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
+		},
+		{
+			name:     "nested codex hook uses the payload with only the codex session variable",
+			h:        codex,
+			env:      []string{"RECADO_ADDR=worker", "CODEX_SESSION_ID=01a2231d-2d78-7922-9df2-27c155547f35"},
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
+		},
+		{
+			name:    "nested codex hook with no payload fails rather than using the parent id",
+			h:       codex,
+			env:     []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			wantErr: "harness codex did not report an agent id",
 		},
 		{
 			name:     "payload names the Agent when nothing else does",
