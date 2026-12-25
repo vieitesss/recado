@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -53,5 +55,50 @@ func TestReadOutboxDoesNotDecodeFirstRecordOnIdlePoll(t *testing.T) {
 	}
 	if len(next.Records) != 1 || len(next.Records[0].Envelope.Attachments) != 2 {
 		t.Fatalf("recreated records = %+v, want recreated envelope with attachments", next.Records)
+	}
+}
+
+func TestReadOutboxRecomputesIDAfterASameSizeRewrite(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"one", "two"} {
+		env, err := envelope.New(addr.Local("worker"), addr.Address{Machine: "host", Agent: "manager", Upstream: true}, "message", body, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AppendOutbox(env); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := st.ReadOutbox(0, []string{"host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := first.Records[1].Envelope.ID
+	path := filepath.Join(root, "outbox.jsonl")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[0] = '!'
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.ReadOutbox(first.End, []string{"host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ID != want {
+		t.Fatalf("id = %q, want %q after rewriting the first record", after.ID, want)
 	}
 }
