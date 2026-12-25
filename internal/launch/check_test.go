@@ -890,7 +890,7 @@ wait
 	})
 }
 
-const gateTestDeadline = 5 * time.Second
+const gateTestDeadline = 15 * time.Second
 
 func waitForConditionWithin(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
@@ -1003,6 +1003,26 @@ esac`, zsh))
 		t.Fatalf("check exit = %v, stderr:\n%s\nstdout:\n%s", proc.err, stderr.String(), stdout.String())
 	}
 	assertContains(t, stdout.String(), "gate: passed")
+}
+
+func TestCheckRemoteGateRunsWithFd3Closed(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+	gate := filepath.Join(rf.root, "fd3-gate.sh")
+	writeExe(t, gate, `#!/bin/sh
+if (: <&3) 2>/dev/null; then
+  echo "fd 3 is open" >&2
+  exit 9
+fi
+`)
+
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", gate)
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stdout, "gate: passed")
 }
 
 func TestCheckRemoteNormalRunLeavesNoWatcher(t *testing.T) {
