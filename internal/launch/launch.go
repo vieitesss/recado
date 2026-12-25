@@ -110,16 +110,18 @@ type fallbackRecord struct {
 }
 
 type launchTimings struct {
-	pollInterval time.Duration
-	startupPolls int
-	briefPolls   int
+	pollInterval  time.Duration
+	startupPolls  int
+	briefPolls    int
+	registerPolls int
 }
 
 func readLaunchTimings() launchTimings {
 	return launchTimings{
-		pollInterval: time.Duration(util.EnvInt("SUBAGENT_POLL_MS", 250, 0)) * time.Millisecond,
-		startupPolls: util.EnvInt("SUBAGENT_STARTUP_POLLS", 12, 0),
-		briefPolls:   util.EnvInt("SUBAGENT_BRIEF_POLLS", 40, 0),
+		pollInterval:  time.Duration(util.EnvInt("SUBAGENT_POLL_MS", 250, 0)) * time.Millisecond,
+		startupPolls:  util.EnvInt("SUBAGENT_STARTUP_POLLS", 12, 0),
+		briefPolls:    util.EnvInt("SUBAGENT_BRIEF_POLLS", 40, 0),
+		registerPolls: util.EnvInt("SUBAGENT_REGISTER_POLLS", 120, 0),
 	}
 }
 
@@ -514,7 +516,37 @@ func (l *launch) confirmStart(ctx context.Context, promptPath string, removeProm
 	}
 
 	_ = l.store.MarkBriefRead(rec.Window)
-	return l.target.AfterBriefRead(ctx, rec)
+	if err := l.target.AfterBriefRead(ctx, rec); err != nil {
+		return err
+	}
+	l.warnIfUnregistered(ctx, timings)
+	return nil
+}
+
+func (l *launch) warnIfUnregistered(ctx context.Context, timings launchTimings) {
+	rec := *l.rec
+	registered := false
+	var checkErr error
+	poll.Poll(ctx, timings.pollInterval, timings.registerPolls, func() bool {
+		ok, err := recado.Registered(ctx, rec.Name, rec.Host)
+		if err != nil {
+			checkErr = err
+			return true
+		}
+		if ok {
+			registered = true
+			return true
+		}
+		return false
+	})
+	if registered || ctx.Err() != nil {
+		return
+	}
+	if checkErr != nil {
+		fmt.Fprintf(l.stderr, "[subagent] %s window %s on %s registration check failed: %v\n", rec.Name, rec.Window, rec.Host, checkErr)
+		return
+	}
+	fmt.Fprintf(l.stderr, "[subagent] %s window %s on %s hasn't registered with recado; messages can't reach it; look at the window\n", rec.Name, rec.Window, rec.Host)
 }
 
 func resolvePhysicalDir(dir string) (string, error) {

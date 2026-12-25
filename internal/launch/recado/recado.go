@@ -118,6 +118,37 @@ func inboxComplete(raw []byte, name, report string) (string, bool) {
 	return id, matched
 }
 
+// Registered checks whether name appears in `recado agents --json` for host.
+// Unlike Idle, it reports a failure of the query itself instead of treating it as absent.
+func Registered(ctx context.Context, name, host string) (bool, error) {
+	args := []string{"agents", "--json"}
+	if host != "" && host != "local" {
+		args = append(args, "--machine", host)
+	}
+	out, err := exec.CommandContext(ctx, "recado", args...).Output()
+	if err != nil {
+		detail := err.Error()
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(bytes.TrimSpace(exitErr.Stderr)) > 0 {
+			detail = util.FirstNonEmptyLine(string(exitErr.Stderr))
+		}
+		return false, fmt.Errorf("recado agents failed: %s", detail)
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return false, errors.New("recado agents returned no output")
+	}
+	var resp agentsResponse
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return false, fmt.Errorf("cannot read recado agents output: %v", err)
+	}
+	for _, a := range resp.Agents {
+		if a.Name == name || a.ID == name || a.Address == name || strings.HasSuffix(a.Address, "/"+name) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Idle checks `recado agents --json` for whether name's state is "idle".
 func Idle(ctx context.Context, name, host string) bool {
 	args := []string{"agents", "--json"}
