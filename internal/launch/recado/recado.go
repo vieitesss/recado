@@ -1,4 +1,4 @@
-// Package recado wraps the recado CLI for caller identity, inbox completion, agent idle, and acks.
+// Package recado wraps the recado CLI for caller identity, inbox completion, agent idle, and opening the return route.
 package recado
 
 import (
@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/vieitesss/recado/internal/launch/util"
 )
@@ -56,6 +57,7 @@ func WhoamiUpstream(ctx context.Context) (string, error) {
 
 type inboxResponse struct {
 	Messages []struct {
+		Short    string `json:"short"`
 		Envelope struct {
 			From string `json:"from"`
 			Kind string `json:"kind"`
@@ -75,12 +77,13 @@ type agentsResponse struct {
 	} `json:"agents"`
 }
 
-// Completed checks `recado inbox --peek --as <caller> --json` for a completion
-// message from name or referencing report without claiming messages.
-func Completed(ctx context.Context, caller, name, report string) bool {
-	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--as", inboxCaller(caller), "--json").Output()
+// Completed checks `recado inbox --peek --all --as <caller> --json` for a completion
+// message from name or referencing report without claiming messages, and
+// returns the latest match's short id.
+func Completed(ctx context.Context, caller, name, report string) (string, bool) {
+	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--all", "--as", inboxCaller(caller), "--json").Output()
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
-		return false
+		return "", false
 	}
 	return inboxComplete(out, name, report)
 }
@@ -96,21 +99,57 @@ func inboxCaller(caller string) string {
 	return caller
 }
 
-func inboxComplete(raw []byte, name, report string) bool {
+func inboxComplete(raw []byte, name, report string) (string, bool) {
 	var resp inboxResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return false
+		return "", false
 	}
+	var id string
+	matched := false
 	for _, msg := range resp.Messages {
 		from := msg.Envelope.From
 		if from != name && !strings.HasSuffix(from, "/"+name) {
 			continue
 		}
 		if msg.Envelope.Kind == "complete" || (report != "" && msg.Envelope.Meta.Report == report) {
-			return true
+			id = msg.Short
+			matched = true
 		}
 	}
-	return false
+	return id, matched
+}
+
+// Registered checks whether name appears in `recado agents --json` for host.
+// Unlike Idle, it reports a failure of the query itself instead of treating it as absent.
+func Registered(ctx context.Context, name, host string) (bool, error) {
+	args := []string{"agents", "--json"}
+	if host != "" && host != "local" {
+		args = append(args, "--machine", host)
+	}
+	cmd := exec.CommandContext(ctx, "recado", args...)
+	cmd.WaitDelay = 20 * time.Millisecond
+	out, err := cmd.Output()
+	if err != nil {
+		detail := err.Error()
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(bytes.TrimSpace(exitErr.Stderr)) > 0 {
+			detail = util.FirstNonEmptyLine(string(exitErr.Stderr))
+		}
+		return false, fmt.Errorf("recado agents failed: %s", detail)
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return false, errors.New("recado agents returned no output")
+	}
+	var resp agentsResponse
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return false, fmt.Errorf("cannot read recado agents output: %v", err)
+	}
+	for _, a := range resp.Agents {
+		if a.Name == name || a.ID == name || a.Address == name || strings.HasSuffix(a.Address, "/"+name) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Idle checks `recado agents --json` for whether name's state is "idle".
@@ -139,9 +178,11 @@ func agentIdle(raw []byte, name string) bool {
 	return false
 }
 
-// Ack sends an ack to address and returns the error output's first non-empty line.
-func Ack(ctx context.Context, address string) error {
-	out, err := exec.CommandContext(ctx, "recado", "send", address, "ack").CombinedOutput()
+const returnRouteMessage = "Return route open. This is not a reply to any question. Carry on with your brief."
+
+// OpenReturnRoute sends the message that opens the return route to address and returns the error output's first non-empty line.
+func OpenReturnRoute(ctx context.Context, address string) error {
+	out, err := exec.CommandContext(ctx, "recado", "send", address, returnRouteMessage).CombinedOutput()
 	if err == nil {
 		return nil
 	}

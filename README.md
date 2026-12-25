@@ -81,7 +81,7 @@ recado reply 7k2q "Reuse the session helper."
 its next one. The recipient sees each message like this:
 
 ```
-[recado] from subagent-build-4188 · question (id 7k2q)
+[recado] from subagent-build-k3x9q2 · question (id 7k2q)
 Reuse the session helper or add a new one?
 reply with: recado reply 7k2q "…"
 ```
@@ -175,7 +175,7 @@ success, `1` failure, `2` usage error or unknown address.
 
   ```json
   {"v":1,"id":"01JB...","ts":"2026-10-26T10:00:00.123Z",
-   "from":"recado://local/manager-4123","to":"recado://local/subagent-build-4188",
+   "from":"recado://local/manager-4123","to":"recado://local/subagent-build-k3x9q2",
    "kind":"question","body":"...","meta":{"item":"login"}}
   ```
 

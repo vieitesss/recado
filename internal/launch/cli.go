@@ -24,6 +24,14 @@ Usage:
                   [--file PATH ...] < BRIEF
       Build the prompt, open a Rex window in the caller's session, and print
       {"name", "window", "block", "report"} as JSON. The brief comes on stdin.
+      The name is subagent-<stage>-<suffix>, or subagent-adhoc-<suffix> without
+      --stage, where <suffix> is 6 random lowercase letters or digits. After the
+      brief is read, launch waits up to 30 seconds for the Subagent to register
+      with recado on its Host; if it does not, it prints one warning naming the
+      Subagent, window and Host and still exits 0. If that check itself fails,
+      launch keeps polling until the timeout and warns that the check failed
+      only if no call succeeded. SUBAGENT_POLL_MS sets the poll interval and
+      SUBAGENT_REGISTER_TIMEOUT_MS sets that limit in milliseconds (default 30000).
       --host runs the Subagent on a recado ssh machine HOST, or local, and
           skips Placement; without it, Placement chooses the Host.
       --stage selects a Stage's skills, role prompt, and default model profile.
@@ -52,10 +60,13 @@ Usage:
 
   recado subagent wait WINDOW|NAME [--idle-seconds SECONDS] [--stall-seconds SECONDS]
       Wait until the window's report file is non-empty and either a completion
-      message arrives in recado inbox, the Subagent process exits, or the
-      Subagent stays idle in recado agents for SECONDS (default 60), and
-      prints {"window", "name", "report", "reason", "env_problems"} as JSON.
-      It returns early with reason harness-error and the matching "line" when
+      message from the Subagent has arrived (reason complete, with "message"
+      set to its short id), the Subagent process exits, or the Subagent stays
+      idle in recado agents for SECONDS (default 60), and prints
+      {"window", "name", "report", "reason", "env_problems"} as JSON.
+      "complete" finds completions already read and uses the latest;
+      "message" is present for reason complete only. It returns early with
+      reason harness-error and the matching "line" when
       the window's final screen shows a quota, rate-limit, provider, network,
       or folder-trust error on a line the harness itself printed; ordinary
       work that merely contains such a word keeps the wait going. "line" is present for a

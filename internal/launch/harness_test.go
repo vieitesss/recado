@@ -353,20 +353,21 @@ func newFixture(t *testing.T) *fixture {
 		binDir:   binDir,
 		repoDir:  repoDir,
 		env: map[string]string{
-			"HOME":                    home,
-			"XDG_STATE_HOME":          stateDir,
-			"TMPDIR":                  tmpDir,
-			"FIXTURE_DIR":             root,
-			"STUB_BIN":                binDir,
-			"SHELL":                   filepath.Join(binDir, "shell"),
-			"REX_BLOCK":               "block:test",
-			"SUBAGENT_POLL_MS":        "2",
-			"SUBAGENT_WAIT_POLL_MS":   "5",
-			"SUBAGENT_STALL_CHECK_MS": "10",
-			"SUBAGENT_STARTUP_POLLS":  "0",
-			"SUBAGENT_BRIEF_POLLS":    "10",
-			"CLAUDECODE":              "1",
-			"PATH":                    binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"HOME":                         home,
+			"XDG_STATE_HOME":               stateDir,
+			"TMPDIR":                       tmpDir,
+			"FIXTURE_DIR":                  root,
+			"STUB_BIN":                     binDir,
+			"SHELL":                        filepath.Join(binDir, "shell"),
+			"REX_BLOCK":                    "block:test",
+			"SUBAGENT_POLL_MS":             "2",
+			"SUBAGENT_WAIT_POLL_MS":        "5",
+			"SUBAGENT_STALL_CHECK_MS":      "10",
+			"SUBAGENT_STARTUP_POLLS":       "0",
+			"SUBAGENT_BRIEF_POLLS":         "10",
+			"SUBAGENT_REGISTER_TIMEOUT_MS": "20",
+			"CLAUDECODE":                   "1",
+			"PATH":                         binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		},
 	}
 }
@@ -497,6 +498,7 @@ case "$sub" in
         ;;
     ls)
         if [ -f "$FIXTURE_DIR/rex-ls-fail-$server" ]; then
+            printf 'Error: no host named %s\n' "$server" >&2
             exit 1
         fi
         has_json=0
@@ -522,6 +524,7 @@ case "$sub" in
         ;;
     new)
         if [ -f "$FIXTURE_DIR/rex-new-fail-$server" ]; then
+            printf 'Error: no host named %s\n' "$server" >&2
             exit 1
         fi
         label=""
@@ -785,6 +788,8 @@ while [ "$#" -gt 0 ]; do
                 "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
                 "CLAUDECODE=${CLAUDECODE-<unset>}" \
                 "ANTIGRAVITY_CONVERSATION_ID=${ANTIGRAVITY_CONVERSATION_ID-<unset>}" \
+                "CODEX_THREAD_ID=${CODEX_THREAD_ID-<unset>}" \
+                "CODEX_SESSION_ID=${CODEX_SESSION_ID-<unset>}" \
                 >> "$FIXTURE_DIR/pi-env"
             exit 0
             ;;
@@ -844,6 +849,8 @@ printf '%s\n' \
     "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
     "CI=${CI-<unset>}" \
     "CLAUDECODE=${CLAUDECODE-<unset>}" \
+    "CODEX_THREAD_ID=${CODEX_THREAD_ID-<unset>}" \
+    "CODEX_SESSION_ID=${CODEX_SESSION_ID-<unset>}" \
     >> "$FIXTURE_DIR/agy-env"
 `
 	claudeStub := `#!/bin/sh
@@ -873,6 +880,8 @@ while [ "$#" -gt 0 ]; do
                 "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
                 "CLAUDECODE=${CLAUDECODE-<unset>}" \
                 "ANTIGRAVITY_CONVERSATION_ID=${ANTIGRAVITY_CONVERSATION_ID-<unset>}" \
+                "CODEX_THREAD_ID=${CODEX_THREAD_ID-<unset>}" \
+                "CODEX_SESSION_ID=${CODEX_SESSION_ID-<unset>}" \
                 >> "$FIXTURE_DIR/claude-env"
             exit 0
             ;;
@@ -919,6 +928,8 @@ printf '%s\n' \
     "GH_PROMPT_DISABLED=${GH_PROMPT_DISABLED-<unset>}" \
     "CLAUDECODE=${CLAUDECODE-<unset>}" \
     "ANTIGRAVITY_CONVERSATION_ID=${ANTIGRAVITY_CONVERSATION_ID-<unset>}" \
+    "CODEX_THREAD_ID=${CODEX_THREAD_ID-<unset>}" \
+    "CODEX_SESSION_ID=${CODEX_SESSION_ID-<unset>}" \
     >> "$FIXTURE_DIR/opencode-env"
 `
 	sshStub := `#!/bin/sh

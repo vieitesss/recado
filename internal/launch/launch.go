@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -39,7 +40,7 @@ if ! prompt=$(cat "$1"); then
 fi
 rm -f "$1"
 ` + shell.PathPrefix + `
-unset ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN CLAUDECODE
+unset ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN CLAUDECODE CODEX_THREAD_ID CODEX_SESSION_ID
 export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1
 shift 2
 exec "$@" "$prompt"
@@ -110,16 +111,18 @@ type fallbackRecord struct {
 }
 
 type launchTimings struct {
-	pollInterval time.Duration
-	startupPolls int
-	briefPolls   int
+	pollInterval    time.Duration
+	startupPolls    int
+	briefPolls      int
+	registerTimeout time.Duration
 }
 
 func readLaunchTimings() launchTimings {
 	return launchTimings{
-		pollInterval: time.Duration(util.EnvInt("SUBAGENT_POLL_MS", 250, 0)) * time.Millisecond,
-		startupPolls: util.EnvInt("SUBAGENT_STARTUP_POLLS", 12, 0),
-		briefPolls:   util.EnvInt("SUBAGENT_BRIEF_POLLS", 40, 0),
+		pollInterval:    time.Duration(util.EnvInt("SUBAGENT_POLL_MS", 250, 0)) * time.Millisecond,
+		startupPolls:    util.EnvInt("SUBAGENT_STARTUP_POLLS", 12, 0),
+		briefPolls:      util.EnvInt("SUBAGENT_BRIEF_POLLS", 40, 0),
+		registerTimeout: time.Duration(util.EnvInt("SUBAGENT_REGISTER_TIMEOUT_MS", 30000, 0)) * time.Millisecond,
 	}
 }
 
@@ -389,7 +392,24 @@ func launchName(stage string) string {
 	if stage == "" {
 		stage = "adhoc"
 	}
-	return fmt.Sprintf("subagent-%s-%d", stage, os.Getpid())
+	taken := map[string]struct{}{}
+	if recs, err := state.Open().List(); err == nil {
+		for _, rec := range recs {
+			taken[rec.Name] = struct{}{}
+		}
+	}
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	for {
+		var b [6]byte
+		rand.Read(b[:])
+		for i := range b {
+			b[i] = alphabet[int(b[i])%len(alphabet)]
+		}
+		name := "subagent-" + stage + "-" + string(b[:])
+		if _, exists := taken[name]; !exists {
+			return name
+		}
+	}
 }
 
 func launchTag(rec state.Record) string {
@@ -514,7 +534,66 @@ func (l *launch) confirmStart(ctx context.Context, promptPath string, removeProm
 	}
 
 	_ = l.store.MarkBriefRead(rec.Window)
-	return l.target.AfterBriefRead(ctx, rec)
+	if err := l.target.AfterBriefRead(ctx, rec); err != nil {
+		return err
+	}
+	l.warnIfUnregistered(ctx, timings)
+	return nil
+}
+
+func (l *launch) warnIfUnregistered(ctx context.Context, timings launchTimings) {
+	rec := *l.rec
+	checkCtx, cancel := context.WithTimeout(ctx, timings.registerTimeout)
+	defer cancel()
+	everSucceeded := false
+	var lastErr error
+	for {
+		ok, err := recado.Registered(checkCtx, rec.Name, rec.Host)
+		if err != nil {
+			if checkCtx.Err() == nil || ctx.Err() != nil {
+				lastErr = err
+			} else if lastErr == nil {
+				lastErr = fmt.Errorf("recado agents did not finish within %s", timings.registerTimeout)
+			}
+		} else {
+			everSucceeded = true
+			lastErr = nil
+			if ok {
+				return
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if checkCtx.Err() != nil {
+			break
+		}
+		if timings.pollInterval > 0 {
+			timer := time.NewTimer(timings.pollInterval)
+			select {
+			case <-checkCtx.Done():
+				timer.Stop()
+				break
+			case <-timer.C:
+			}
+			if checkCtx.Err() != nil {
+				break
+			}
+		} else if checkCtx.Err() != nil {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if everSucceeded {
+		fmt.Fprintf(l.stderr, "[subagent] %s window %s on %s hasn't registered with recado; messages can't reach it; look at the window\n", rec.Name, rec.Window, rec.Host)
+		return
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no successful recado agents call within %s", timings.registerTimeout)
+	}
+	fmt.Fprintf(l.stderr, "[subagent] %s window %s on %s registration check failed: %v\n", rec.Name, rec.Window, rec.Host, lastErr)
 }
 
 func resolvePhysicalDir(dir string) (string, error) {

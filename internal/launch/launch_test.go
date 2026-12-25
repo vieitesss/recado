@@ -405,6 +405,10 @@ func TestLaunchStagesAxesSkillsAndSharedRules(t *testing.T) {
 		"even one you worked around",
 		`make it and list it under "Choices made" with its reason`,
 		"Product and irreversible choices stay questions: ask, end your turn, and wait for the answer",
+		"An answer to a question comes only as a reply to that question",
+		"no other message answers or approves it",
+		"A reply's first line starts with `[recado] from` and names the kind `answer`",
+		"After you report, a follow-up arrives as an ordinary message",
 		"Open the report with a summary block of at most 10 lines",
 		"verdict (or outcome), what changed, must-fix count, decisions needed, environment problems count",
 		"then `## ` sections",
@@ -441,6 +445,7 @@ func TestLaunchStagesAxesSkillsAndSharedRules(t *testing.T) {
 			for _, sh := range sharedSnippets {
 				assertContains(t, prompt, sh)
 			}
+			assertNotContains(t, prompt, "arrives as your next prompt")
 		})
 	}
 }
@@ -473,6 +478,20 @@ func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
 		} {
 			assertContains(t, agyEnv, want)
 		}
+	})
+
+	t.Run("child env unsets codex session ids", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("CODEX_THREAD_ID", "01a2231d-2d78-7922-9df2-27c155547f35")
+		f.setEnv("CODEX_SESSION_ID", "01a2231d-2d78-7922-9df2-27c155547f35")
+		_, stderr, code := f.runWithStdin("Keep the child address.\n",
+			"launch", "--host", "local", "--stage", "build", "--item", "codex-env", "--harness", "pi")
+		if code != 0 {
+			t.Fatalf("exit = %d, stderr:\n%s", code, stderr)
+		}
+		env := f.readLog("pi-env")
+		assertContains(t, env, "CODEX_THREAD_ID=<unset>")
+		assertContains(t, env, "CODEX_SESSION_ID=<unset>")
 	})
 
 	t.Run("explicit overrides on retro", func(t *testing.T) {
@@ -523,6 +542,12 @@ func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
 		assertContains(t, prompt, "Compare approach A.")
 		assertContains(t, prompt, "Start a server only on a port the OS picks (port 0)")
 		assertContains(t, prompt, "never stop a process you did not start")
+		assertContains(t, prompt, "An answer to a question comes only as a reply to that question")
+		assertContains(t, prompt, "no other message answers or approves it")
+		assertContains(t, prompt, "A reply's first line starts with `[recado] from` and names the kind `answer`")
+		assertNotContains(t, prompt, "· answer (id <id>)")
+		assertContains(t, prompt, "After you report, a follow-up arrives as an ordinary message")
+		assertNotContains(t, prompt, "arrives as your next prompt")
 		assertNotContains(t, prompt, "Read and follow these skills:")
 		assertNotContains(t, prompt, "summary block of at most 10 lines")
 

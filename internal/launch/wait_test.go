@@ -19,6 +19,7 @@ type waitResponse struct {
 	Name        string `json:"name"`
 	Report      string `json:"report"`
 	Reason      string `json:"reason"`
+	Message     string `json:"message,omitempty"`
 	EnvProblems int    `json:"env_problems"`
 	Line        string `json:"line,omitempty"`
 }
@@ -159,6 +160,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			t.Fatalf("unexpected wait response: %+v", resp)
 		}
 		assertNotContains(t, stdout, `"line":`)
+		assertNotContains(t, stdout, `"message":`)
 	})
 
 	t.Run("resolve by subagent name", func(t *testing.T) {
@@ -178,7 +180,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("report exists and inbox complete outranks exited and idle and uses --peek", func(t *testing.T) {
+	t.Run("report exists and complete outranks exited and idle and uses --peek", func(t *testing.T) {
 		f := newFixture(t)
 		launched := launchLocalForWait(t, f, "watch")
 		f.setRexProcessBlock(launched.Block, `{"last_exit":0}`)
@@ -195,10 +197,36 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		resp := parseWaitJSON(t, stdout)
-		if resp.Reason != "inbox" {
-			t.Fatalf("reason = %q, want inbox", resp.Reason)
+		if resp.Reason != "complete" {
+			t.Fatalf("reason = %q, want complete", resp.Reason)
 		}
-		assertContains(t, f.readLog("recado.log"), "inbox --peek --as recado://local/manager --json")
+		if resp.Message != "0001" {
+			t.Fatalf("message = %q, want 0001", resp.Message)
+		}
+		assertContains(t, f.readLog("recado.log"), "inbox --peek --all --as recado://local/manager --json")
+	})
+
+	t.Run("complete finds read completions and uses the latest", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "readcomplete")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		from := "recado://local/" + name
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"old1","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"new2","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"othe","state":"stored","envelope":{"from":"recado://local/other","kind":"complete","meta":{"report":%q}}}
+		]}`, from, report, from, report, report))
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "complete" || resp.Message != "new2" {
+			t.Fatalf("reason = %q, message = %q; want complete and new2", resp.Reason, resp.Message)
+		}
+		assertContains(t, f.readLog("recado.log"), "inbox --peek --all --as recado://local/manager --json")
 	})
 
 	t.Run("inbox matches meta.report, handles null messages, and ignores other senders", func(t *testing.T) {
@@ -229,14 +257,14 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			t.Fatalf("reason = %q, want exited for other sender", resp.Reason)
 		}
 
-		// Matching sender with kind=message and matching meta.report returns inbox.
+		// Matching sender with kind=message and matching meta.report returns complete.
 		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+name, "message", report))
 		stdout, stderr, code = f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait (meta.report) exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
-		if resp := parseWaitJSON(t, stdout); resp.Reason != "inbox" {
-			t.Fatalf("reason = %q, want inbox", resp.Reason)
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "complete" || resp.Message != "0001" {
+			t.Fatalf("reason = %q, message = %q; want complete and 0001", resp.Reason, resp.Message)
 		}
 	})
 
@@ -258,6 +286,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		if resp.Reason != "idle" {
 			t.Fatalf("reason = %q, want idle", resp.Reason)
 		}
+		assertNotContains(t, stdout, `"message":`)
 	})
 
 	t.Run("idle-seconds 0 matches by id and returns idle immediately", func(t *testing.T) {
@@ -444,6 +473,34 @@ func TestWaitHarnessErrors(t *testing.T) {
 		if resp.Reason != "harness-error" || !strings.HasPrefix(resp.Line, "API Error: 529") {
 			t.Fatalf("unexpected resp: %+v", resp)
 		}
+	})
+
+	t.Run("pi no API key returns harness-error", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, _, _ := seedWaitRecord(t, f, "watch")
+		f.writeFixtureFile("rex-capture", "Working...\nError: No API key found for opencode-go.\n\nUse /login to log into a provider via OAuth or API key. See:\n  /home/user/.pi/docs/providers.md\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "harness-error" || resp.Line != "Error: No API key found for opencode-go." {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
+	t.Run("source code and report mentioning no API key keeps polling", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, _, _ := seedWaitRecord(t, f, "watch")
+		f.writeFixtureFile("rex-capture", "return `No API key found for ${providerDisplay}.\n\n${getProviderLoginHelp()}`;\nNo API key found for deepseek.\nThe report says: Error: No API key found for deepseek.\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code == 0 {
+			t.Fatalf("expected non-zero exit; stdout:\n%s", stdout)
+		}
+		assertNotContains(t, stdout, "harness-error")
+		assertContains(t, stderr, "exited without writing report")
 	})
 
 	t.Run("ordinary work screen plus exit fails without report", func(t *testing.T) {
@@ -1013,7 +1070,7 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 			t.Fatalf("wait recado://local exit=%d stderr:\n%s", code, stderr)
 		}
 		resp := parseWaitJSON(t, stdout)
-		if resp.Name != name || resp.Reason != "inbox" {
+		if resp.Name != name || resp.Reason != "complete" || resp.Message != "0001" {
 			t.Fatalf("unexpected wait response: %+v", resp)
 		}
 

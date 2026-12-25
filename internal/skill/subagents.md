@@ -49,8 +49,9 @@ when `recado subagent ls` marks it `untracked`, before relaunching.
 ## Messages
 
 Every message from a Subagent starts with its tag, either
-`[subagent-<stage>-<pid> · <item> · <stage>[ <axis>]]` for a stage launch or
-`[subagent-adhoc-<pid> · <item>]` for an ad-hoc launch. Match each message to
+`[subagent-<stage>-<suffix> · <item> · <stage>[ <axis>]]` for a stage launch or
+`[subagent-adhoc-<suffix> · <item>]` for an ad-hoc launch, where `<suffix>` is
+6 random lowercase letters or digits. Match each message to
 its Subagent by that tag.
 
 - `TASK COMPLETE: <summary>`. The work is done. Read the report file for detail.
@@ -73,10 +74,14 @@ Run `recado subagent wait WINDOW|NAME` as a background command to guard against
 a Subagent writing its report and going idle without waking you. Act on the
 JSON `reason` it prints:
 
-- `inbox`, `idle`, or `exited`. The report exists. Check `env_problems`, read
-  the report, then accept or send a follow-up. No follow-up is possible after
-  `exited`. After a follow-up, only a fresh `TASK COMPLETE` means done. On
-  `idle` without one, inspect the window with `rex [-S MACHINE] capture -b BLOCK`.
+- `complete`, `idle`, or `exited`. The report exists. On `complete`, `message`
+  carries the completion message's short id (absent for every other reason).
+  `wait` finds completions already read too, so after a follow-up it may return
+  at once with the id of the earlier completion; use that id to recognise one
+  you already handled. Check `env_problems`, read the report, then accept or
+  send a follow-up. No follow-up is possible after `exited`. After a follow-up,
+  only a fresh `TASK COMPLETE` means done. On `idle` without one, inspect the
+  window with `rex [-S MACHINE] capture -b BLOCK`.
 - `harness-error`, before the first report only. Read `line` in the JSON. For a
   folder-trust prompt, ask the user to approve it in the window and run `wait`
   again. Otherwise close the window and relaunch or report the block.
