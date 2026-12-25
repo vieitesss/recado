@@ -82,7 +82,29 @@ func (s *Service) Deliver(env envelope.Envelope) (Result, error) {
 }
 
 func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, err error) {
+	var releaseFiles func()
+	cleanupFiles := false
 	if len(env.Attachments) > 0 && !hasAttachmentPaths(env.Attachments) {
+		unlockFiles, lockErr := s.lockAttachments()
+		if lockErr != nil {
+			return Result{}, lockErr
+		}
+		released := false
+		releaseFiles = func() {
+			if !released {
+				released = true
+				unlockFiles()
+			}
+		}
+		defer releaseFiles()
+		defer func() {
+			if err == nil || !cleanupFiles {
+				return
+			}
+			if cleanupErr := s.cleanupUnstoredAttachments(id, env.ID); cleanupErr != nil {
+				err = errors.Join(err, cleanupErr)
+			}
+		}()
 		if validationErr := ValidateIncomingAttachments(env.Attachments); validationErr != nil {
 			return Result{}, validationErr
 		}
@@ -93,19 +115,12 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 		if found {
 			env.Attachments = existing.Envelope.Attachments
 		} else {
+			cleanupFiles = true
 			stored, storeErr := s.storeAttachments(id, env.ID, env.Attachments)
 			if storeErr != nil {
 				return Result{}, storeErr
 			}
 			env.Attachments = stored
-			defer func() {
-				if err == nil {
-					return
-				}
-				if cleanupErr := s.cleanupUnstoredAttachments(id, env.ID); cleanupErr != nil {
-					err = errors.Join(err, cleanupErr)
-				}
-			}()
 		}
 	}
 	agent, err := s.Store.Lookup(id)
@@ -117,6 +132,10 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 	got, err := s.Store.Append(id, env, ok && live && (h.QueuesWhileBusy() || agent.State == store.AgentIdle))
 	if err != nil {
 		return Result{}, err
+	}
+	cleanupFiles = false
+	if releaseFiles != nil {
+		releaseFiles()
 	}
 	res = Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: store.StateStored}, Gone: !live}
 	if !got.ClaimRecorded {

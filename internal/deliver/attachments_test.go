@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -391,6 +394,135 @@ func TestRepeatedMessageIDLeavesItsFilesIntact(t *testing.T) {
 	}
 	if _, err := f.st.Resolve("worker", env.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConcurrentRecipientsWithSameIDWaitForEachOther(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "agent-a", deadPID, "")
+	f.register(t, "agent-b", deadPID, "")
+	filesRoot := filepath.Join(f.st.Root(), "files")
+	aPaused := make(chan struct{})
+	releaseA := make(chan struct{})
+	var paused atomic.Bool
+	f.st.Fsync = func(file *os.File) error {
+		if file.Name() == filesRoot && paused.CompareAndSwap(false, true) {
+			close(aPaused)
+			<-releaseA
+		}
+		return file.Sync()
+	}
+
+	msgID := envelope.NewID()
+	envA := f.env(t, "sender", "agent-a", envelope.KindMessage, "for a", nil)
+	envA.ID = msgID
+	envA.Attachments = []envelope.Attachment{{Name: "a.txt", Data: []byte("from-a")}}
+	envB := f.env(t, "sender", "agent-b", envelope.KindMessage, "for b", nil)
+	envB.ID = msgID
+	envB.Attachments = []envelope.Attachment{{Name: "b.txt", Data: []byte("from-b")}}
+
+	type outcome struct {
+		res Result
+		err error
+	}
+	doneA := make(chan outcome, 1)
+	go func() {
+		res, err := f.svc.Deliver(envA)
+		doneA <- outcome{res, err}
+	}()
+	<-aPaused
+
+	doneB := make(chan outcome, 1)
+	go func() {
+		res, err := f.svc.Deliver(envB)
+		doneB <- outcome{res, err}
+	}()
+	var b outcome
+	bFinished := false
+	select {
+	case b = <-doneB:
+		bFinished = true
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(releaseA)
+	a := <-doneA
+	if !bFinished {
+		b = <-doneB
+	}
+	if bFinished {
+		t.Errorf("recipient B finished while recipient A was still storing its files: %+v", b)
+	}
+	if a.err != nil {
+		t.Fatalf("recipient A Deliver = %v", a.err)
+	}
+	if len(a.res.Message.Envelope.Attachments) != 1 {
+		t.Fatalf("recipient A attachments = %+v, want 1", a.res.Message.Envelope.Attachments)
+	}
+	path := a.res.Message.Envelope.Attachments[0].Path
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("recipient A attachment is missing after concurrent delivery: %v", err)
+	}
+	if string(data) != "from-a" {
+		t.Fatalf("recipient A attachment = %q, want from-a", data)
+	}
+	if _, err := f.st.Resolve("agent-a", msgID); err != nil {
+		t.Fatalf("recipient A message was not stored: %v", err)
+	}
+	if b.err == nil {
+		if len(b.res.Message.Envelope.Attachments) != 1 {
+			t.Fatalf("recipient B attachments = %+v, want 1", b.res.Message.Envelope.Attachments)
+		}
+		if _, err := os.Stat(b.res.Message.Envelope.Attachments[0].Path); err != nil {
+			t.Fatalf("recipient B attachment is missing: %v", err)
+		}
+	}
+}
+
+func TestMessagesWithoutAttachmentBytesSkipTheFilesLock(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, "")
+	filesLock, err := store.LockFile(filepath.Join(f.st.Root(), "files.lock"), os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Unlock(filesLock)
+	source := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(source, []byte("local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		env  envelope.Envelope
+	}{
+		{
+			name: "plain message",
+			env:  f.env(t, "sender", "worker", envelope.KindMessage, "hello", nil),
+		},
+		{
+			name: "same-machine attachment",
+			env: func() envelope.Envelope {
+				env := f.env(t, "sender", "worker", envelope.KindMessage, "look", nil)
+				env.Attachments = []envelope.Attachment{{Name: "notes.txt", Path: source, Data: []byte("local")}}
+				return env
+			}(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := make(chan error, 1)
+			go func() {
+				_, err := f.svc.Deliver(tc.env)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("Deliver = %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("Deliver waited for the files lock without carrying attachment bytes")
+			}
+		})
 	}
 }
 

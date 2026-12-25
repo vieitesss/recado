@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/vieitesss/recado/internal/attachment"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -75,6 +76,14 @@ func localAttachments(attachments []envelope.Attachment) ([]envelope.Attachment,
 		out[i] = envelope.Attachment{Name: a.Name, Path: a.Path}
 	}
 	return out, nil
+}
+
+func (s *Service) lockAttachments() (release func(), err error) {
+	f, err := store.LockFile(filepath.Join(s.Store.Root(), "files.lock"), os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock attachment files: %w", err)
+	}
+	return func() { store.Unlock(f) }, nil
 }
 
 func (s *Service) hasStoredMessage(recipientID, msgID string) bool {
