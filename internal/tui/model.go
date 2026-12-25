@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -42,7 +43,7 @@ type loadMsg struct {
 	err     error
 }
 
-type tickMsg struct{}
+type tickMsg struct{ gen uint64 }
 
 // Model is the Bubble Tea model of the agent view.
 type Model struct {
@@ -53,6 +54,8 @@ type Model struct {
 	width, height int
 	loaded        bool
 	refreshing    bool
+	tickGen       uint64
+	cancelTick    context.CancelFunc
 	agents        []agents.Agent
 	damaged       []error
 	rows          []Row
@@ -85,8 +88,32 @@ func (m *Model) load() tea.Cmd {
 	}
 }
 
-func tick() tea.Cmd {
-	return tea.Tick(refreshInterval, func(time.Time) tea.Msg { return tickMsg{} })
+func (m *Model) scheduleTick() tea.Cmd {
+	m.stopTick()
+	m.tickGen++
+	gen := m.tickGen
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelTick = cancel
+	return func() tea.Msg {
+		timer := time.NewTimer(refreshInterval)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			if ctx.Err() != nil {
+				return nil
+			}
+			return tickMsg{gen: gen}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+func (m *Model) stopTick() {
+	if m.cancelTick != nil {
+		m.cancelTick()
+		m.cancelTick = nil
+	}
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -108,6 +135,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case tickMsg:
+		if msg.gen != m.tickGen {
+			return m, nil
+		}
 		if !m.refreshing {
 			return m, m.load()
 		}
@@ -125,7 +155,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.restoreSelection(previous)
 		}
 		m.clamp()
-		return m, tick()
+		return m, m.scheduleTick()
 	}
 	return m, nil
 }
