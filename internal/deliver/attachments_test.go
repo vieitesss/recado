@@ -196,40 +196,47 @@ func TestIncomingAttachmentRejectsAPathInsteadOfBytes(t *testing.T) {
 	}
 }
 
-func TestIncomingAttachmentRefusesSymlinkEscape(t *testing.T) {
+func TestIncomingAttachmentReplacesSymlinkPathsWithoutTouchingTargets(t *testing.T) {
 	for _, existing := range []string{"directory", "file"} {
 		t.Run(existing, func(t *testing.T) {
 			f := setup(t, false)
 			f.register(t, "worker", deadPID, "")
 			env := f.env(t, "remote", "worker", envelope.KindMessage, "look", nil)
 			env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
-			env.Attachments = []envelope.Attachment{{Name: "escape.txt", Data: []byte("outside")}}
+			env.Attachments = []envelope.Attachment{{Name: "escape.txt", Data: []byte("inside")}}
 			filesRoot := filepath.Join(f.st.Root(), "files")
 			if err := os.MkdirAll(filesRoot, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			outside := t.TempDir()
+			keep := filepath.Join(outside, "keep.txt")
+			if err := os.WriteFile(keep, []byte("untouched"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			final := filepath.Join(filesRoot, env.ID)
 			if existing == "directory" {
 				if err := os.MkdirAll(final, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(filepath.Join(outside, "escape.txt"), filepath.Join(final, "escape.txt")); err != nil {
+				if err := os.Symlink(keep, filepath.Join(final, "escape.txt")); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				if err := os.Symlink(outside, final); err != nil {
-					t.Fatal(err)
-				}
+			} else if err := os.Symlink(outside, final); err != nil {
+				t.Fatal(err)
 			}
-			if _, err := f.svc.Deliver(env); err == nil {
-				t.Fatal("Deliver accepted existing message files path")
+			if _, err := f.svc.Deliver(env); err != nil {
+				t.Fatalf("Deliver over symlink path: %v", err)
 			}
-			if _, err := os.Stat(filepath.Join(outside, "escape.txt")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("receiver followed symlink out of files/<message id>: err=%v", err)
+			data, err := os.ReadFile(filepath.Join(final, "escape.txt"))
+			if err != nil || string(data) != "inside" {
+				t.Fatalf("incoming escape.txt = %q, err=%v, want inside", data, err)
 			}
-			if _, err := f.st.Resolve("worker", env.ID); !errors.Is(err, store.ErrUnknownID) {
-				t.Fatalf("symlink rejection still stored a message: %v", err)
+			kept, err := os.ReadFile(keep)
+			if err != nil || string(kept) != "untouched" {
+				t.Fatalf("symlink target was changed: %q, err=%v", kept, err)
+			}
+			if _, err := f.st.Resolve("worker", env.ID); err != nil {
+				t.Fatalf("delivery over symlink path did not store the message: %v", err)
 			}
 		})
 	}

@@ -99,59 +99,11 @@ func (s *Service) hasStoredMessage(recipientID, msgID string) bool {
 	return ok
 }
 
-// removeAttachmentDir removes path without ever following a symlink out of it.
-func removeAttachmentDir(path string) error {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return os.Remove(path)
-	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if err := removeAttachmentDir(filepath.Join(path, entry.Name())); err != nil {
-			return err
-		}
-	}
-	return os.Remove(path)
-}
-
-func hasSymlink(path string) (bool, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return true, nil
-	}
-	if !info.IsDir() {
-		return false, nil
-	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return false, err
-	}
-	for _, entry := range entries {
-		linked, err := hasSymlink(filepath.Join(path, entry.Name()))
-		if err != nil || linked {
-			return linked, err
-		}
-	}
-	return false, nil
-}
-
 func (s *Service) cleanupUnstoredAttachments(recipientID, msgID string) error {
 	if s.hasStoredMessage(recipientID, msgID) {
 		return nil
 	}
-	return removeAttachmentDir(filepath.Join(s.Store.Root(), "files", msgID))
+	return os.RemoveAll(filepath.Join(s.Store.Root(), "files", msgID))
 }
 
 func attachmentPaths(final string, attachments []envelope.Attachment) []envelope.Attachment {
@@ -209,18 +161,8 @@ func (s *Service) storeAttachments(recipientID, msgID string, attachments []enve
 			}
 			return nil, fmt.Errorf("attachment directory %s already exists", final)
 		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("attachment directory %s already exists", final)
-		}
-		linked, err := hasSymlink(final)
-		if err != nil {
-			return nil, fmt.Errorf("cannot inspect leftover attachment directory: %w", err)
-		}
-		if linked {
-			return nil, fmt.Errorf("attachment directory %s already exists", final)
-		}
-		if err := removeAttachmentDir(final); err != nil {
-			return nil, fmt.Errorf("cannot remove leftover attachment directory: %w", err)
+		if err := s.cleanupUnstoredAttachments(recipientID, msgID); err != nil {
+			return nil, fmt.Errorf("cannot remove leftover attachment files: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -230,22 +172,10 @@ func (s *Service) storeAttachments(recipientID, msgID string, attachments []enve
 		return nil, fmt.Errorf("cannot create attachment directory: %w", err)
 	}
 	if err := os.Chmod(stage, store.DirMode); err != nil {
-		_ = removeAttachmentDir(stage)
+		_ = os.RemoveAll(stage)
 		return nil, fmt.Errorf("cannot create attachment directory: %w", err)
 	}
-	renamed, ok := false, false
-	defer func() {
-		if ok {
-			return
-		}
-		if renamed {
-			if !s.hasStoredMessage(recipientID, msgID) {
-				_ = removeAttachmentDir(final)
-			}
-		} else {
-			_ = removeAttachmentDir(stage)
-		}
-	}()
+	defer func() { _ = os.RemoveAll(stage) }()
 
 	for _, a := range attachments {
 		path := filepath.Join(stage, a.Name)
@@ -259,14 +189,12 @@ func (s *Service) storeAttachments(recipientID, msgID string, attachments []enve
 	if err := os.Rename(stage, final); err != nil {
 		return nil, fmt.Errorf("cannot keep attachment directory: %w", err)
 	}
-	renamed = true
 	if err := s.syncDir(filesRoot); err != nil {
 		return nil, fmt.Errorf("cannot sync files directory: %w", err)
 	}
 	if err := s.syncDir(s.Store.Root()); err != nil {
 		return nil, fmt.Errorf("cannot sync state directory: %w", err)
 	}
-	ok = true
 	return attachmentPaths(final, attachments), nil
 }
 

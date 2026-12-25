@@ -195,7 +195,6 @@ func TestRealDeliverRejectsUntrustedAttachments(t *testing.T) {
 		name        string
 		attachments []envelope.Attachment
 		wantError   string
-		symlink     bool
 	}{
 		{name: "path", attachments: []envelope.Attachment{{Name: "note.txt", Path: "/etc/passwd"}}, wantError: "only the receiving machine decides paths"},
 		{name: "empty name", attachments: []envelope.Attachment{{Name: "", Data: []byte("x")}}, wantError: "attachment name is empty"},
@@ -206,22 +205,11 @@ func TestRealDeliverRejectsUntrustedAttachments(t *testing.T) {
 		{name: "control", attachments: []envelope.Attachment{{Name: "bad\nname", Data: []byte("x")}}, wantError: "control characters are not allowed"},
 		{name: "case clash", attachments: []envelope.Attachment{{Name: "Report.md", Data: []byte("a")}, {Name: "report.md", Data: []byte("b")}}, wantError: "clashes with"},
 		{name: "over limit", attachments: []envelope.Attachment{{Name: "a.bin", Data: bytes.Repeat([]byte("a"), 3<<20)}, {Name: "b.bin", Data: bytes.Repeat([]byte("b"), (2<<20)+1)}}, wantError: "5 MB limit"},
-		{name: "symlink escape", attachments: []envelope.Attachment{{Name: "escape.txt", Data: []byte("outside")}}, wantError: "already exists", symlink: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			remote, _ := newTestApp(t, false)
 			startSession(t, remote, "sub-1")
-			outside := t.TempDir()
-			if tc.symlink {
-				filesRoot := filepath.Join(remote.Root, "files")
-				if err := os.MkdirAll(filesRoot, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(outside, filepath.Join(filesRoot, attachmentMessageID)); err != nil {
-					t.Fatal(err)
-				}
-			}
 			line := rawAttachmentLine(t, attachmentMessageID, tc.attachments)
 			out, err := runFakeMachineDeliver(t, remote.Root, line)
 			if err == nil {
@@ -231,19 +219,44 @@ func TestRealDeliverRejectsUntrustedAttachments(t *testing.T) {
 				t.Errorf("deliver error = %q, want %q", out, tc.wantError)
 			}
 			assertNoStoredMessages(t, remote.Root)
-			if _, statErr := os.Stat(filepath.Join(outside, "escape.txt")); !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("deliver followed a symlink out of files/<message id>: err=%v", statErr)
+			entries, readErr := os.ReadDir(filepath.Join(remote.Root, "files"))
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatal(readErr)
 			}
-			if !tc.symlink {
-				entries, readErr := os.ReadDir(filepath.Join(remote.Root, "files"))
-				if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-					t.Fatal(readErr)
-				}
-				if len(entries) != 0 {
-					t.Fatalf("rejected envelope left files: %v", entries)
-				}
+			if len(entries) != 0 {
+				t.Fatalf("rejected envelope left files: %v", entries)
 			}
 		})
+	}
+}
+
+func TestRealDeliverReplacesAttachmentSymlinkWithoutTouchingTarget(t *testing.T) {
+	remote, _ := newTestApp(t, false)
+	startSession(t, remote, "sub-1")
+	filesRoot := filepath.Join(remote.Root, "files")
+	if err := os.MkdirAll(filesRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	keep := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(keep, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(filesRoot, attachmentMessageID)); err != nil {
+		t.Fatal(err)
+	}
+	line := rawAttachmentLine(t, attachmentMessageID, []envelope.Attachment{{Name: "escape.txt", Data: []byte("inside")}})
+	out, err := runFakeMachineDeliver(t, remote.Root, line)
+	if err != nil {
+		t.Fatalf("deliver over symlink path failed: %v: %s", err, out)
+	}
+	data, err := os.ReadFile(filepath.Join(filesRoot, attachmentMessageID, "escape.txt"))
+	if err != nil || string(data) != "inside" {
+		t.Fatalf("incoming escape.txt = %q, err=%v, want inside", data, err)
+	}
+	kept, err := os.ReadFile(keep)
+	if err != nil || string(kept) != "untouched" {
+		t.Fatalf("symlink target was changed: %q, err=%v", kept, err)
 	}
 }
 
