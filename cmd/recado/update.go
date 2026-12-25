@@ -18,7 +18,7 @@ const defaultInstallCmd = `set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fs
 // It builds into a temp directory inside the install dir, as install.sh does:
 // writing the install dir directly replaces a running binary in place when the
 // directory is not writable, and macOS then kills that binary at the next run.
-const mainInstallCmd = `set -e; d=$(mktemp -d "$RECADO_INSTALL_DIR/.recado.XXXXXX"); trap 'rm -rf "$d"' EXIT; GOBIN="$d" go install github.com/vieitesss/recado/cmd/recado@main; mv -f "$d/recado" "$RECADO_INSTALL_DIR/recado"`
+const mainInstallCmd = `set -e; d=$(mktemp -d "$RECADO_INSTALL_DIR/.recado.XXXXXX"); trap 'rm -rf "$d"' EXIT; GOBIN="$d" go install github.com/vieitesss/recado/cmd/recado@main; mv -f "$d/recado" "$RECADO_INSTALL_DIR/${RECADO_INSTALL_NAME:-recado}"`
 
 func (a *app) newUpdateCmd() *cobra.Command {
 	var fromMain bool
@@ -36,7 +36,7 @@ of a follow it cannot end.
 
 The install command is $RECADO_INSTALL_CMD, else the install script at
 ` + installURL + `. It runs with RECADO_INSTALL_DIR set to the running
-binary's directory.
+binary's directory and RECADO_INSTALL_NAME to its file name.
 
 With --main the install command is ` + mainInstallCmd + ` instead, so
 the binary is built from the main branch and needs the Go toolchain on
@@ -49,6 +49,7 @@ PATH. $RECADO_INSTALL_CMD overrides both.`,
 				return err
 			}
 			dir := filepath.Dir(bin)
+			before, statErr := os.Stat(bin)
 			install := os.Getenv("RECADO_INSTALL_CMD")
 			if install == "" {
 				install = defaultInstallCmd
@@ -60,7 +61,7 @@ PATH. $RECADO_INSTALL_CMD overrides both.`,
 				}
 			}
 			c := osexec.Command("sh", "-c", install)
-			c.Env = append(os.Environ(), "RECADO_INSTALL_DIR="+dir, "RECADO_UPDATING=1")
+			c.Env = append(os.Environ(), "RECADO_INSTALL_DIR="+dir, "RECADO_INSTALL_NAME="+filepath.Base(bin), "RECADO_UPDATING=1")
 			if fromMain {
 				c.Env = append(c.Env, "GOBIN="+dir,
 					// Build for the running binary's platform: a caller's
@@ -73,10 +74,20 @@ PATH. $RECADO_INSTALL_CMD overrides both.`,
 			if err := a.runCmd(c); err != nil {
 				return fmt.Errorf("install failed (%s): %w", install, err)
 			}
+			unchanged := false
+			if statErr == nil {
+				if after, err := os.Stat(bin); err == nil {
+					unchanged = os.SameFile(before, after) && before.ModTime().Equal(after.ModTime()) && before.Size() == after.Size()
+				}
+			}
 			setup := osexec.Command(bin, "skill", "setup")
 			setup.Stdout, setup.Stderr = out, cmd.ErrOrStderr()
 			if err := a.runCmd(setup); err != nil {
 				return fmt.Errorf("%s skill setup failed: %w", bin, err)
+			}
+			if unchanged {
+				fmt.Fprintf(out, "install succeeded but %s did not change: the install script may be older and ignore RECADO_INSTALL_NAME\n", bin)
+				return nil
 			}
 			fmt.Fprintf(out, "updated  %s\n", bin)
 			return nil

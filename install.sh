@@ -3,6 +3,7 @@
 #
 # RECADO_VERSION       release tag to install (default: the latest release)
 # RECADO_INSTALL_DIR   where the binary goes (default: ~/.local/bin)
+# RECADO_INSTALL_NAME  name to install as (default: recado)
 # RECADO_DOWNLOAD_URL  directory holding the release assets (default: GitHub)
 #
 # Everything runs from main, called on the last line, so a truncated download
@@ -60,6 +61,7 @@ main() {
 		base="$repo/releases/latest/download"
 	fi
 	dir="${RECADO_INSTALL_DIR:-$HOME/.local/bin}"
+	name="${RECADO_INSTALL_NAME:-recado}"
 	archive="recado_$(platform).tar.gz"
 
 	tmp="$(mktemp -d)"
@@ -76,11 +78,11 @@ main() {
 	mkdir -p "$dir"
 	# Move a copy into place: writing over a running binary fails on Linux and
 	# can get the process killed on macOS.
-	cp "$tmp/recado" "$dir/.recado.new"
-	chmod 755 "$dir/.recado.new"
-	mv -f "$dir/.recado.new" "$dir/recado"
+	cp "$tmp/recado" "$dir/.$name.new"
+	chmod 755 "$dir/.$name.new"
+	mv -f "$dir/.$name.new" "$dir/$name"
 
-	echo "installed $("$dir/recado" --version) to $dir/recado"
+	echo "installed $("$dir/$name" --version) to $dir/$name"
 	case ":$PATH:" in
 	*":$dir:"*) ;;
 	*) echo "note: $dir is not on PATH; add it to your shell profile" ;;
