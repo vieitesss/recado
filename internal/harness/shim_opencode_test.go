@@ -95,6 +95,16 @@ async function occupy() {
 const recado = (...args) => new Promise((resolve, reject) =>
 	execFile("recado", args, { encoding: "utf8", env: { ...process.env, RECADO_ADDR: "sender", RECADO_HARNESS: "opencode" } },
 		(err, stdout, stderr) => err ? reject(new Error(stderr)) : resolve(stdout)));
+const recadoAs = (addr, ...args) => new Promise((resolve, reject) => {
+	const child = execFile("recado", args, { encoding: "utf8", env: { ...process.env, RECADO_ADDR: addr, RECADO_HARNESS: "opencode" } },
+		(err, stdout, stderr) => err ? reject(new Error(stderr)) : resolve(stdout));
+	child.stdin?.on("error", () => {});
+	child.stdin?.end("{}");
+});
+const waitFor = async (ready, ms = 4000) => {
+	const end = Date.now() + ms;
+	while (!ready() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
+};
 
 // retried has recado drain the message to B again, and reports how it ended.
 async function retried(sent) {
@@ -260,7 +270,37 @@ const cases = {
 		result({});
 	},
 
+	async refusedKeepsHandedOver() {
+		await twoSessions();
+		const gate = hold("ses_a");
+		const first = push({ agent: "ses_a", id: "ID-P", text: "pushed A" });
+		await gate.entered;
+		await emit("session.execution.succeeded", "ses_a");
+		gate.refuse();
+		const firstReply = await first;
+		const second = await push({ agent: "ses_b", id: "ID-B", text: "for B" });
+		await emit("session.execution.started", "ses_a");
+		result({ first: firstReply, second, prompts });
+	},
+
+	async handedOverAfterDelete() {
+		await twoSessions();
+		const gate = hold("ses_a");
+		await emit("session.execution.succeeded", "ses_a");
+		await gate.entered;
+		const errors = failures.length;
+		gate.refuse();
+		await waitFor(() => failures.length > errors);
+		await emit("session.deleted", "ses_a");
+		const b = await push({ agent: "ses_b", id: "ID-B", text: "for B" });
+		await emit("session.created", "ses_a");
+		result({ b, prompts });
+	},
+
 	async sessionMoved() {
+		if (process.env.SESSION_MODEL) {
+			await recadoAs("ses_a", "hook", "opencode", "session-start", "--model", process.env.SESSION_MODEL);
+		}
 		const first = process.env.SESSION_DIR;
 		const second = process.env.SESSION_DIR2;
 		await emit("session.created", "ses_a", { location: { directory: first } });
@@ -385,6 +425,7 @@ func TestOpenCodeSessionMoveUpdatesDirectoryAndKeepsQueue(t *testing.T) {
 		"SCENARIO":         "sessionMoved",
 		"SESSION_DIR":      first,
 		"SESSION_DIR2":     second,
+		"SESSION_MODEL":    "model-x",
 		"RECADO_STATE_DIR": state,
 		"PATH":             bin + ":/usr/bin:/bin",
 	}, 15*time.Second)
@@ -395,12 +436,67 @@ func TestOpenCodeSessionMoveUpdatesDirectoryAndKeepsQueue(t *testing.T) {
 	if ag.State != store.AgentBusy {
 		t.Errorf("state after move = %q, want busy kept", ag.State)
 	}
+	if ag.Model != "model-x" {
+		t.Errorf("model after move = %q, want model-x kept", ag.Model)
+	}
 	prompts, _ := got["prompts"].([]any)
 	if len(prompts) != 1 {
 		t.Fatalf("the session received %d prompts, want the queued one once: %v", len(prompts), prompts)
 	}
 	if prompt, _ := prompts[0].(map[string]any); prompt["text"] != "across the move" {
 		t.Errorf("prompt after move = %v, want the queued message", prompt)
+	}
+}
+
+func TestOpenCodeRefusalKeepsHandedOverMessagesInOrder(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "refusedKeepsHandedOver",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "turn-end",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-H1","text":"H one"},{"id":"ID-H2","text":"H two"}]}`,
+	}, 30*time.Second)
+	if reply, _ := got["first"].(string); !strings.Contains(reply, `"ok":false`) {
+		t.Errorf("the refused push reply = %v, want a refusal", got["first"])
+	}
+	if got["second"] != `{"ok":true}` {
+		t.Errorf("the other session's reply = %v, want an acceptance", got["second"])
+	}
+	prompts, _ := got["prompts"].([]any)
+	var handedOver []string
+	for _, p := range prompts {
+		m, _ := p.(map[string]any)
+		if m["sessionID"] == "ses_a" {
+			handedOver = append(handedOver, m["text"].(string))
+		}
+	}
+	if len(handedOver) != 2 || handedOver[0] != "H one" || handedOver[1] != "H two" {
+		t.Errorf("the refused session received %q, want the handed-over messages in order", handedOver)
+	}
+}
+
+func TestOpenCodeHandedOverMessageSurvivesDeletedSession(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "handedOverAfterDelete",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "turn-end",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-H","text":"after delete"}]}`,
+	}, 30*time.Second)
+	if got["b"] != `{"ok":true}` {
+		t.Errorf("the other session's reply = %v, want an acceptance", got["b"])
+	}
+	prompts, _ := got["prompts"].([]any)
+	aTexts := map[string][]string{}
+	for _, p := range prompts {
+		m, _ := p.(map[string]any)
+		session, _ := m["sessionID"].(string)
+		text, _ := m["text"].(string)
+		aTexts[session] = append(aTexts[session], text)
+	}
+	if len(aTexts["ses_a"]) != 1 || aTexts["ses_a"][0] != "after delete" {
+		t.Errorf("ses_a received %q, want the handed-over message after it registered again", aTexts["ses_a"])
+	}
+	if len(aTexts["ses_b"]) != 1 || aTexts["ses_b"][0] != "for B" {
+		t.Errorf("ses_b received %q, want its message while ses_a was gone", aTexts["ses_b"])
 	}
 }
 
