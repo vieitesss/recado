@@ -192,6 +192,49 @@ func TestSlowReadNeverOverlapsTheNext(t *testing.T) {
 	}
 }
 
+func TestRefreshKeepsAtMostOneTimer(t *testing.T) {
+	list := []agents.Agent{liveAgent("one", "/w/one", "busy", 1)}
+	m := testModel(fixedSource(list, nil))
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+
+	first := loadOnce(t, m)
+	if first == nil {
+		t.Fatal("first load did not schedule a timer")
+	}
+	timers := []tea.Cmd{first}
+	for i := 0; i < 5; i++ {
+		_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+		if load == nil {
+			t.Fatalf("r press %d did not start a read", i+1)
+		}
+		_, next := m.Update(load())
+		if next == nil {
+			t.Fatalf("read after r press %d did not schedule a timer", i+1)
+		}
+		timers = append(timers, next)
+	}
+
+	superseded := timers[:len(timers)-1]
+	done := make(chan tea.Msg, len(superseded))
+	for _, cmd := range superseded {
+		go func(cmd tea.Cmd) { done <- cmd() }(cmd)
+	}
+	for range superseded {
+		select {
+		case msg := <-done:
+			if msg != nil {
+				t.Errorf("superseded timer fired %T, want cancelled", msg)
+			}
+		case <-time.After(100 * time.Millisecond):
+			t.Fatal("superseded timer stayed pending after r")
+		}
+	}
+
+	if _, next := m.Update(tickMsg{}); next != nil {
+		t.Error("a superseded tick started a read")
+	}
+}
+
 func TestKeysMoveSelectionAndScrollTheWindow(t *testing.T) {
 	var list []agents.Agent
 	for _, id := range []string{"a", "b", "c", "d", "e"} {
