@@ -98,8 +98,14 @@ _Avoid_: spawner, manager (a manager is an agent)
 ## Messages
 
 **Message**:
-One thing an agent sends to another: a body, a kind and optional metadata.
+One thing an agent sends to another: a body, a kind, optional metadata and any
+**Attachments**.
 _Avoid_: notification, event
+
+**Attachment**:
+A file sent with a message or a launch, which the recipient reads on its own
+machine.
+_Avoid_: upload, blob, brief file
 
 **Envelope**:
 The recorded form of a message, as stored and as passed between machines.
