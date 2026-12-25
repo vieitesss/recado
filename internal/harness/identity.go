@@ -52,7 +52,13 @@ func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 	// its settings file runs hooks in the environment it started with, so there
 	// a pair naming that harness came from a parent session.
 	_, fromSettings := h.(Settings)
-	if marker == "" || (marker == h.Name() && !fromSettings) {
+	codexEnv := hasCodexSessionEnv(i.Env)
+	// A Codex hook that sees Codex's shell variables is running in a Codex
+	// nested inside another Codex: the variable names the parent and the
+	// payload names this session, so neither a launcher address nor the
+	// variable can identify this hook.
+	nestedCodex := codexEnv && h.Name() == "codex"
+	if !nestedCodex && (marker == "" || (marker == h.Name() && !fromSettings)) {
 		self, ok, err := i.launcherAddr()
 		if err != nil {
 			return "", err
@@ -64,7 +70,11 @@ func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 			return self.Agent, nil
 		}
 	}
-	id, ok := nativeSessionID(h, i.Env)
+	var id string
+	var ok bool
+	if !nestedCodex {
+		id, ok = nativeSessionID(h, i.Env)
+	}
 	if !ok && fallback != "" {
 		id, ok = fallback, true
 	}
@@ -91,7 +101,11 @@ func (i Identity) LaunchedBy(launched bool) string {
 	if _, ok := lookupEnv(i.Env, "RECADO_ADDR"); !ok {
 		return ""
 	}
-	if launched || EnvHarness(i.Env) == "" {
+	marker := EnvHarness(i.Env)
+	if hasCodexSessionEnv(i.Env) && (marker == "" || i.settingsMarker(marker)) {
+		return ""
+	}
+	if launched || marker == "" {
 		return manager
 	}
 	return ""
@@ -112,6 +126,15 @@ func (i Identity) CaptureAgent(h Harness) (string, bool) {
 		return "", false
 	}
 	return id, true
+}
+
+func (i Identity) settingsMarker(marker string) bool {
+	h, ok := i.Harnesses.Lookup(marker)
+	if !ok {
+		return false
+	}
+	_, fromSettings := h.(Settings)
+	return fromSettings
 }
 
 func (i Identity) launcherAddr() (addr.Address, bool, error) {
@@ -170,6 +193,18 @@ func (i Identity) chainTable() map[int]process {
 		return i.processes()
 	}
 	return processTable()
+}
+
+// hasCodexSessionEnv reports whether a shell inherited Codex's session
+// variables. Codex exports both to every command it spawns, so a hook that
+// sees either was started from a Codex command and its RECADO_ADDR belongs to
+// that outer session.
+func hasCodexSessionEnv(env []string) bool {
+	if _, ok := lookupEnv(env, "CODEX_THREAD_ID"); ok {
+		return true
+	}
+	_, ok := lookupEnv(env, "CODEX_SESSION_ID")
+	return ok
 }
 
 func nativeSessionID(h Harness, env []string) (string, bool) {
