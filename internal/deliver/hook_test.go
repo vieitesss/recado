@@ -803,30 +803,38 @@ func TestHookSessionStartArchivesTheIDsItRetires(t *testing.T) {
 }
 
 func TestHookSessionStartKeepsOrReplacesTheRecordedModel(t *testing.T) {
+	const creator = "recado://local/manager"
 	for _, tc := range []struct {
-		name     string
-		oldPID   int
-		newPID   int
-		newModel string
-		keep     bool
-		want     string
+		name          string
+		oldPID        int
+		newPID        int
+		newModel      string
+		newLaunchedBy string
+		keep          bool
+		want          string
+		wantLaunched  string
 	}{
-		{"compaction keeps it", os.Getpid(), os.Getpid(), "", true, "claude-sonnet-4-5"},
-		{"restart without a model keeps it", deadPID, os.Getpid(), "", false, "claude-sonnet-4-5"},
-		{"new session with unknown model clears it", os.Getpid(), os.Getpid(), "", false, ""},
-		{"a reported model replaces it", os.Getpid(), os.Getpid(), "gpt-6-luna", true, "gpt-6-luna"},
+		{"a reported model wins on the same process", os.Getpid(), os.Getpid(), "gpt-6-luna", "", true, "gpt-6-luna", creator},
+		{"a reported model wins on another process", deadPID, os.Getpid(), "gpt-6-luna", "", false, "gpt-6-luna", creator},
+		{"same process /clear without a model keeps it", os.Getpid(), os.Getpid(), "", "", false, "claude-sonnet-4-5", creator},
+		{"compaction in the same process without a model keeps it", os.Getpid(), os.Getpid(), "", "", true, "claude-sonnet-4-5", creator},
+		{"another process without a model leaves it empty", deadPID, os.Getpid(), "", "", false, "", creator},
+		{"the creator stays on the same process", os.Getpid(), os.Getpid(), "gpt-6-luna", "", false, "gpt-6-luna", creator},
+		{"the creator stays across another process", deadPID, os.Getpid(), "", "", false, "", creator},
+		{"a reported creator replaces it", deadPID, os.Getpid(), "", "recado://local/other", false, "", "recado://local/other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t, false)
 			err := f.st.Register(store.Agent{
 				ID: "worker", Harness: "fake", PID: tc.oldPID,
-				LaunchedBy: "recado://local/manager", Model: "claude-sonnet-4-5",
+				LaunchedBy: creator, Model: "claude-sonnet-4-5",
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			plan := harness.HookPlan{Event: "session-start", KeepSession: tc.keep, Configure: func(a *store.Agent) error {
 				a.Model = tc.newModel
+				a.LaunchedBy = tc.newLaunchedBy
 				return nil
 			}}
 			if err := f.svc.Hook(store.Agent{ID: "worker", Harness: "fake", PID: tc.newPID}, plan, io.Discard, false, writeStored); err != nil {
@@ -839,12 +847,8 @@ func TestHookSessionStartKeepsOrReplacesTheRecordedModel(t *testing.T) {
 			if got.Model != tc.want {
 				t.Errorf("model = %q, want %q", got.Model, tc.want)
 			}
-			wantLaunchedBy := "recado://local/manager"
-			if tc.name == "new session with unknown model clears it" {
-				wantLaunchedBy = ""
-			}
-			if got.LaunchedBy != wantLaunchedBy {
-				t.Errorf("launched_by = %q, want %q", got.LaunchedBy, wantLaunchedBy)
+			if got.LaunchedBy != tc.wantLaunched {
+				t.Errorf("launched_by = %q, want %q", got.LaunchedBy, tc.wantLaunched)
 			}
 		})
 	}

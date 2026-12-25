@@ -58,6 +58,35 @@ func TestClaudeCompactionKeepsTheRecordedModel(t *testing.T) {
 	}
 }
 
+func TestPiHookTrimsTheReportedModel(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		model string
+		want  string
+	}{
+		{"whitespace only is no model", "   ", ""},
+		{"surrounding spaces are trimmed", "  gpt-6-luna  ", "gpt-6-luna"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &app{
+				Root:       filepath.Join(t.TempDir(), "state"),
+				Harnesses:  harness.Set{&harness.Pi{Home: t.TempDir()}},
+				Machines:   testMachines(t),
+				startRelay: testRelayStarter,
+			}
+			t.Setenv("RECADO_ADDR", "worker")
+			t.Setenv("RECADO_HARNESS", "pi")
+			t.Setenv("RECADO_MANAGER", "")
+			t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+
+			mustExec(t, a, "", "hook", "pi", "session-start", "--model", tc.model)
+			if got := claudeEntry(t, a, "worker").Model; got != tc.want {
+				t.Errorf("model = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPiHookRecordsModelAndLaunchedFlag(t *testing.T) {
 	a := &app{
 		Root:       filepath.Join(t.TempDir(), "state"),
@@ -80,12 +109,17 @@ func TestPiHookRecordsModelAndLaunchedFlag(t *testing.T) {
 	}
 
 	mustExec(t, a, "", "hook", "pi", "session-start", "--launched")
-	if got := claudeEntry(t, a, "worker"); got.Model != "" {
-		t.Errorf("model of a new session with no reported model = %q, want none", got.Model)
+	got = claudeEntry(t, a, "worker")
+	if got.Model != "fake-model" {
+		t.Errorf("model of a continued session with no reported model = %q, want it kept", got.Model)
+	}
+	if got.LaunchedBy != "recado://local/manager" {
+		t.Errorf("launched_by of a continued session = %q, want the creator kept", got.LaunchedBy)
 	}
 
+	t.Setenv("RECADO_ADDR", "nested")
 	mustExec(t, a, "", "hook", "pi", "session-start")
-	if got := claudeEntry(t, a, "worker"); got.LaunchedBy != "" {
+	if got := claudeEntry(t, a, "nested"); got.LaunchedBy != "" {
 		t.Errorf("nested launched_by = %q, want none: its parent inherited RECADO_MANAGER", got.LaunchedBy)
 	}
 }

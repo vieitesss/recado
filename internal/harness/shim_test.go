@@ -445,6 +445,34 @@ func TestPiExtensionRecordsLaunchedModelAndCreator(t *testing.T) {
 	}
 }
 
+func TestPiExtensionWithAnEmptyLauncherAddressDoesNotRecordCreator(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	got := runShimIn(t, root, "recado.ts", Extension(), piRunner, map[string]string{
+		"SCENARIO":         "lifecycle",
+		"RECADO_ADDR":      "",
+		"RECADO_MANAGER":   "recado://local/manager",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 10*time.Second)
+	if errors, _ := got["errors"].([]any); len(errors) != 0 {
+		t.Errorf("the lifecycle left notices: %v", errors)
+	}
+	st, err := store.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.Lookup("a-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.LaunchedBy != "" {
+		t.Errorf("launched_by = %q, want none: an empty RECADO_ADDR is unset", agent.LaunchedBy)
+	}
+}
+
 func TestPiExtensionReloadKeepsLauncherAndSessionAddressesSeparate(t *testing.T) {
 	for _, c := range []struct {
 		name    string

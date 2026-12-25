@@ -125,6 +125,9 @@ func TestIdentityLaunchedBy(t *testing.T) {
 		want     string
 	}{
 		{"no manager records nothing", []string{"RECADO_ADDR=worker"}, false, ""},
+		{"manager without an address records nothing", []string{"RECADO_MANAGER=recado://local/manager"}, false, ""},
+		{"empty address records nothing", []string{"RECADO_ADDR=", "RECADO_MANAGER=recado://local/manager"}, false, ""},
+		{"a launched shim without an address records nothing", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=", "RECADO_MANAGER=recado://local/manager"}, true, ""},
 		{"launcher pair records the manager", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager"}, false, "recado://local/manager"},
 		{"an inherited harness marker is not a launch", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=parent", "RECADO_MANAGER=recado://local/manager"}, false, ""},
 		{"a shim says its session was launched", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager"}, true, "recado://local/manager"},

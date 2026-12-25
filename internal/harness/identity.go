@@ -79,12 +79,16 @@ func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 
 // LaunchedBy returns the creator's address from RECADO_MANAGER when this hook
 // belongs to the Subagent a launcher started, and empty for a session nested
-// inside another agent. Shims that overwrite RECADO_ADDR and RECADO_HARNESS for
+// inside another agent. A launcher always sets RECADO_ADDR, so without it
+// there is no creator. Shims that overwrite RECADO_ADDR and RECADO_HARNESS for
 // their own hooks pass launched; every other harness can tell from the pair
 // ADR 0006 says a launcher leaves: RECADO_ADDR with no RECADO_HARNESS.
 func (i Identity) LaunchedBy(launched bool) string {
 	manager, ok := lookupEnv(i.Env, "RECADO_MANAGER")
 	if !ok {
+		return ""
+	}
+	if _, ok := lookupEnv(i.Env, "RECADO_ADDR"); !ok {
 		return ""
 	}
 	if launched || EnvHarness(i.Env) == "" {

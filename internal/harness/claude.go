@@ -95,8 +95,8 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		if err := c.start(agent, req.Env); err != nil {
 			return err
 		}
-		if model := strings.TrimSpace(in.Model); model != "" {
-			agent.Model = model
+		if in.Model != "" {
+			agent.Model = in.Model
 		}
 		return nil
 	}
