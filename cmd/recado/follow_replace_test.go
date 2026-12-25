@@ -196,38 +196,72 @@ func TestUpdateElsewhereEndsTheOldFollowAndKeepsAttachments(t *testing.T) {
 	}
 }
 
-// Setup ends only follows of its own state directory that stream JSON, and
-// leaves alone a follow of another state and an outbox without --follow.
-func TestSetupLeavesForeignFollowsAndOneShotAlone(t *testing.T) {
-	t.Parallel()
-	b := newSwitchbed(t)
-
-	other := t.TempDir()
-	foreign := osExec.Command(b.newBin, "outbox", "--host", "rpi", "--follow", "--json")
-	foreign.Env = envWith(b.env, map[string]string{"RECADO_STATE_DIR": other})
-	foreign.Stderr = io.Discard
-	foreignOut, err := foreign.StdoutPipe()
+// startFollow starts a follow process and returns the lines it prints.
+func startFollow(t *testing.T, bin string, env []string, args ...string) (*osExec.Cmd, <-chan string) {
+	t.Helper()
+	cmd := osExec.Command(bin, args...)
+	cmd.Env = env
+	cmd.Stderr = io.Discard
+	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := foreign.Start(); err != nil {
+	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = foreign.Process.Kill()
-		_ = foreign.Wait()
-	})
-	b.waitFor("the foreign follow to start", func() bool {
-		return strings.Contains(commandLine(foreign.Process.Pid), "outbox --host rpi --follow --json")
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 	})
 	lines := make(chan string, 16)
 	go func() {
 		defer close(lines)
-		scanner := bufio.NewScanner(foreignOut)
+		scanner := bufio.NewScanner(out)
 		for scanner.Scan() {
 			lines <- scanner.Text()
 		}
 	}()
+	return cmd, lines
+}
+
+// waitForFollowLine waits until the follow prints a line with body.
+func waitForFollowLine(t *testing.T, lines <-chan string, what, body string) {
+	t.Helper()
+	deadline := time.After(replaceWait)
+	for {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				t.Fatalf("%s ended before reading %q", what, body)
+			}
+			if strings.Contains(line, body) {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("%s did not read its new message %q", what, body)
+		}
+	}
+}
+
+// Setup ends only follows of its own state directory that stream JSON, and
+// leaves alone a JSON follow of another state, a follow without --json, and an
+// outbox without --follow.
+func TestSetupLeavesForeignAndNonJSONFollowsAndOneShotAlone(t *testing.T) {
+	t.Parallel()
+	b := newSwitchbed(t)
+
+	other := t.TempDir()
+	foreign, foreignLines := startFollow(t, b.newBin,
+		envWith(b.env, map[string]string{"RECADO_STATE_DIR": other}),
+		"outbox", "--host", "rpi", "--follow", "--json")
+	b.waitFor("the foreign follow to start", func() bool {
+		return strings.Contains(commandLine(foreign.Process.Pid), "outbox --host rpi --follow --json")
+	})
+	local, localLines := startFollow(t, b.newBin, b.env,
+		"outbox", "--host", "rpi", "--follow")
+	b.waitFor("the follow without --json to start", func() bool {
+		return strings.HasSuffix(commandLine(local.Process.Pid), "outbox --host rpi --follow")
+	})
 
 	lock, err := store.LockFile(filepath.Join(b.state, "outbox.jsonl"), os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
 	if err != nil {
@@ -253,25 +287,6 @@ func TestSetupLeavesForeignFollowsAndOneShotAlone(t *testing.T) {
 		t.Errorf("setup output:\n%s", out)
 	}
 
-	// A follow of another state still reads its own Outbox.
-	send := osExec.Command(b.newBin, "send", "recado+upstream://rpi/manager", "foreign-after")
-	send.Env = envWith(b.env, map[string]string{"RECADO_STATE_DIR": other, "RECADO_ADDR": "worker"})
-	if out, err := send.CombinedOutput(); err != nil {
-		t.Fatalf("foreign send: %v: %s", err, out)
-	}
-	deadline := time.After(replaceWait)
-	for found := false; !found; {
-		select {
-		case line, ok := <-lines:
-			if !ok {
-				t.Fatal("the foreign follow ended")
-			}
-			found = strings.Contains(line, "foreign-after")
-		case <-deadline:
-			t.Fatal("the foreign follow did not read its new message")
-		}
-	}
-
 	// The one-shot outbox was still blocked on outbox.jsonl; releasing it lets
 	// it end normally, not by a signal.
 	store.Unlock(lock)
@@ -283,6 +298,22 @@ func TestSetupLeavesForeignFollowsAndOneShotAlone(t *testing.T) {
 	case <-time.After(replaceWait):
 		t.Fatal("the one-shot outbox did not end")
 	}
+
+	// A follow of another state still reads its own Outbox.
+	send := osExec.Command(b.newBin, "send", "recado+upstream://rpi/manager", "foreign-after")
+	send.Env = envWith(b.env, map[string]string{"RECADO_STATE_DIR": other, "RECADO_ADDR": "worker"})
+	if out, err := send.CombinedOutput(); err != nil {
+		t.Fatalf("foreign send: %v: %s", err, out)
+	}
+	waitForFollowLine(t, foreignLines, "the foreign follow", "foreign-after")
+
+	// A follow without --json of this state still reads its Outbox.
+	send = osExec.Command(b.newBin, "send", "recado+upstream://rpi/manager", "local-after")
+	send.Env = envWith(b.env, map[string]string{"RECADO_ADDR": "worker"})
+	if out, err := send.CombinedOutput(); err != nil {
+		t.Fatalf("local send: %v: %s", err, out)
+	}
+	waitForFollowLine(t, localLines, "the follow without --json", "local-after")
 }
 
 // A symlinked state directory is the same state directory.
