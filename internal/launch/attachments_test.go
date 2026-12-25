@@ -331,6 +331,28 @@ func TestRemoteLaunchCopiesFiles(t *testing.T) {
 			assertContains(t, prompt, line)
 		}
 	})
+
+	t.Run("names differing only in case do not overwrite each other", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		base := t.TempDir()
+		upper := writeAttachment(t, filepath.Join(base, "a"), "Report.md", "upper\n")
+		lower := writeAttachment(t, filepath.Join(base, "b"), "report.md", "lower\n")
+		launchRemoteWithFiles(t, rf, "widget", upper, lower)
+		rec := rf.onlyRecord()
+		dir := remoteFilesDir(rf, rec.Name)
+		if got := readFileString(t, filepath.Join(dir, "Report.md")); got != "upper\n" {
+			t.Fatalf("Report.md = %q, want upper", got)
+		}
+		if got := readFileString(t, filepath.Join(dir, "report-2.md")); got != "lower\n" {
+			t.Fatalf("report-2.md = %q, want lower", got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "report.md")); !os.IsNotExist(err) {
+			t.Fatalf("lowercase report.md should not exist (stat err=%v)", err)
+		}
+		prompt := rf.readLog("prompt.md")
+		assertContains(t, prompt, fmt.Sprintf("%s → %s", upper, filepath.Join(dir, "Report.md")))
+		assertContains(t, prompt, fmt.Sprintf("%s → %s", lower, filepath.Join(dir, "report-2.md")))
+	})
 }
 
 func TestLaunchFileLocalLaunchLeavesPromptUnchanged(t *testing.T) {
@@ -525,6 +547,34 @@ fi`, marker, marker, gatePath))
 		rec := rf.onlyRecord()
 		if got := readFileString(t, filepath.Join(remoteFilesDir(rf, rec.Name), "note.md")); got != "original bytes\n" {
 			t.Fatalf("remote copy = %q, want checked bytes", got)
+		}
+	})
+
+	t.Run("lost connection during attachments dir preparation cleans leftover files", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		file := writeAttachment(t, t.TempDir(), "note.md", "note\n")
+		sshPath := filepath.Join(rf.binDir, "ssh")
+		orig, err := os.ReadFile(sshPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		origPath := filepath.Join(rf.binDir, "ssh.orig")
+		writeExe(t, origPath, string(orig))
+		writeExe(t, sshPath, fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n  *'chmod 700 \"$dir\"'*)\n    %q \"$@\" >/dev/null 2>&1 || true\n    exit 1\n    ;;\nesac\nexec %q \"$@\"\n", origPath, origPath))
+		_, stderr, code := rf.runInDir(rf.workRepo, "Lost during prepare.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget", "--file", file)
+		if code == 0 {
+			t.Fatalf("expected launch failure")
+		}
+		assertContains(t, stderr, "cannot prepare attachments directory")
+		rf.assertNoBranchesOrWorktrees(t)
+		rf.assertNoPromptFiles(t)
+		entries, err := os.ReadDir(filepath.Join(remoteStateRoot(rf), "files"))
+		if err == nil && len(entries) != 0 {
+			t.Fatalf("failed preparation left files dirs: %v", entries)
+		}
+		if recs := rf.readRecords(); len(recs) != 0 {
+			t.Fatalf("failed preparation wrote records: %+v", recs)
 		}
 	})
 

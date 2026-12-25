@@ -75,14 +75,14 @@ func ReadAttachments(paths []string, baseDir string) ([]Attachment, error) {
 			return nil, fmt.Errorf("attachment %s takes the attachments over the 5 MB limit (%d bytes)", raw, maxAttachmentBytes)
 		}
 		name := uniqueAttachmentName(filepath.Base(raw), used)
-		used[name] = true
+		used[strings.ToLower(name)] = true
 		attachments = append(attachments, Attachment{Passed: raw, Name: name, Data: data})
 	}
 	return attachments, nil
 }
 
 func uniqueAttachmentName(base string, used map[string]bool) string {
-	if !used[base] {
+	if !used[strings.ToLower(base)] {
 		return base
 	}
 	ext := filepath.Ext(base)
@@ -93,7 +93,7 @@ func uniqueAttachmentName(base string, used map[string]bool) string {
 	}
 	for round := 2; ; round++ {
 		candidate := fmt.Sprintf("%s-%d%s", stem, round, ext)
-		if !used[candidate] {
+		if !used[strings.ToLower(candidate)] {
 			return candidate
 		}
 	}
@@ -134,11 +134,11 @@ func (r *remoteTarget) copyAttachments(ctx context.Context, name string, attachm
 		return nil, "", fmt.Errorf("ssh %s returned an unusable recado state directory: %s", r.host, stateRoot)
 	}
 	dir := path.Join(stateRoot, "files", name)
+	r.filesDir = dir
+	r.createdFiles = true
 	if _, err := r.runScript(ctx, nil, []string{dir, name}, prepareAttachmentsDirScript); err != nil {
 		return nil, "", fmt.Errorf("cannot prepare attachments directory %s on %s: %w", dir, r.host, err)
 	}
-	r.filesDir = dir
-	r.createdFiles = true
 
 	placed := make([]PlacedAttachment, 0, len(attachments))
 	for _, attachment := range attachments {
