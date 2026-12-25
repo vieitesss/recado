@@ -314,6 +314,48 @@ func TestPullRejectsAttachmentsWithFoldedFieldNames(t *testing.T) {
 	}
 }
 
+func TestPullDropsPartlyDecodedAttachments(t *testing.T) {
+	rig := newPullRig(t)
+	if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	to, err := addr.Parse("recado+upstream://host/manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := envelope.New(addr.Local("worker"), to, envelope.KindMessage, "first text", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := envelope.New(addr.Local("worker"), to, envelope.KindAnswer, "later reply", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.ReplyTo = first.ID
+	raw, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["attachments"] = json.RawMessage(`[{"name":"a.txt","path":5,"data":"YQ=="}]`)
+	firstRaw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondRaw, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := pullRawEnvelopeJSON(t, rig, firstRaw, secondRaw)
+	if err != nil || !done {
+		t.Fatalf("pull done=%v err=%v", done, err)
+	}
+	assertPulledRejected(t, rig, first, "not a list of files")
+}
+
 func TestPullRejectsWrongAttachmentJSONShape(t *testing.T) {
 	rig := newPullRig(t)
 	if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {

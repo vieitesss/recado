@@ -123,6 +123,7 @@ func DecodeRelayed(line []byte) (Envelope, error) {
 	}
 	if len(wire.Attachments) > 0 {
 		if err := json.Unmarshal(wire.Attachments, &env.Attachments); err != nil {
+			env.Attachments = nil
 			env.Body = AttachmentsRejected(env.Body, `the "attachments" field is not a list of files`)
 		}
 	}

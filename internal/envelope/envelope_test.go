@@ -146,6 +146,13 @@ func TestDecodeRelayedAttachments(t *testing.T) {
 	if len(env.Attachments) != 0 || !strings.Contains(env.Body, `the "attachments" field is not a list of files`) {
 		t.Errorf("DecodeRelayed bad shape = %+v, want no attachments and a rejection note", env)
 	}
+	env, err = DecodeRelayed([]byte(base + `,"attachments":[{"name":"a.txt","path":5,"data":"YQ=="}]` + "}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Attachments) != 0 || !strings.Contains(env.Body, `the "attachments" field is not a list of files`) {
+		t.Errorf("DecodeRelayed partial decode = %+v, want no attachments and a rejection note", env)
+	}
 }
 
 func TestDecodeRejectsAttachmentHeaderBreakers(t *testing.T) {
