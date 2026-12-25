@@ -46,7 +46,7 @@ func hermeticEnv() []string {
 	for _, kv := range env {
 		name, _, _ := strings.Cut(kv, "=")
 		switch {
-		case name == "RECADO_HARNESS", name == "REX_SESSION", name == "REX_BLOCK",
+		case name == "RECADO_HARNESS", name == "RECADO_MANAGER", name == "REX_SESSION", name == "REX_BLOCK",
 			strings.HasPrefix(name, "ANTIGRAVITY_"),
 			strings.HasPrefix(name, "CODEX_"),
 			strings.HasPrefix(name, "CLAUDE_CODE_"),
@@ -82,6 +82,7 @@ func testRelayStarter(string) error { return nil }
 func newTestApp(t *testing.T, queues bool) (*app, *harness.Fake) {
 	t.Helper()
 	t.Setenv("RECADO_HARNESS", "")
+	t.Setenv("RECADO_MANAGER", "")
 	fake := &harness.Fake{Dir: t.TempDir(), Queue: queues}
 	return &app{
 		Root:       filepath.Join(t.TempDir(), "state"),

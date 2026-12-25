@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -102,8 +103,9 @@ func TestAgentsAllIsTheSameOnceArchived(t *testing.T) {
 	}
 	requireArchived(t, remote, "broken-1", false)
 
+	started := regexp.MustCompile(`"started": "[^"]+"`)
 	for i, got := range run() {
-		if got != before[i] {
+		if started.ReplaceAllString(got, `"started": "<session start>"`) != started.ReplaceAllString(before[i], `"started": "<session start>"`) {
 			t.Errorf("after archiving:\n%s\nbefore:\n%s", got, before[i])
 		}
 	}
