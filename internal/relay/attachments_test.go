@@ -261,16 +261,33 @@ func TestPullRejectsBadAttachmentsAndDeliversTextWithReason(t *testing.T) {
 
 func TestPullRejectsAttachmentsWithFoldedFieldNames(t *testing.T) {
 	cases := []struct {
-		name  string
-		keyed map[string][]envelope.Attachment
+		name       string
+		keyed      map[string][]envelope.Attachment
+		wantReason string
 	}{
-		{name: "capitalised", keyed: map[string][]envelope.Attachment{"Attachments": {{Name: "passwd", Path: "/etc/passwd"}}}},
-		{name: "upper case", keyed: map[string][]envelope.Attachment{"ATTACHMENTS": {{Name: "passwd", Path: "/etc/passwd"}}}},
-		{name: "long s", keyed: map[string][]envelope.Attachment{"attachment\u017f": {{Name: "passwd", Path: "/etc/passwd"}}}},
-		{name: "two spellings", keyed: map[string][]envelope.Attachment{
-			"Attachments": {{Name: "passwd", Path: "/etc/passwd"}},
-			"attachments": {{Name: "shadow", Path: "/etc/shadow"}},
-		}},
+		{
+			name:       "capitalised",
+			keyed:      map[string][]envelope.Attachment{"Attachments": {{Name: "passwd", Path: "/etc/passwd"}}},
+			wantReason: `attachment "passwd" gives a path`,
+		},
+		{
+			name:       "upper case",
+			keyed:      map[string][]envelope.Attachment{"ATTACHMENTS": {{Name: "passwd", Path: "/etc/passwd"}}},
+			wantReason: `attachment "passwd" gives a path`,
+		},
+		{
+			name:       "long s",
+			keyed:      map[string][]envelope.Attachment{"attachment\u017f": {{Name: "passwd", Path: "/etc/passwd"}}},
+			wantReason: `attachment "passwd" gives a path`,
+		},
+		{
+			name: "two spellings",
+			keyed: map[string][]envelope.Attachment{
+				"Attachments": {{Name: "passwd", Path: "/etc/passwd"}},
+				"attachments": {{Name: "shadow", Path: "/etc/shadow"}},
+			},
+			wantReason: `attachment "shadow" gives a path`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,7 +306,7 @@ func TestPullRejectsAttachmentsWithFoldedFieldNames(t *testing.T) {
 			if err != nil || !done {
 				t.Fatalf("pull done=%v err=%v", done, err)
 			}
-			body := assertPulledRejected(t, rig, first, "spelled differently")
+			body := assertPulledRejected(t, rig, first, tc.wantReason)
 			if strings.Contains(body, "/etc/passwd") || strings.Contains(body, "/etc/shadow") {
 				t.Fatalf("body = %q, must not show remote paths", body)
 			}
