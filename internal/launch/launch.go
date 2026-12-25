@@ -62,6 +62,17 @@ func (f *stringFlag) Set(v string) error {
 	return nil
 }
 
+type sessionFlag struct {
+	stringFlag
+}
+
+func (f *sessionFlag) Set(v string) error {
+	if strings.HasPrefix(v, "-") {
+		return errors.New(`a --session value cannot start with "-" because Rex would read it as a flag`)
+	}
+	return f.stringFlag.Set(v)
+}
+
 type stringListFlag []string
 
 func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
@@ -83,7 +94,7 @@ type launchOptions struct {
 	model   stringFlag
 	effort  stringFlag
 	host    stringFlag
-	session stringFlag
+	session sessionFlag
 	files   stringListFlag
 }
 
