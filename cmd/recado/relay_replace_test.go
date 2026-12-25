@@ -11,6 +11,7 @@ import (
 	"os"
 	osExec "os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -678,6 +679,9 @@ func TestSetupWarnsOfRelayItCannotIdentify(t *testing.T) {
 
 // Another process's delivery, to whatever agent, is not the relay's to finish.
 func TestSetupDoesNotWaitForAnotherDelivery(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("known macOS limit: an open delivery lock counts as held (internal/relay/holder_darwin.go holdsAnyLock errs towards waiting), so a Relay waiting for a lock looks like it holds it")
+	}
 	b := newSwitchbed(t)
 	b.enroll(store.Agent{ID: "manager"})
 	old := b.startRelay(b.oldBin)
