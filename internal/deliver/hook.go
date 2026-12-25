@@ -119,13 +119,12 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		for i, msg := range drained.Stored {
 			ids[i] = msg.Envelope.ID
 		}
-		if err := s.Store.MarkHandedOver(id, ids); err != nil {
-			return err
-		}
 		if plan.TurnEnd == harness.TurnEndHold {
 			if err := s.Store.MarkRead(id, ids); err != nil {
 				return err
 			}
+		} else if err := s.Store.MarkHandedOver(id, ids); err != nil {
+			return err
 		}
 	}
 	return nil
