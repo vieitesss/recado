@@ -24,6 +24,13 @@ Usage:
                   [--file PATH ...] < BRIEF
       Build the prompt, open a Rex window in the caller's session, and print
       {"name", "window", "block", "report"} as JSON. The brief comes on stdin.
+      The name is subagent-<stage>-<suffix>, or subagent-adhoc-<suffix> without
+      --stage, where <suffix> is 6 random lowercase letters or digits. After the
+      brief is read, launch waits up to 30 seconds for the Subagent to register
+      with recado on its Host; if it does not, it prints one warning naming the
+      Subagent, window and Host and still exits 0. If that check itself fails,
+      the warning says the check failed instead. SUBAGENT_POLL_MS and
+      SUBAGENT_REGISTER_POLLS set the poll interval and poll count.
       --host runs the Subagent on a recado ssh machine HOST, or local, and
           skips Placement; without it, Placement chooses the Host.
       --stage selects a Stage's skills, role prompt, and default model profile.

@@ -49,8 +49,9 @@ when `recado subagent ls` marks it `untracked`, before relaunching.
 ## Messages
 
 Every message from a Subagent starts with its tag, either
-`[subagent-<stage>-<pid> · <item> · <stage>[ <axis>]]` for a stage launch or
-`[subagent-adhoc-<pid> · <item>]` for an ad-hoc launch. Match each message to
+`[subagent-<stage>-<suffix> · <item> · <stage>[ <axis>]]` for a stage launch or
+`[subagent-adhoc-<suffix> · <item>]` for an ad-hoc launch, where `<suffix>` is
+6 random lowercase letters or digits. Match each message to
 its Subagent by that tag.
 
 - `TASK COMPLETE: <summary>`. The work is done. Read the report file for detail.
