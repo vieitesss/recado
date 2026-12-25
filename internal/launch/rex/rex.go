@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/vieitesss/recado/internal/launch/state"
 )
 
 var blockNotFoundPattern = regexp.MustCompile(`(?i)block target .*not found`)
@@ -157,6 +159,11 @@ func (c *Client) WhoamiSession(ctx context.Context) (string, error) {
 // EnsureSession returns the session_id of the Rex session matching label (or id)
 // on server, creating it in cwd when missing.
 func (c *Client) EnsureSession(ctx context.Context, server, label, cwd string) (string, error) {
+	release, err := state.LockLaunches(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	raw, stderr, err := c.runWithStderr(ctx, server, "ls", "--json")
 	if err != nil {
 		return "", ensureSessionError(server, label, stderr, raw, err)
