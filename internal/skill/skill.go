@@ -19,7 +19,12 @@ import (
 //go:embed guide.md
 var Guide string
 
-const stubVersion = "2"
+// SubagentsGuide is the text `recado skill subagents` prints for agents.
+//
+//go:embed subagents.md
+var SubagentsGuide string
+
+const stubVersion = "3"
 
 const stubMarker = "recado-stub:"
 
@@ -27,15 +32,16 @@ const stubMarker = "recado-stub:"
 func Stub() string {
 	return `---
 name: recado
-description: Send and receive messages between agents running in different harnesses and on different machines with the recado CLI. Use when you need to report to, ask, or answer another agent.
+description: Send and receive messages between agents running in different harnesses and on different machines, and launch Subagents on this or another machine and manage them until they are closed, with the recado CLI. Use when you need to report to, ask, or answer another agent, or to launch and manage Subagents.
 metadata:
   ` + stubMarker + ` "` + stubVersion + `"
 ---
 <!-- Installed by "recado skill setup". Remove it with "recado skill remove". -->
 
-Run ` + "`recado skill`" + ` and follow the guide it prints. The guide comes from
-the installed recado CLI, so it describes the commands available in that
-version.
+Run ` + "`recado skill`" + ` for the messages guide, or ` + "`recado skill subagents`" + ` for
+launching and managing Subagents, and follow the guide it prints. The guide
+comes from the installed recado CLI, so it describes the commands available in
+that version.
 
 If the command fails, run ` + "`recado --help`" + `.
 `
