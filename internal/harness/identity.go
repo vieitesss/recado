@@ -244,13 +244,15 @@ func (i Identity) chainTable() map[int]process {
 // hasCodexSessionEnv reports whether a shell inherited Codex's session
 // variables. Codex exports both to every command it spawns, so a hook that
 // sees either was started from a Codex command and its RECADO_ADDR belongs to
-// that outer session.
+// that outer session. A blank value counts as unset, as Codex.SessionID treats
+// it; any non-blank value counts as set even when it names no valid id.
 func hasCodexSessionEnv(env []string) bool {
-	if _, ok := lookupEnv(env, "CODEX_THREAD_ID"); ok {
-		return true
+	for _, name := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+		if value, ok := lookupEnv(env, name); ok && strings.TrimSpace(value) != "" {
+			return true
+		}
 	}
-	_, ok := lookupEnv(env, "CODEX_SESSION_ID")
-	return ok
+	return false
 }
 
 func nativeSessionID(h Harness, env []string) (string, bool) {
