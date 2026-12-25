@@ -64,7 +64,7 @@ func TestOpenCodeShims(t *testing.T) {
 	}
 	body := string(s.Content)
 	for _, part := range []string{
-		`// recado-shim: "5"`,
+		`// recado-shim: "10"`,
 		`hook", "opencode"`,
 		`delivery: "queue"`,
 		`RECADO_ADDR`,
@@ -143,6 +143,85 @@ func TestDefaultRegistersOpenCode(t *testing.T) {
 	}
 	if !h.QueuesWhileBusy() {
 		t.Error("OpenCode must be pushed to mid-turn: delivery \"queue\" parks the prompt")
+	}
+}
+
+func TestOpenCodePrepareHookReadsDirectory(t *testing.T) {
+	dir := t.TempDir()
+	plan, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start", CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agent store.Agent
+	if plan.Configure != nil {
+		if err := plan.Configure(&agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if agent.CWD != dir || agent.Name != store.DeriveName(dir) {
+		t.Errorf("configured = cwd %q name %q, want %q / %q", agent.CWD, agent.Name, dir, store.DeriveName(dir))
+	}
+}
+
+func TestOpenCodePrepareHookIgnoresFileCWD(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withFile, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start", CWD: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want store.Agent
+	if withFile.Configure != nil {
+		if err := withFile.Configure(&got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if without.Configure != nil {
+		if err := without.Configure(&want); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got.CWD != want.CWD || got.Name != want.Name {
+		t.Errorf("file cwd configured = cwd %q name %q, want cwd %q name %q without it", got.CWD, got.Name, want.CWD, want.Name)
+	}
+}
+
+func TestOpenCodePrepareHookMovedKeepsSession(t *testing.T) {
+	dir := t.TempDir()
+	plan, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start", CWD: dir, Moved: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.KeepSession {
+		t.Error("a moved session start must keep the session")
+	}
+}
+
+func TestOpenCodeTurnHooksIgnoreSessionStartFlags(t *testing.T) {
+	dir := t.TempDir()
+	for _, event := range []string{"turn-start", "turn-end"} {
+		plan, err := (&OpenCode{}).PrepareHook(HookRequest{Event: event, CWD: dir, Moved: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.KeepSession {
+			t.Errorf("%s kept the session", event)
+		}
+		if plan.Configure != nil {
+			var agent store.Agent
+			if err := plan.Configure(&agent); err != nil {
+				t.Fatal(err)
+			}
+			if agent.CWD != "" {
+				t.Errorf("%s configured cwd %q", event, agent.CWD)
+			}
+		}
 	}
 }
 
