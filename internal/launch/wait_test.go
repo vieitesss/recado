@@ -203,7 +203,30 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		if resp.Message != "0001" {
 			t.Fatalf("message = %q, want 0001", resp.Message)
 		}
-		assertContains(t, f.readLog("recado.log"), "inbox --peek --as recado://local/manager --json")
+		assertContains(t, f.readLog("recado.log"), "inbox --peek --all --as recado://local/manager --json")
+	})
+
+	t.Run("complete finds read completions and uses the latest", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "readcomplete")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		from := "recado://local/" + name
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"old1","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"new2","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"othe","state":"stored","envelope":{"from":"recado://local/other","kind":"complete","meta":{"report":%q}}}
+		]}`, from, report, from, report, report))
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "complete" || resp.Message != "new2" {
+			t.Fatalf("reason = %q, message = %q; want complete and new2", resp.Reason, resp.Message)
+		}
+		assertContains(t, f.readLog("recado.log"), "inbox --peek --all --as recado://local/manager --json")
 	})
 
 	t.Run("inbox matches meta.report, handles null messages, and ignores other senders", func(t *testing.T) {

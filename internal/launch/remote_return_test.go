@@ -87,7 +87,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		if got := parseWaitJSON(t, stdout); got.Reason != "complete" || got.Message != "0001" {
 			t.Fatalf("reason = %q, message = %q; want complete and 0001", got.Reason, got.Message)
 		}
-		assertContains(t, rf.readLog("recado.log"), "inbox --peek --as recado://local/manager --json")
+		assertContains(t, rf.readLog("recado.log"), "inbox --peek --all --as recado://local/manager --json")
 	})
 
 	t.Run("remote idle agent returns idle", func(t *testing.T) {
