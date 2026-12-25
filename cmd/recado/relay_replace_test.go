@@ -475,8 +475,18 @@ func wasFrozen(pid int) bool {
 	return err == nil && got == pid && continuedStatus(status)
 }
 
+// continuedStatus reads a WCONTINUED wait status itself: x/sys's
+// WaitStatus.Continued compares the signal with SIGSTOP, but macOS reports a
+// continued child as stopped by SIGCONT (low 7 bits 0177, signal 0x13), while
+// Linux reports the special value 0xffff.
 func continuedStatus(status unix.WaitStatus) bool {
-	return status.Continued()
+	const (
+		stoppedBits    = 0x7f
+		linuxContinued = 0xffff
+		darwinSIGCONT  = 0x13
+	)
+	return status == linuxContinued ||
+		(status&stoppedBits == stoppedBits && status>>8 == darwinSIGCONT)
 }
 
 func TestContinuedStatusReadsDarwinAndLinuxValues(t *testing.T) {
