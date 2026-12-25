@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/attachment"
@@ -444,4 +445,61 @@ func TestPullRecordsOnlyAttachmentNamesWhenUndeliverable(t *testing.T) {
 		}
 	}
 	noLocalAttachmentFiles(t, rig.local)
+}
+
+func TestPullRejectsBadAttachmentBeforeRecordingUndeliverable(t *testing.T) {
+	rig := newPullRig(t)
+	if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	one := appendPulledEnvelope(t, rig.remote, "ghost", "one", nil)
+	bad := appendPulledEnvelope(t, rig.remote, "ghost", "bad", []envelope.Attachment{{Name: "bad\nname", Data: []byte("x")}})
+	two := appendPulledEnvelope(t, rig.remote, "ghost2", "two", nil)
+	later := appendPulledEnvelope(t, rig.remote, "manager", "later", nil)
+	var raws []json.RawMessage
+	for _, env := range []envelope.Envelope{one, bad, two, later} {
+		raw, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raws = append(raws, raw)
+	}
+	at := t0
+	for i := 0; i < 10; i++ {
+		var wire strings.Builder
+		off := rig.cursor
+		for _, raw := range raws {
+			off += 100
+			fmt.Fprintf(&wire, `{"offset":%d,"envelope":%s}`+"\n", off, raw)
+		}
+		fmt.Fprintf(&wire, `{"offset":%d,"caught_up":true}`+"\n", off)
+		if err := os.WriteFile(rig.wire, []byte(wire.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		done, err := rig.run(t, at)
+		t.Log(i, done, err)
+		if done && err == nil {
+			break
+		}
+		at = at.Add(undeliverableGrace + time.Second)
+	}
+	if got := rig.bodies(t, "manager"); !slices.Equal(got, []string{"later"}) {
+		t.Fatalf("messages after the bad attachment = %q, want later delivered", got)
+	}
+	records := rig.records(t)
+	if len(records) != 3 {
+		t.Fatalf("undeliverable records = %d, want 3", len(records))
+	}
+	rejected := false
+	for _, rec := range records {
+		if len(rec.Envelope.Attachments) != 0 {
+			t.Fatalf("undeliverable record %s kept attachments: %+v", rec.Envelope.ID, rec.Envelope.Attachments)
+		}
+		if strings.Contains(rec.Envelope.Body, "attachments rejected") {
+			rejected = true
+		}
+	}
+	if !rejected {
+		t.Fatal("no undeliverable record carried the attachment rejection note")
+	}
 }
