@@ -70,6 +70,7 @@ func (r Relay) replace(machine string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	r.thawRelay(machine, base)
 	lockPath := base + ".lock"
 	stillOld := func(cause error) error {
 		return fmt.Errorf("the %s relay still runs the old binary: %w. To stop it, kill the process that holds %s (lsof shows it)", machine, cause, lockPath)
@@ -295,6 +296,9 @@ func (r Relay) killIfIdle(machine, base string, pid int) (ending, error) {
 	if sending, err := r.noticeInFlight(base); sending || err != nil {
 		return running, err
 	}
+	if !isRelay(pid, machine, lockPath) {
+		return running, nil
+	}
 	return r.freezeAndKill(machine, base, pid)
 }
 
@@ -302,6 +306,37 @@ func (r Relay) killIfIdle(machine, base string, pid int) (ending, error) {
 func successor(machine, lockPath string, pid int) bool {
 	other, err := findRelay(machine, lockPath)
 	return err == nil && other != pid
+}
+
+// thawRelay resumes a Relay that a setup killed without thawing it left
+// stopped, unless a living setup holds its freeze lock. It signals only a
+// process isRelay identifies as this Machine's Relay.
+func (r Relay) thawRelay(machine, base string) {
+	unlock, _ := lockFreeze(filepath.Dir(base))
+	if unlock == nil {
+		return
+	}
+	defer unlock()
+	lockPath := base + ".lock"
+	held, err := lockHeld(lockPath)
+	if err != nil || !held {
+		return
+	}
+	pid, err := findRelay(machine, lockPath)
+	if err != nil || pid <= 0 || !isRelay(pid, machine, lockPath) {
+		return
+	}
+	stopped, err := threadsStopped(pid)
+	if err != nil || !stopped {
+		return
+	}
+	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
+		return
+	}
+	_ = waitFor(freezeWait, func() (bool, error) {
+		stopped, err := threadsStopped(pid)
+		return !stopped, err
+	})
 }
 
 // freezeAndKill freezes the Relay, so that what it is seen doing is what it dies
@@ -316,7 +351,7 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 		return running, err
 	}
 	defer unlock()
-	thaw, err := freeze(pid)
+	thaw, err := freezeProcess(pid)
 	dead := false
 	defer func() {
 		if !dead {
@@ -358,7 +393,8 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 // lockFreeze keeps other setups from freezing a Relay recorded in dir until
 // unlock: the SIGCONT of one could thaw it between another's check and kill. It
 // does not wait: a nil unlock and a nil error mean another setup has hold. The
-// kernel lets go should this process die.
+// kernel lets go should this process die, which is also how a dead setup is
+// told from a living one.
 func lockFreeze(dir string) (unlock func(), err error) {
 	f, err := os.Open(dir)
 	if err != nil {
@@ -374,6 +410,9 @@ func lockFreeze(dir string) (unlock func(), err error) {
 	return func() { _ = f.Close() }, nil
 }
 
+// freezeProcess is freeze, replaced by a test that makes it time out once.
+var freezeProcess = freeze
+
 // freeze stops process pid and returns once none of it can run: kill returns
 // while threads are still running. thaw lets it go on, and is never nil. The
 // error is errTimeout if it has not stopped within freezeWait.
@@ -385,11 +424,11 @@ func freeze(pid int) (thaw func(), err error) {
 	return thaw, waitFor(freezeWait, func() (bool, error) { return threadsStopped(pid) })
 }
 
-// deferInterrupts holds back SIGINT, SIGTERM and SIGHUP until the returned
-// function is called, which then raises one that arrived meanwhile.
+// deferInterrupts holds back SIGINT, SIGTERM, SIGHUP, SIGQUIT and SIGTSTP until
+// the returned function is called, which then raises one that arrived meanwhile.
 func deferInterrupts() (release func()) {
 	var deferred []os.Signal
-	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTSTP} {
 		if !signal.Ignored(sig) {
 			deferred = append(deferred, sig)
 		}
