@@ -58,7 +58,7 @@ func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 	// payload names this session, so neither a launcher address nor the
 	// variable can identify this hook.
 	nestedCodex := codexEnv && h.Name() == "codex"
-	if !nestedCodex && (marker == "" || (marker == h.Name() && !fromSettings)) {
+	if !(codexEnv && fromSettings) && (marker == "" || (marker == h.Name() && !fromSettings)) {
 		self, ok, err := i.launcherAddr()
 		if err != nil {
 			return "", err
