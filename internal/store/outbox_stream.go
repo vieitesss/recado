@@ -87,6 +87,8 @@ type OutboxConsumer struct {
 	SaveCursor func(int64) error
 	CaughtUp   func() (bool, error)
 	Others     func(map[string]int) error
+	// DecodeEnvelope, when set, replaces envelope.Decode for pulled frames.
+	DecodeEnvelope func(json.RawMessage) (envelope.Envelope, error)
 
 	// OutboxID names the outbox the cursor belongs to, empty when none is saved.
 	OutboxID string
@@ -102,6 +104,10 @@ type OutboxConsumer struct {
 // one, resets the cursor to 0 and ends consumption with an error: the next
 // stream reads from the start.
 func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) {
+	decode := func(raw json.RawMessage) (envelope.Envelope, error) { return envelope.Decode(raw) }
+	if c.DecodeEnvelope != nil {
+		decode = c.DecodeEnvelope
+	}
 	reader := bufio.NewReader(r)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -131,7 +137,7 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 			}
 		}
 		if f.Envelope != nil {
-			env, err := envelope.Decode(f.Envelope)
+			env, err := decode(f.Envelope)
 			if err != nil {
 				return false, progressed, err
 			}

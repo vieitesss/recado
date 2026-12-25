@@ -8,9 +8,9 @@ Subagents, run `recado skill subagents`.
 ## Commands
 
 ```sh
-recado send TO "text" [--kind K] [--meta k=v ...]   # tell an agent something
-recado ask TO "question" [--meta k=v ...]           # ask a question
-recado reply ID "text"                              # answer message ID
+recado send TO "text" [--kind K] [--meta k=v ...] [--file PATH ...]  # tell an agent something
+recado ask TO "question" [--meta k=v ...] [--file PATH ...]          # ask a question
+recado reply ID "text" [--file PATH ...]                            # answer message ID
 ```
 
 Examples, one per command:
@@ -29,6 +29,11 @@ recado reply 7k2q "Reuse the session helper."
 - `recado agents --machine NAME` lists the agents on a configured machine;
   their addresses work in `TO`.
 - `text` may be `-` to read the body from stdin.
+- `--file PATH` (repeatable) attaches files to `send`, `ask` and `reply`. The
+  recipient sees an `attached: <path>` line per file, in order, and can open
+  it. Up to 5 MB total per message. Paths written in the text are not picked
+  up; only `--file` attaches a file. Attaching files to an Upstream address,
+  including replying with `--file` to a message from there, does not work yet.
 - `recado whoami --upstream` prints the address an agent on another machine
   replies to. Give that address to an agent you start there; never build one
   from the hostname.

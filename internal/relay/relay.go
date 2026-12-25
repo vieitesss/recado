@@ -421,9 +421,10 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		return false, false, err
 	}
 	consumer := store.OutboxConsumer{
-		Cursor:       &p.cursor,
-		OutboxID:     outboxID,
-		SaveOutboxID: func(id string) error { return writeOutboxID(p.base, id) },
+		Cursor:         &p.cursor,
+		OutboxID:       outboxID,
+		DecodeEnvelope: decodePulledEnvelope,
+		SaveOutboxID:   func(id string) error { return writeOutboxID(p.base, id) },
 		Deliver: func(env envelope.Envelope) error {
 			file, err := p.dealt.holder(p.svc.Store, p.base+".undeliverable", env.ID, p.log, p.now())
 			if err != nil {

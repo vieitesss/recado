@@ -167,7 +167,8 @@ success, `1` failure, `2` usage error or unknown address.
   agent.
 - `--kind` is free text (`message` by default; only `question` changes how the
   message is shown). `--meta k=v` attaches string metadata recado passes
-  through untouched.
+  through untouched. `--file PATH` attaches files to `send`, `ask` and `reply`
+  (up to 5 MB total, not for Upstream yet).
 - `recado deliver` reads finished envelopes, one JSON object per line, on
   stdin (wrapped here):
 

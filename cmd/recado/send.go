@@ -22,6 +22,7 @@ import (
 func (a *app) newSendCmd() *cobra.Command {
 	meta := metaFlag{}
 	kind := envelope.KindMessage
+	var files []string
 	cmd := &cobra.Command{
 		Use:   "send TO TEXT",
 		Short: "Send a message to another agent",
@@ -29,53 +30,73 @@ func (a *app) newSendCmd() *cobra.Command {
 
 TEXT may be "-" to read the body from stdin. TO is an agent id (or a unique
 prefix or suffix of one), or the name "recado agents" shows for it. A bare TO
-means this machine; recado://<machine>/<id> sends through a configured machine.`,
+means this machine; recado://<machine>/<id> sends through a configured machine.
+
+Use --file PATH (repeatable) to attach files. The recipient sees an attached:
+<path> line for each; paths written in TEXT are not attached. Up to 5 MB total
+per message. Attaching files to an Upstream address is not supported yet.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
 			if err != nil {
 				return err
 			}
-			return a.send(cmd, args[0], kind, body, meta)
+			return a.send(cmd, args[0], kind, body, meta, files)
 		}),
 	}
 	cmd.Flags().StringVar(&kind, "kind", envelope.KindMessage, "message kind: message, question, answer, complete, followup, ...")
 	cmd.Flags().Var(meta, "meta", "metadata pair k=v (repeatable)")
+	cmd.Flags().StringArrayVar(&files, "file", nil, "attach a file (repeatable)")
 	return cmd
 }
 
 func (a *app) newAskCmd() *cobra.Command {
 	meta := metaFlag{}
+	var files []string
 	cmd := &cobra.Command{
 		Use:   "ask TO QUESTION",
 		Short: "Ask another agent a question",
 		Long: `Ask another agent a question as kind "question" and return.
 
-It does not block: end your turn and the answer arrives as your next turn.`,
+It does not block: end your turn and the answer arrives as your next turn.
+
+Use --file PATH (repeatable) to attach files. The recipient sees an attached:
+<path> line for each; paths written in QUESTION are not attached. Up to 5 MB
+total per message. Attaching files to an Upstream address is not supported yet.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
 			if err != nil {
 				return err
 			}
-			return a.send(cmd, args[0], envelope.KindQuestion, body, meta)
+			return a.send(cmd, args[0], envelope.KindQuestion, body, meta, files)
 		}),
 	}
 	cmd.Flags().Var(meta, "meta", "metadata pair k=v (repeatable)")
+	cmd.Flags().StringArrayVar(&files, "file", nil, "attach a file (repeatable)")
 	return cmd
 }
 
 func (a *app) newReplyCmd() *cobra.Command {
-	return &cobra.Command{
+	var files []string
+	cmd := &cobra.Command{
 		Use:   "reply ID TEXT",
 		Short: "Answer a message you received",
 		Long: `Answer message ID as kind "answer".
 
 The answer goes to that message's sender, carries its id in reply_to, and
-copies its meta. Always name the message: never "the last question".`,
+copies its meta. Always name the message: never "the last question".
+
+Use --file PATH (repeatable) to attach files; the recipient sees an attached:
+<path> line for each, up to 5 MB total. Paths written in TEXT are not attached.
+Attaching files to a message from an Upstream address is not supported yet.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
+			if err != nil {
+				return err
+			}
+			attachments, err := messageAttachments(files)
 			if err != nil {
 				return err
 			}
@@ -87,20 +108,26 @@ copies its meta. Always name the message: never "the last question".`,
 			if err != nil {
 				return err
 			}
-			res, err := r.Reply(from, args[0], body)
+			res, err := r.Reply(from, args[0], body, attachments...)
 			return printDelivered(cmd, res, err)
 		}),
 	}
+	cmd.Flags().StringArrayVar(&files, "file", nil, "attach a file (repeatable)")
+	return cmd
 }
 
-func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string]string) error {
-	from, err := a.whoami()
-	if err != nil {
-		return err
-	}
+func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string]string, files []string) error {
 	to, err := addr.Parse(toArg)
 	if err != nil {
 		return usage(err)
+	}
+	attachments, err := messageAttachments(files)
+	if err != nil {
+		return err
+	}
+	from, err := a.whoami()
+	if err != nil {
+		return err
 	}
 	r, err := a.relay()
 	if err != nil {
@@ -110,6 +137,7 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 	if err != nil {
 		return usage(err)
 	}
+	env.Attachments = attachments
 	res, err := r.Send(env)
 	return printDelivered(cmd, res, err)
 }
@@ -139,7 +167,7 @@ func remark(cmd *cobra.Command, format string, args ...any) {
 }
 
 func (a *app) newDeliverCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:    "deliver",
 		Short:  "Deliver envelopes read from stdin",
 		Hidden: true,
@@ -159,6 +187,9 @@ This is the one entry point for remote sends, the relay and other software.`,
 				if len(bytes.TrimSpace(line)) > 0 {
 					env, err := envelope.Decode(line)
 					if err != nil {
+						return usage(err)
+					}
+					if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
 						return usage(err)
 					}
 					res, err := svc.Deliver(env)
@@ -185,4 +216,7 @@ This is the one entry point for remote sends, the relay and other software.`,
 			return nil
 		}),
 	}
+	cmd.Flags().Bool("attachments", false, "accept attachments in envelopes")
+	_ = cmd.Flags().MarkHidden("attachments")
+	return cmd
 }

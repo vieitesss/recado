@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vieitesss/recado/internal/attachment"
 	"github.com/vieitesss/recado/internal/launch/catalog"
 	"github.com/vieitesss/recado/internal/launch/harness"
 	"github.com/vieitesss/recado/internal/launch/placement"
@@ -179,13 +180,13 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return errors.New("the brief on stdin is empty; pass it with < brief.md")
 	}
 
-	attachments := []remote.Attachment(nil)
+	attachments := []attachment.Attachment(nil)
 	if len(opts.files) > 0 {
 		launchDir, err := os.Getwd()
 		if err != nil {
 			return fmt.Errorf("cannot resolve launch directory: %w", err)
 		}
-		attachments, err = remote.ReadAttachments(opts.files, launchDir)
+		attachments, err = attachment.Read(opts.files, launchDir)
 		if err != nil {
 			return err
 		}

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vieitesss/recado/internal/attachment"
 	"github.com/vieitesss/recado/internal/launch/recado"
 	"github.com/vieitesss/recado/internal/launch/rex"
 	"github.com/vieitesss/recado/internal/launch/shell"
@@ -89,7 +90,7 @@ func (r *remoteTarget) CheckCaller(ctx context.Context, _ *rex.Client, raw strin
 	return "", fmt.Errorf("recado whoami returned an unusable address: %s", raw)
 }
 
-func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string, attachments []Attachment) (Prepared, error) {
+func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string, attachments []attachment.Attachment) (Prepared, error) {
 	r.branch = name
 
 	homeOut, err := r.runScript(ctx, nil, nil, `printf '%s\n' "$HOME"`)

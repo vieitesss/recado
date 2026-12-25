@@ -39,6 +39,18 @@ type Result struct {
 // recipient's delivery lock, so a turn boundary cannot interleave.
 func (s *Service) Deliver(env envelope.Envelope) (Result, error) {
 	from, to := env.From, env.To
+	if len(env.Attachments) > 0 {
+		if to.Upstream {
+			return Result{}, fmt.Errorf("cannot attach files to a message for Upstream address %s: not supported yet", to)
+		}
+		if to.IsLocal() && hasAttachmentPaths(env.Attachments) {
+			local, err := localAttachments(env.Attachments)
+			if err != nil {
+				return Result{}, err
+			}
+			env.Attachments = local
+		}
+	}
 	if to.Upstream {
 		if !from.IsLocal() {
 			return Result{}, fmt.Errorf("%w for upstream send: %s", ErrNonLocalSender, from)
@@ -69,7 +81,48 @@ func (s *Service) Deliver(env envelope.Envelope) (Result, error) {
 	return s.deliverLocked(env, agent.ID)
 }
 
-func (s *Service) deliverLocked(env envelope.Envelope, id string) (Result, error) {
+func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, err error) {
+	var releaseFiles func()
+	cleanupFiles := false
+	if len(env.Attachments) > 0 && !hasAttachmentPaths(env.Attachments) {
+		unlockFiles, lockErr := s.lockAttachments()
+		if lockErr != nil {
+			return Result{}, lockErr
+		}
+		released := false
+		releaseFiles = func() {
+			if !released {
+				released = true
+				unlockFiles()
+			}
+		}
+		defer releaseFiles()
+		defer func() {
+			if err == nil || !cleanupFiles {
+				return
+			}
+			if cleanupErr := s.cleanupUnstoredAttachments(id, env.ID); cleanupErr != nil {
+				err = errors.Join(err, cleanupErr)
+			}
+		}()
+		if validationErr := ValidateIncomingAttachments(env.Attachments); validationErr != nil {
+			return Result{}, validationErr
+		}
+		existing, found, findErr := s.existingMessage(id, env.ID)
+		if findErr != nil {
+			return Result{}, findErr
+		}
+		if found {
+			env.Attachments = existing.Envelope.Attachments
+		} else {
+			cleanupFiles = true
+			stored, storeErr := s.storeAttachments(id, env.ID, env.Attachments)
+			if storeErr != nil {
+				return Result{}, storeErr
+			}
+			env.Attachments = stored
+		}
+	}
 	agent, err := s.Store.Lookup(id)
 	if err != nil {
 		return Result{}, err
@@ -80,7 +133,11 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (Result, error
 	if err != nil {
 		return Result{}, err
 	}
-	res := Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: store.StateStored}, Gone: !live}
+	cleanupFiles = false
+	if releaseFiles != nil {
+		releaseFiles()
+	}
+	res = Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: store.StateStored}, Gone: !live}
 	if !got.ClaimRecorded {
 		return res, nil
 	}
@@ -125,7 +182,7 @@ func (s *Service) release(id string, msgs []store.Message) (map[string]store.Mes
 
 // Reply answers the message query in from's mailbox. The answer goes to that
 // message's sender, carries its id in reply_to, and copies its meta.
-func (s *Service) Reply(from addr.Address, query, body string) (Result, error) {
+func (s *Service) Reply(from addr.Address, query, body string, attachments ...envelope.Attachment) (Result, error) {
 	if !from.IsLocal() {
 		return Result{}, fmt.Errorf("%w for reply: %s", ErrNonLocalSender, from)
 	}
@@ -139,6 +196,9 @@ func (s *Service) Reply(from addr.Address, query, body string) (Result, error) {
 		return Result{}, err
 	}
 	env.ReplyTo = orig.ID
+	if len(attachments) > 0 {
+		env.Attachments = append([]envelope.Attachment(nil), attachments...)
+	}
 	return s.Deliver(env)
 }
 

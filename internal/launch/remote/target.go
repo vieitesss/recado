@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/vieitesss/recado/internal/attachment"
 	"github.com/vieitesss/recado/internal/launch/rex"
 	"github.com/vieitesss/recado/internal/launch/state"
 )
@@ -31,7 +32,7 @@ type Prepared struct {
 type Target interface {
 	ValidateLocal(skills []string) error
 	CheckCaller(ctx context.Context, rexClient *rex.Client, caller string) (string, error)
-	Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string, attachments []Attachment) (Prepared, error)
+	Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string, attachments []attachment.Attachment) (Prepared, error)
 	RemoteReport(ctx context.Context, store *state.Store, reportName string) (string, error)
 	WritePrompt(ctx context.Context, name, promptText string) (promptPath string, remove func(), err error)
 	Shell() []string
@@ -91,7 +92,7 @@ func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, ca
 	return caller, nil
 }
 
-func (l *localTarget) Prepare(ctx context.Context, _ *rex.Client, _ string, _ []string, _ []Attachment) (Prepared, error) {
+func (l *localTarget) Prepare(ctx context.Context, _ *rex.Client, _ string, _ []string, _ []attachment.Attachment) (Prepared, error) {
 	if err := runLocalWorktreeSetup(ctx, l.localCWD, l.mainDir); err != nil {
 		return Prepared{}, err
 	}
