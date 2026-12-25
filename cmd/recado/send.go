@@ -34,7 +34,7 @@ means this machine; recado://<machine>/<id> sends through a configured machine.
 
 Use --file PATH (repeatable) to attach files. The recipient sees an attached:
 <path> line for each; paths written in TEXT are not attached. Up to 5 MB total
-per message. Replying with --file to an Upstream address is not supported yet.`,
+per message. Attaching files to an Upstream address is not supported yet.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
