@@ -163,6 +163,35 @@ func TestOpenCodePrepareHookReadsDirectory(t *testing.T) {
 	}
 }
 
+func TestOpenCodePrepareHookIgnoresFileCWD(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withFile, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start", CWD: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want store.Agent
+	if withFile.Configure != nil {
+		if err := withFile.Configure(&got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if without.Configure != nil {
+		if err := without.Configure(&want); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got.CWD != want.CWD || got.Name != want.Name {
+		t.Errorf("file cwd configured = cwd %q name %q, want cwd %q name %q without it", got.CWD, got.Name, want.CWD, want.Name)
+	}
+}
+
 func TestOpenCodePrepareHookMovedKeepsSession(t *testing.T) {
 	dir := t.TempDir()
 	plan, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start", CWD: dir, Moved: true})
