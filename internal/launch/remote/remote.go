@@ -381,8 +381,8 @@ func (r *remoteTarget) PromptRead(ctx context.Context, promptPath string) bool {
 }
 
 func (r *remoteTarget) AfterBriefRead(ctx context.Context, rec state.Record) error {
-	if err := recado.Ack(ctx, "recado://"+rec.Host+"/"+rec.Name); err != nil {
-		return fmt.Errorf("relay ack failed: %s; remote window %s (%s) on %s is open", err, rec.Window, rec.Block, rec.Host)
+	if err := recado.OpenReturnRoute(ctx, "recado://"+rec.Host+"/"+rec.Name); err != nil {
+		return fmt.Errorf("relay return route failed: %s; remote window %s (%s) on %s is open", err, rec.Window, rec.Block, rec.Host)
 	}
 	return nil
 }

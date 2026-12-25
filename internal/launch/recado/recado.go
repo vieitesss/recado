@@ -1,4 +1,4 @@
-// Package recado wraps the recado CLI for caller identity, inbox completion, agent idle, and acks.
+// Package recado wraps the recado CLI for caller identity, inbox completion, agent idle, and opening the return route.
 package recado
 
 import (
@@ -139,9 +139,11 @@ func agentIdle(raw []byte, name string) bool {
 	return false
 }
 
-// Ack sends an ack to address and returns the error output's first non-empty line.
-func Ack(ctx context.Context, address string) error {
-	out, err := exec.CommandContext(ctx, "recado", "send", address, "ack").CombinedOutput()
+const returnRouteMessage = "Return route open. This is not a reply to any question. Carry on with your brief."
+
+// OpenReturnRoute sends the message that opens the return route to address and returns the error output's first non-empty line.
+func OpenReturnRoute(ctx context.Context, address string) error {
+	out, err := exec.CommandContext(ctx, "recado", "send", address, returnRouteMessage).CombinedOutput()
 	if err == nil {
 		return nil
 	}

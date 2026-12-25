@@ -1028,20 +1028,20 @@ read _ < %q || true
 		}
 	})
 
-	t.Run("failed ack returns error naming open window", func(t *testing.T) {
+	t.Run("failed return route message returns error naming open window", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		rf.writeFixtureFile("recado-send-fail", "1")
-		_, stderr, code := rf.runInDir(rf.workRepo, "Ack fails.\n",
+		_, stderr, code := rf.runInDir(rf.workRepo, "Return route message fails.\n",
 			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
 		if code == 0 {
 			t.Fatalf("expected non-zero exit")
 		}
-		assertContains(t, stderr, "relay ack failed:")
+		assertContains(t, stderr, "relay return route failed:")
 		assertContains(t, stderr, "win-1")
 		assertContains(t, stderr, "blk-1")
 		rec := rf.onlyRecord()
 		if !rec.BriefRead {
-			t.Errorf("expected BriefRead=true before ack")
+			t.Errorf("expected BriefRead=true before return route message")
 		}
 	})
 }
