@@ -145,10 +145,7 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 	if !got.ClaimRecorded {
 		return res, nil
 	}
-	pushed, rest, err := s.push(agent, h, got.Claimed)
-	if err != nil {
-		return Result{}, err
-	}
+	pushed, rest := s.push(agent, h, got.Claimed)
 	released, err := s.release(id, rest)
 	if err != nil {
 		return Result{}, err
@@ -167,18 +164,18 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 	return res, nil
 }
 
-func (s *Service) push(agent store.Agent, h harness.Harness, msgs []store.Message) (pushed, rest []store.Message, err error) {
+func (s *Service) push(agent store.Agent, h harness.Harness, msgs []store.Message) (pushed, rest []store.Message) {
 	for i, msg := range msgs {
 		text := envelope.Render(msg.Envelope, msg.Short)
 		if err := h.Push(agent, harness.Outgoing{Envelope: msg.Envelope, Text: text}); err != nil {
-			return pushed, msgs[i:], nil
+			return pushed, msgs[i:]
 		}
 		pushed = append(pushed, msg)
-		if err := s.Store.SettleClaim(agent.ID, []string{msg.Envelope.ID}); err != nil {
-			return pushed, msgs[i+1:], err
-		}
+		// A settlement that cannot be written leaves the claim in place: a later
+		// drain may deliver the message again, never lose it.
+		_ = s.Store.SettleClaim(agent.ID, []string{msg.Envelope.ID})
 	}
-	return pushed, nil, nil
+	return pushed, nil
 }
 
 // release returns msgs to stored and reports the state each has now.
@@ -239,10 +236,7 @@ func (s *Service) drainLocked(id string) (drainResult, error) {
 	if !ok || !agent.Live() || (!h.QueuesWhileBusy() && agent.State == store.AgentBusy) {
 		return drainResult{Stored: msgs}, nil
 	}
-	pushed, rest, err := s.push(agent, h, msgs)
-	if err != nil {
-		return drainResult{}, err
-	}
+	pushed, rest := s.push(agent, h, msgs)
 	if _, err := s.release(id, rest); err != nil {
 		return drainResult{}, err
 	}
