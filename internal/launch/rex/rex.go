@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/vieitesss/recado/internal/launch/state"
 )
 
 var blockNotFoundPattern = regexp.MustCompile(`(?i)block target .*not found`)
@@ -157,27 +159,43 @@ func (c *Client) WhoamiSession(ctx context.Context) (string, error) {
 // EnsureSession returns the session_id of the Rex session matching label (or id)
 // on server, creating it in cwd when missing.
 func (c *Client) EnsureSession(ctx context.Context, server, label, cwd string) (string, error) {
+	release, err := state.LockLaunches(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	raw, stderr, err := c.runWithStderr(ctx, server, "ls", "--json")
 	if err != nil {
-		return "", ensureSessionError(label, server, stderr, raw, err)
+		return "", ensureSessionError(server, label, stderr, raw, err)
 	}
-	if sid := findSessionID(raw, label); sid != "" {
+	sid, err := findSessionID(raw, label)
+	if err != nil {
+		return "", fmt.Errorf("%s: cannot parse rex ls --json output %q: %w", sessionErrorPrefix(server, label), strings.TrimSpace(string(raw)), err)
+	}
+	if sid != "" {
 		return sid, nil
 	}
 	created, stderr, err := c.runWithStderr(ctx, server, "new", label, "-c", cwd, "--json")
 	if err != nil {
-		return "", ensureSessionError(label, server, stderr, created, err)
+		return "", ensureSessionError(server, label, stderr, created, err)
 	}
 	var payload struct {
 		SessionID string `json:"session_id"`
 	}
 	if err := json.Unmarshal(created, &payload); err != nil || payload.SessionID == "" {
-		return "", fmt.Errorf("cannot find or create the remote Rex session '%s' on %s", label, server)
+		return "", errors.New(sessionErrorPrefix(server, label))
 	}
 	return payload.SessionID, nil
 }
 
-func ensureSessionError(label, server, stderr string, stdout []byte, err error) error {
+func sessionErrorPrefix(server, label string) string {
+	if server == "local" {
+		return fmt.Sprintf("cannot find or create the local Rex session '%s'", label)
+	}
+	return fmt.Sprintf("cannot find or create the remote Rex session '%s' on %s", label, server)
+}
+
+func ensureSessionError(server, label, stderr string, stdout []byte, err error) error {
 	detail := strings.TrimSpace(stderr)
 	if detail == "" {
 		detail = strings.TrimSpace(string(stdout))
@@ -185,25 +203,28 @@ func ensureSessionError(label, server, stderr string, stdout []byte, err error) 
 	if detail == "" {
 		detail = err.Error()
 	}
-	return fmt.Errorf("cannot find or create the remote Rex session '%s' on %s: %s", label, server, detail)
+	return fmt.Errorf("%s: %s", sessionErrorPrefix(server, label), detail)
 }
 
-func findSessionID(raw []byte, label string) string {
+func findSessionID(raw []byte, label string) (string, error) {
 	var payload struct {
-		Sessions []struct {
+		Sessions *[]struct {
 			Label     string `json:"label"`
 			SessionID string `json:"session_id"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return ""
+		return "", err
 	}
-	for _, s := range payload.Sessions {
+	if payload.Sessions == nil {
+		return "", errors.New(`missing "sessions" list`)
+	}
+	for _, s := range *payload.Sessions {
 		if s.Label == label {
-			return s.SessionID
+			return s.SessionID, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // WindowNew opens a detached Rex window and returns its window_id and first block_id.

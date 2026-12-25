@@ -42,7 +42,7 @@ of recado's delivery path: recovery and debugging, never the normal path.
 				return err
 			}
 			msgs, err := st.Mailbox(target.Agent, store.MailboxOptions{
-				Meta: meta, ExcludeRead: !all, Claim: !peek,
+				Meta: meta, ExcludeRead: !all, Claim: !peek, HandOver: !peek,
 			})
 			if err != nil {
 				return err

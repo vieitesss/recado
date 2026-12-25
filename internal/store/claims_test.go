@@ -56,11 +56,13 @@ func TestMailboxClaimsStoredOnce(t *testing.T) {
 		t.Fatalf("receipts = %d lines, want 3", len(receipts))
 	}
 	for i, want := range []string{ulidA, ulidB, ulidC} {
-		if receipts[i]["id"] != want || receipts[i]["state"] != string(StateQueued) {
-			t.Errorf("receipt %d = %v, want id %s state %s", i, receipts[i], want, StateQueued)
+		if receipts[i]["id"] != want || receipts[i]["state"] != string(StateQueued) || receipts[i]["claimed"] != true {
+			t.Errorf("receipt %d = %v, want id %s state %s claimed", i, receipts[i], want, StateQueued)
 		}
-		if _, err := envelope.ParseTime(receipts[i]["ts"]); err != nil {
-			t.Errorf("receipt %d ts %q: %v", i, receipts[i]["ts"], err)
+		if ts, ok := receipts[i]["ts"].(string); !ok {
+			t.Errorf("receipt %d ts %v is not a string", i, receipts[i]["ts"])
+		} else if _, err := envelope.ParseTime(ts); err != nil {
+			t.Errorf("receipt %d ts %q: %v", i, ts, err)
 		}
 	}
 }
@@ -114,6 +116,9 @@ func TestMarkQueuedRead(t *testing.T) {
 	if _, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.MarkHandedOver("sub-1", []string{ulidA, ulidB}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.MarkQueuedRead("sub-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +129,30 @@ func TestMarkQueuedRead(t *testing.T) {
 	for _, m := range msgs {
 		if m.State != StateRead {
 			t.Errorf("%s state = %q, want %q", m.Envelope.ID, m.State, StateRead)
+		}
+	}
+}
+
+func TestMarkQueuedReadReturnsClaimedToStored(t *testing.T) {
+	s, _ := open(t)
+	for _, id := range []string{ulidA, ulidB} {
+		if err := appendTo(s, "sub-1", message(id, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkQueuedRead("sub-1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.State != StateStored {
+			t.Errorf("%s state = %q, want %q: a claim is not a handover", m.Envelope.ID, m.State, StateStored)
 		}
 	}
 }
@@ -239,6 +268,176 @@ func TestAppendReceiptRepairsATornTrailingRecord(t *testing.T) {
 	}
 }
 
+func TestCurrentReleaseQueuedReceiptCountsAsHandedOver(t *testing.T) {
+	s, _ := open(t)
+	if err := appendTo(s, "sub-1", message(ulidA, "first")); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"id":"` + ulidA + `","state":"queued","ts":"2026-12-25T22:23:45.044Z"}` + "\n"
+	if err := os.WriteFile(s.receiptsPath("sub-1"), []byte(legacy), FileMode); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].State != StateQueued || msgs[0].claimed {
+		t.Fatalf("legacy queued receipt = %+v, want handed-over queued without claimed", msgs)
+	}
+	claimable, err := s.Mailbox("sub-1", MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 0 {
+		t.Fatalf("claimable = %+v, want none: a legacy queued receipt was already handed over", claimable)
+	}
+	if err := s.MarkQueuedRead("sub-1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err = s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].State != StateRead {
+		t.Fatalf("after turn start = %+v, want legacy queued read", msgs)
+	}
+}
+
+func TestClaimableOnlyIncludesClaimedButNotHandedOver(t *testing.T) {
+	s, _ := open(t)
+	for _, id := range []string{ulidA, ulidB} {
+		if err := appendTo(s, "sub-1", message(id, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkHandedOver("sub-1", []string{ulidA}); err != nil {
+		t.Fatal(err)
+	}
+	claimable, err := s.Mailbox("sub-1", MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 1 || claimable[0].Envelope.ID != ulidB {
+		t.Fatalf("claimable = %+v, want only the still-claimed message %s", claimable, ulidB)
+	}
+}
+
+func TestFailedSettlementKeepsTheClaimForAnotherDelivery(t *testing.T) {
+	s, _ := open(t)
+	if err := appendTo(s, "sub-1", message(ulidA, "first")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.write = func(f *os.File, data []byte) (int, error) {
+		return 0, errors.New("disk full")
+	}
+	if err := s.SettleClaim("sub-1", []string{ulidA}); err == nil {
+		t.Fatal("SettleClaim succeeded with receipt writes failing")
+	}
+	s.write = nil
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].State != StateQueued || !msgs[0].claimed {
+		t.Fatalf("after failed settlement = %+v, want still claimed queued", msgs)
+	}
+	claimable, err := s.Mailbox("sub-1", MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 1 || claimable[0].Envelope.ID != ulidA {
+		t.Fatalf("claimable after failed settlement = %+v, want %s: a repeat is not a loss", claimable, ulidA)
+	}
+	if err := s.SettleClaim("sub-1", []string{ulidA}); err != nil {
+		t.Fatal(err)
+	}
+	claimable, err = s.Mailbox("sub-1", MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 0 {
+		t.Fatalf("claimable after settlement = %+v, want none", claimable)
+	}
+}
+
+func TestMailboxHandOverClaimWritesPlainQueued(t *testing.T) {
+	s, _ := open(t)
+	if err := appendTo(s, "sub-1", message(ulidA, "inbox")); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true, HandOver: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].State != StateQueued || msgs[0].claimed {
+		t.Fatalf("handover claim = %+v, want plain queued", msgs)
+	}
+	receipts := readReceipts(t, s, "sub-1")
+	if len(receipts) != 1 || receipts[0]["state"] != string(StateQueued) {
+		t.Fatalf("receipts = %+v, want one queued receipt", receipts)
+	}
+	if _, ok := receipts[0]["claimed"]; ok {
+		t.Fatalf("handover receipt = %+v, want no claimed field", receipts[0])
+	}
+	claimable, err := s.Mailbox("sub-1", MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 0 {
+		t.Fatalf("claimable = %+v, want none after handover claim", claimable)
+	}
+	if err := s.MarkQueuedRead("sub-1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err = s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].State != StateRead {
+		t.Fatalf("after turn start = %+v, want read", msgs)
+	}
+}
+
+func TestMarkReadFailureKeepsClaimForLaterTurn(t *testing.T) {
+	s, _ := open(t)
+	if err := appendTo(s, "sub-1", message(ulidA, "held")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.write = func(f *os.File, data []byte) (int, error) {
+		return 0, errors.New("disk full")
+	}
+	if err := s.MarkRead("sub-1", []string{ulidA}); err == nil {
+		t.Fatal("MarkRead succeeded with receipt writes failing")
+	}
+	s.write = nil
+	claimable, err := s.Mailbox("sub-1", MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 1 || claimable[0].Envelope.ID != ulidA {
+		t.Fatalf("claimable after failed held read = %+v, want %s", claimable, ulidA)
+	}
+	if err := s.MarkQueuedRead("sub-1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].State != StateStored {
+		t.Fatalf("after turn start = %+v, want stored for a later turn", msgs)
+	}
+}
+
 func failAfterFileWrites(t *testing.T, s *Store, n int) (restore func()) {
 	t.Helper()
 	written := 0
@@ -270,15 +469,15 @@ func failAfterFileWrites(t *testing.T, s *Store, n int) (restore func()) {
 	return restore
 }
 
-func readReceipts(t *testing.T, s *Store, id string) []map[string]string {
+func readReceipts(t *testing.T, s *Store, id string) []map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(s.receiptsPath(id))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []map[string]string
+	var out []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		var r map[string]string
+		var r map[string]any
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			t.Fatalf("receipt line %q: %v", line, err)
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/vieitesss/recado/internal/envelope"
@@ -113,12 +114,16 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		_, _ = s.release(id, drained.Stored)
 		return err
 	}
-	if plan.TurnEnd == harness.TurnEndHold && len(drained.Stored) > 0 {
+	if len(drained.Stored) > 0 {
 		ids := make([]string, len(drained.Stored))
 		for i, msg := range drained.Stored {
 			ids[i] = msg.Envelope.ID
 		}
-		if err := s.Store.MarkRead(id, ids); err != nil {
+		if plan.TurnEnd == harness.TurnEndHold {
+			if err := s.Store.MarkRead(id, ids); err != nil {
+				return err
+			}
+		} else if err := s.Store.MarkHandedOver(id, ids); err != nil {
 			return err
 		}
 	}
@@ -140,6 +145,9 @@ type hookDecision struct {
 // decision, which includes a failed Claude Code turn: that one has nothing to
 // hand over and prints nothing.
 func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
+	if len(drained.Stored) > 0 && isNullDevice(out) {
+		return errors.New("hook stdout is the null device: messages cannot be handed over")
+	}
 	if plan.Response.StopDecision != "" && (plan.TurnEnd == harness.TurnEndHold || plan.Response.NonStop == "") {
 		return writeStopDecision(out, plan.Response, drained.Stored)
 	}
@@ -152,6 +160,25 @@ func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult
 func writeResponseLine(w io.Writer, response string) error {
 	_, err := fmt.Fprintln(w, response)
 	return err
+}
+
+// isNullDevice reports whether w is /dev/null, where Go puts a process's
+// stdout when it starts with fd 1 closed: writes appear to succeed but no
+// harness ever sees the hook response.
+func isNullDevice(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(info, null)
 }
 
 func writeStopDecision(w io.Writer, response harness.HookResponse, stored []store.Message) error {
