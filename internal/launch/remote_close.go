@@ -54,6 +54,9 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 				return fmt.Errorf("could not delete remote branch %s on %s: %v; branch left, kept record %s%s", rec.Name, rec.Host, err, statePath, closeRetryHint(rec.Name, err))
 			}
 		}
+		if err := removeRemoteFiles(ctx, errOut, conn, rec, statePath); err != nil {
+			return err
+		}
 		if err := state.RemoveFile(statePath); err != nil {
 			return err
 		}
@@ -129,6 +132,9 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		return fmt.Errorf("could not remove remote worktree %s or branch %s on %s: %v; kept record %s%s",
 			rec.CWD, rec.Name, rec.Host, err, statePath, closeRetryHint(rec.Name, err))
 	}
+	if err := removeRemoteFiles(ctx, errOut, conn, rec, statePath); err != nil {
+		return err
+	}
 	if err := state.RemoveFile(statePath); err != nil {
 		return err
 	}
@@ -137,6 +143,17 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 	} else {
 		fmt.Fprintf(errOut, "[subagent] removed remote worktree %s on %s (branch %s was already gone)\n", rec.CWD, rec.Host, rec.Name)
 	}
+	return nil
+}
+
+func removeRemoteFiles(ctx context.Context, errOut io.Writer, conn remote.Conn, rec state.Record, statePath string) error {
+	if rec.RemoteFiles == "" || rec.Name == "" {
+		return nil
+	}
+	if err := conn.DeleteAttachments(ctx, rec.RemoteFiles, rec.Name); err != nil {
+		return fmt.Errorf("could not delete copied files %s on %s: %v; kept record %s", rec.RemoteFiles, rec.Host, err, statePath)
+	}
+	fmt.Fprintf(errOut, "[subagent] removed copied files %s on %s\n", rec.RemoteFiles, rec.Host)
 	return nil
 }
 

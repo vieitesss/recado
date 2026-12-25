@@ -35,8 +35,10 @@ type remoteTarget struct {
 	remoteRepo      string
 	remoteWT        string
 	branch          string
+	filesDir        string
 	createdBranch   bool
 	createdWorktree bool
+	createdFiles    bool
 }
 
 func (r *remoteTarget) ValidateLocal(_ []string) error {
@@ -87,7 +89,7 @@ func (r *remoteTarget) CheckCaller(ctx context.Context, _ *rex.Client, raw strin
 	return "", fmt.Errorf("recado whoami returned an unusable address: %s", raw)
 }
 
-func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string) (Prepared, error) {
+func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string, attachments []Attachment) (Prepared, error) {
 	r.branch = name
 
 	homeOut, err := r.runScript(ctx, nil, nil, `printf '%s\n' "$HOME"`)
@@ -105,6 +107,10 @@ func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name 
 	if err := r.prepareRepoAndWorktree(ctx, name); err != nil {
 		return Prepared{}, err
 	}
+	placed, filesDir, err := r.copyAttachments(ctx, name, attachments)
+	if err != nil {
+		return Prepared{}, err
+	}
 	if err := r.runMiseAndSetup(ctx); err != nil {
 		return Prepared{}, err
 	}
@@ -117,10 +123,12 @@ func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name 
 		return Prepared{}, err
 	}
 	return Prepared{
-		CWD:     r.remoteWT,
-		Main:    r.localMain,
-		Skills:  skillsText,
-		Session: session,
+		CWD:            r.remoteWT,
+		Main:           r.localMain,
+		Skills:         skillsText,
+		Session:        session,
+		Attachments:    placed,
+		AttachmentsDir: filesDir,
 	}, nil
 }
 
@@ -372,16 +380,26 @@ func (r *remoteTarget) AfterBriefRead(ctx context.Context, rec state.Record) err
 }
 
 func (r *remoteTarget) KeptPromptNote(promptPath string) string {
-	return fmt.Sprintf("prompt file kept on %s at %s; kept remote worktree %s and branch %s", r.host, promptPath, r.remoteWT, r.branch)
+	kept := fmt.Sprintf("prompt file kept on %s at %s; kept remote worktree %s and branch %s", r.host, promptPath, r.remoteWT, r.branch)
+	if r.filesDir != "" {
+		kept += fmt.Sprintf(" and copied files %s", r.filesDir)
+	}
+	return kept
 }
 
 func (r *remoteTarget) Cleanup() error {
-	if !r.createdWorktree && !r.createdBranch {
+	if !r.createdWorktree && !r.createdBranch && !r.createdFiles {
 		return nil
 	}
 	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var left []string
+	if r.createdFiles {
+		if err := r.DeleteAttachments(bgCtx, r.filesDir, r.branch); err != nil {
+			left = append(left, fmt.Sprintf("copied files %s", r.filesDir))
+		}
+		r.createdFiles = false
+	}
 	if r.createdWorktree {
 		if _, err := r.runScript(bgCtx, nil, []string{r.remoteRepo, r.remoteWT},
 			`git -C "$1" worktree remove --force "$2" >/dev/null 2>&1 || { rm -rf "$2" && git -C "$1" worktree prune >/dev/null 2>&1; }`); err != nil {
