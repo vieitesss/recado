@@ -455,6 +455,32 @@ func TestNestedWhoamiUsesTheInnermostHarness(t *testing.T) {
 	}
 }
 
+func TestWhitespaceCodexVariablesAreNotNestedCodex(t *testing.T) {
+	for _, codexVar := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+		t.Run(codexVar, func(t *testing.T) {
+			a, _ := newForeignApp(t)
+			t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+			t.Setenv("RECADO_ADDR", "launched-sub")
+			t.Setenv("RECADO_MANAGER", "recado://local/mgr")
+			t.Setenv(codexVar, "   ")
+
+			mustExec(t, a, `{"session_id":"payload-1234"}`, "hook", "agy", "session-start")
+
+			st, err := a.store()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.Lookup("launched-sub")
+			if err != nil {
+				t.Fatalf("the agy hook registered no launched-sub agent: %v", err)
+			}
+			if got.LaunchedBy != "recado://local/mgr" {
+				t.Errorf("launched_by = %q, want recado://local/mgr", got.LaunchedBy)
+			}
+		})
+	}
+}
+
 func TestHookRefusesAnotherHarnessLiveAgent(t *testing.T) {
 	a, _ := newForeignApp(t)
 	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))

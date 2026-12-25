@@ -171,6 +171,10 @@ func TestIdentityLaunchedBy(t *testing.T) {
 		{"empty manager records nothing", []string{"RECADO_ADDR=worker", "RECADO_MANAGER="}, false, ""},
 		{"a hook started from inside a codex session records no creator", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_THREAD_ID=" + identityCodex}, false, ""},
 		{"a settings harness hook with a codex variable records no creator even when launched", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=parent", "RECADO_MANAGER=recado://local/manager", "CODEX_SESSION_ID=" + identityCodex}, true, ""},
+		{"whitespace CODEX_THREAD_ID still records the manager", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_THREAD_ID=   "}, false, "recado://local/manager"},
+		{"whitespace CODEX_SESSION_ID still records the manager", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_SESSION_ID=   "}, false, "recado://local/manager"},
+		{"non-blank invalid CODEX_THREAD_ID still counts as set", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_THREAD_ID=!!!"}, false, ""},
+		{"non-blank invalid CODEX_SESSION_ID still counts as set", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_SESSION_ID=!!!"}, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := (Identity{Harnesses: Default(), Env: tc.env}).LaunchedBy(tc.launched)
@@ -352,6 +356,47 @@ func TestIdentityHookAgent(t *testing.T) {
 			h:    codex,
 			env:  []string{"RECADO_ADDR=worker"},
 			want: "worker",
+		},
+		{
+			name: "whitespace CODEX_THREAD_ID leaves a settings hook the launcher address",
+			h:    agy,
+			env:  []string{"RECADO_ADDR=launched-sub", "CODEX_THREAD_ID=   "},
+			want: "launched-sub",
+		},
+		{
+			name: "whitespace CODEX_SESSION_ID leaves a settings hook the launcher address",
+			h:    agy,
+			env:  []string{"RECADO_ADDR=launched-sub", "CODEX_SESSION_ID=   "},
+			want: "launched-sub",
+		},
+		{
+			name: "whitespace CODEX_THREAD_ID leaves a codex hook the launcher address",
+			h:    codex,
+			env:  []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=   "},
+			want: "worker",
+		},
+		{
+			name: "whitespace CODEX_SESSION_ID leaves a codex hook the launcher address",
+			h:    codex,
+			env:  []string{"RECADO_ADDR=worker", "CODEX_SESSION_ID=   "},
+			want: "worker",
+		},
+		{
+			name: "valid CODEX_SESSION_ID still counts when CODEX_THREAD_ID is blank",
+			h:    codex,
+			env: []string{
+				"RECADO_ADDR=worker", "CODEX_THREAD_ID=   ",
+				"CODEX_SESSION_ID=01a2231d-2d78-7922-9df2-27c155547f35",
+			},
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
+		},
+		{
+			name:     "invalid non-blank CODEX_THREAD_ID still makes a codex hook nested",
+			h:        codex,
+			env:      []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=!!!"},
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
 		},
 		{
 			name:     "nested codex hook ignores the launcher address and uses the payload",
