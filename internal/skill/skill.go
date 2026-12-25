@@ -24,7 +24,7 @@ var Guide string
 //go:embed subagents.md
 var SubagentsGuide string
 
-const stubVersion = "4"
+const stubVersion = "3"
 
 const stubMarker = "recado-stub:"
 
