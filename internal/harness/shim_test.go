@@ -25,7 +25,29 @@ func requireNode(t *testing.T) string {
 	if err != nil {
 		t.Skip("node is not on PATH: the shim tests run the installed shim with it")
 	}
-	return node
+	out, err := exec.Command(node, "-p", "process.execPath").Output()
+	if err != nil {
+		t.Fatalf("node at %s cannot report its own path: %v", node, err)
+	}
+	real := strings.TrimSpace(string(out))
+	if real == "" {
+		t.Fatalf("node at %s reported no path", node)
+	}
+	return real
+}
+
+func TestRequireNodeResolvesAShimToTheRealNode(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real-node")
+	script := "#!/bin/sh\ncase \"$*\" in\n  \"-p process.execPath\") echo '" + real + "' ;;\n  *) echo 'node is not a valid shim' >&2; exit 1 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "node"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	if got := requireNode(t); got != real {
+		t.Errorf("requireNode = %q, want %q, the path node reports", got, real)
+	}
 }
 
 func fakeRecado(t *testing.T) string {

@@ -11,6 +11,15 @@ import (
 	"testing"
 )
 
+func truePath(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func commitFile(t *testing.T, dir, name, content, message string) string {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
@@ -130,7 +139,7 @@ func TestCheckLocalEvidenceAndPassingGate(t *testing.T) {
 	writeReport(t, rec.Report, lines...)
 	f.seedRecord("", rec)
 
-	stdout, stderr, code := f.run("check", rec.Name, "--", "/bin/true")
+	stdout, stderr, code := f.run("check", rec.Name, "--", truePath(t))
 	if code != 0 {
 		t.Fatalf("check exit = %d, want 0; stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
 	}
@@ -376,7 +385,7 @@ func TestCheckRemoteFetchesAndPrintsEvidence(t *testing.T) {
 	tip := commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote-work.txt", "remote work\n")
 	writeRemoteReport(t, rec.RemoteReport, "Remote report body\n")
 
-	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", "/bin/true")
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", truePath(t))
 	if code != 0 {
 		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
 	}
@@ -969,7 +978,7 @@ exec /bin/sh -c "$*"`
 		rec := rf.onlyRecord()
 		writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
 
-		stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", "/bin/true")
+		stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", truePath(t))
 		if code != 0 {
 			t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
 		}
@@ -1138,7 +1147,7 @@ func TestCheckRemoteGateLeavesNoHostTempFiles(t *testing.T) {
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
 		writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
-		stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", "/bin/true")
+		stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", truePath(t))
 		if code != 0 {
 			t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
 		}
