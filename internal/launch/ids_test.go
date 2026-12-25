@@ -8,6 +8,18 @@ import (
 	"testing"
 )
 
+func TestLaunchHelpDocumentsAgentIDFormat(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.run("launch", "--help")
+	if code != 0 {
+		t.Fatalf("launch --help exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	assertContains(t, stdout, "subagent-<stage>-<suffix>")
+	assertContains(t, stdout, "subagent-adhoc-<suffix>")
+	assertContains(t, stdout, "6 random lowercase letters or digits")
+	assertNotContains(t, stdout, "<pid>")
+}
+
 func TestLaunchAgentIDsAreRandomAndValid(t *testing.T) {
 	f := newFixture(t)
 	idPattern := regexp.MustCompile(`^subagent-(build|adhoc)-[a-z0-9]{6}$`)
