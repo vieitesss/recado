@@ -3,6 +3,7 @@ package tui
 import (
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/vieitesss/recado/internal/agents"
 )
@@ -217,6 +218,42 @@ func TestRowsHarnessAbbreviations(t *testing.T) {
 		rows := BuildRows([]agents.Agent{a}, testNow, "/home")
 		if got := rows[0].Harness; got != want {
 			t.Errorf("harness %q shows %q, want %q", harness, got, want)
+		}
+	}
+}
+
+func TestRowsSanitizeControlCharacters(t *testing.T) {
+	a := liveAgent("a", "/tmp/dir\nFAKE_ROW", "idle", 1)
+	a.Model = "mod\nLINE2"
+	a.Harness = "pi\t\x1b[31m"
+	b := liveAgent("b", "/tmp/a\tb\tc", "busy\x1b[0m", 1)
+	c := liveAgent("c", "/tmp/\x1b[31mRED\x1b[0m/dir", "idle", 1)
+	d := liveAgent("d", "/tmp/\x1b]0;title\aX", "idle", 1)
+	e := liveAgent("e", "/tmp/\u009b31mY\u009b0m", "idle", 1)
+
+	rows := BuildRows([]agents.Agent{a, b, c, d, e}, testNow, "/home")
+	if r := rowByID(t, rows, "a"); r.Dir != "/tmp/dir FAKE_ROW" || r.Model != "mod LINE2" || r.Harness != "pi" {
+		t.Errorf("a = %+v, want control characters gone", r)
+	}
+	if r := rowByID(t, rows, "b"); r.Dir != "/tmp/a b c" || r.State != "busy" {
+		t.Errorf("b = %+v, want tab as space and escape gone", r)
+	}
+	if r := rowByID(t, rows, "c"); r.Dir != "/tmp/RED/dir" {
+		t.Errorf("c = %+v, want escape sequence gone", r)
+	}
+	if r := rowByID(t, rows, "d"); r.Dir != "/tmp/X" {
+		t.Errorf("d = %+v, want OSC sequence gone", r)
+	}
+	if r := rowByID(t, rows, "e"); r.Dir != "/tmp/Y" {
+		t.Errorf("e = %+v, want C1 CSI sequence gone", r)
+	}
+	for _, r := range rows {
+		for _, s := range []string{r.State, r.Dir, r.Harness, r.Model, r.Age} {
+			for _, ch := range s {
+				if !unicode.IsPrint(ch) {
+					t.Errorf("row %s has unprintable %q in %q", r.ID, ch, s)
+				}
+			}
 		}
 	}
 }

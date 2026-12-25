@@ -98,6 +98,31 @@ func TestViewNotesDamagedEntriesOnOneLine(t *testing.T) {
 	}
 }
 
+func TestViewKeepsEachAgentOnOneLine(t *testing.T) {
+	a := liveAgent("one", "/home/me/dir\nFAKE_ROW", "idle", 1)
+	a.Model = "mod\nLINE2"
+	a.Harness = "pi\x1b[31m"
+	m := testModel(fixedSource([]agents.Agent{a}, []error{errors.New("bad\n\x1b[31mentry")}))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+	loadOnce(t, m)
+	content := viewText(m)
+	lines := strings.Split(content, "\n")
+	if len(lines) != 10 {
+		t.Fatalf("rendered %d lines, want 10:\n%s", len(lines), content)
+	}
+	if strings.Contains(content, "31m") {
+		t.Errorf("view still carries an injected escape sequence:\n%q", content)
+	}
+	for _, want := range []string{"~/dir FAKE_ROW", "mod LINE2", "damaged registry entry left out: bad entry"} {
+		if !strings.Contains(content, want) {
+			t.Errorf("view missing %q:\n%s", want, content)
+		}
+	}
+	if !strings.HasSuffix(content, keysLine) {
+		t.Errorf("key line pushed off the view:\n%s", content)
+	}
+}
+
 func TestFailedReadKeepsLastRowsAndShowsErrorOnOneLine(t *testing.T) {
 	a := liveAgent("one", "/home/me/dotfiles", "idle", 3)
 	calls := 0
