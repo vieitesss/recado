@@ -27,7 +27,7 @@ func (a *app) newUpdateCmd() *cobra.Command {
 		Aliases: []string{"upgrade"},
 		Short:   "Install the latest recado and refresh its skill and shims",
 		Long: `Install the latest recado over the running binary, then run "recado skill setup"
-with the new binary, so the skill stubs, shims and hooks match it. Setup also
+with the new binary, so the skill stubs and shims match it. Setup also
 restarts every running relay of this state directory with that binary, after
 any push it has in progress. A relay it cannot stop is left running, with a
 warning that says how to stop it. Setup also ends every running Outbox follow
