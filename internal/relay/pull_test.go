@@ -73,7 +73,7 @@ func newPullRig(t *testing.T) *pullRig {
 func (rig *pullRig) pull(t *testing.T, at time.Time) (bool, error) {
 	t.Helper()
 	var wire bytes.Buffer
-	_, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, []string{"host"}, true, true, true)
+	_, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, []string{"host"}, true, true, true, true)
 	if err != nil && !errors.Is(err, store.ErrOutboxCursorRefused) {
 		t.Fatal(err)
 	}

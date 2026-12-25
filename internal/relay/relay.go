@@ -421,10 +421,9 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		return false, false, err
 	}
 	consumer := store.OutboxConsumer{
-		Cursor:         &p.cursor,
-		OutboxID:       outboxID,
-		DecodeEnvelope: decodePulledEnvelope,
-		SaveOutboxID:   func(id string) error { return writeOutboxID(p.base, id) },
+		Cursor:       &p.cursor,
+		OutboxID:     outboxID,
+		SaveOutboxID: func(id string) error { return writeOutboxID(p.base, id) },
 		Deliver: func(env envelope.Envelope) error {
 			file, err := p.dealt.holder(p.svc.Store, p.base+".undeliverable", env.ID, p.log, p.now())
 			if err != nil {
@@ -466,6 +465,12 @@ func (p *puller) deliver(names []string, env envelope.Envelope) error {
 	}
 	if !env.To.Upstream || !slices.Contains(names, env.To.Machine) {
 		return fmt.Errorf("invalid upstream recipient %q", env.To)
+	}
+	if len(env.Attachments) > 0 {
+		if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
+			env.Attachments = nil
+			env.Body = envelope.AttachmentsRejected(env.Body, err.Error())
+		}
 	}
 	env.From = addr.Address{Machine: p.machine, Agent: env.From.Agent}
 	// Resolved here, to know whose mailbox to look in when the delivery fails.

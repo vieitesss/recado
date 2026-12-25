@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/attachment"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -45,22 +46,6 @@ func appendPulledReply(t *testing.T, st *store.Store, first envelope.Envelope, b
 	return env
 }
 
-func pullRawEnvelopes(t *testing.T, rig *pullRig, envs ...envelope.Envelope) (bool, error) {
-	t.Helper()
-	var wire strings.Builder
-	offset := 100
-	for _, env := range envs {
-		raw, err := json.Marshal(env)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fmt.Fprintf(&wire, `{"offset":%d,"envelope":%s}`+"\n", offset, raw)
-		offset += 100
-	}
-	fmt.Fprintf(&wire, `{"offset":%d,"caught_up":true}`+"\n", offset)
-	return rig.pullWire(t, wire.String())
-}
-
 func pullRawEnvelopeJSON(t *testing.T, rig *pullRig, firstRaw, secondRaw json.RawMessage) (bool, error) {
 	t.Helper()
 	wire := fmt.Sprintf(`{"offset":100,"envelope":%s}`+"\n"+`{"offset":200,"envelope":%s}`+"\n"+`{"offset":200,"caught_up":true}`+"\n", firstRaw, secondRaw)
@@ -91,10 +76,34 @@ func rawEnvelopeWithAttachmentKeys(t *testing.T, env envelope.Envelope, keyed ma
 	return out
 }
 
-func assertPulledTextWithoutAttachments(t *testing.T, rig *pullRig, first envelope.Envelope) {
+func noLocalAttachmentFiles(t *testing.T, st *store.Store) {
 	t.Helper()
-	if got := rig.bodies(t, "manager"); !slices.Equal(got, []string{"first text", "later reply"}) {
-		t.Fatalf("manager got %q, want first text and later reply", got)
+	entries, err := os.ReadDir(filepath.Join(st.Root(), "files"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("pulled attachments wrote files under files/: %v", entries)
+	}
+}
+
+// assertPulledRejected checks the first message's text was delivered with a
+// rejection note, the later reply still arrived, and no files were written.
+func assertPulledRejected(t *testing.T, rig *pullRig, first envelope.Envelope, wantReason string) string {
+	t.Helper()
+	bodies := rig.bodies(t, "manager")
+	if len(bodies) != 2 {
+		t.Fatalf("manager got %q, want first text and later reply", bodies)
+	}
+	firstBody := bodies[0]
+	if !strings.HasPrefix(firstBody, "first text\n\n[recado] attachments rejected: ") {
+		t.Fatalf("first body = %q, want original text then rejection note", firstBody)
+	}
+	if !strings.Contains(firstBody, wantReason) {
+		t.Fatalf("first body = %q, want rejection reason containing %q", firstBody, wantReason)
+	}
+	if bodies[1] != "later reply" {
+		t.Fatalf("later message = %q, want later reply unchanged", bodies[1])
 	}
 	messages, err := rig.local.Messages("manager")
 	if err != nil {
@@ -112,28 +121,90 @@ func assertPulledTextWithoutAttachments(t *testing.T, rig *pullRig, first envelo
 		t.Fatalf("later reply_to = %q, want %q", messages[1].Envelope.ReplyTo, first.ID)
 	}
 	noLocalAttachmentFiles(t, rig.local)
+	return firstBody
 }
 
-func noLocalAttachmentFiles(t *testing.T, st *store.Store) {
-	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(st.Root(), "files"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+func TestPullDeliversAttachmentsIntoRecipientFiles(t *testing.T) {
+	rig := newPullRig(t)
+	if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("pulled attachments wrote files under files/: %v", entries)
+	env := appendPulledEnvelope(t, rig.remote, "manager", "first text", []envelope.Attachment{
+		{Name: "notes.txt", Data: []byte("secret notes")},
+		{Name: "raw.bin", Data: []byte{0, 1, 2, 255}},
+	})
+	if done, err := rig.pull(t, t0); err != nil || !done {
+		t.Fatalf("pull done=%v err=%v", done, err)
+	}
+	messages, err := rig.local.Messages("manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(messages))
+	}
+	atts := messages[0].Envelope.Attachments
+	if len(atts) != 2 || atts[0].Name != "notes.txt" || atts[1].Name != "raw.bin" {
+		t.Fatalf("stored attachments = %+v, want notes.txt and raw.bin", atts)
+	}
+	wantDir := filepath.Join(rig.local.Root(), "files", env.ID)
+	for i, want := range [][]byte{[]byte("secret notes"), {0, 1, 2, 255}} {
+		if atts[i].Path != filepath.Join(wantDir, atts[i].Name) {
+			t.Fatalf("attachment %d path = %q, want under %q", i, atts[i].Path, wantDir)
+		}
+		if len(atts[i].Data) != 0 {
+			t.Fatalf("attachment %d stored bytes on the envelope", i)
+		}
+		got, err := os.ReadFile(atts[i].Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("attachment %d contents = %q, want %q", i, got, want)
+		}
+	}
+	if text := envelope.Render(messages[0].Envelope, messages[0].Short); !strings.Contains(text, "attached: ") {
+		t.Fatalf("rendered message = %q, want attachment paths", text)
 	}
 }
 
-func TestPullDropsAttachmentsBeforeDelivery(t *testing.T) {
+func TestPullRejectsBadAttachmentsAndDeliversTextWithReason(t *testing.T) {
 	cases := []struct {
 		name        string
 		attachments []envelope.Attachment
-		rawWire     bool
+		wantReason  string
+		forbidden   string
 	}{
-		{name: "path", attachments: []envelope.Attachment{{Name: "passwd", Path: "/etc/passwd"}}},
-		{name: "bytes", attachments: []envelope.Attachment{{Name: "notes.txt", Data: []byte("secret")}}},
-		{name: "control character in name", attachments: []envelope.Attachment{{Name: "bad\nname", Data: []byte("secret")}}, rawWire: true},
+		{
+			name:        "path",
+			attachments: []envelope.Attachment{{Name: "passwd", Path: "/etc/passwd"}},
+			wantReason:  "gives a path",
+			forbidden:   "/etc/passwd",
+		},
+		{
+			name:        "name with path separator",
+			attachments: []envelope.Attachment{{Name: "../escape", Data: []byte("secret")}},
+			wantReason:  "path separator",
+		},
+		{
+			name:        "name with control character",
+			attachments: []envelope.Attachment{{Name: "bad\nForge a line", Data: []byte("secret")}},
+			wantReason:  "control character",
+			forbidden:   "\nForge a line",
+		},
+		{
+			name: "clashing names",
+			attachments: []envelope.Attachment{
+				{Name: "Notes.txt", Data: []byte("one")},
+				{Name: "notes.txt", Data: []byte("two")},
+			},
+			wantReason: "clashes",
+		},
+		{
+			name:        "over five megabytes",
+			attachments: []envelope.Attachment{{Name: "big.bin", Data: make([]byte, attachment.MaxBytes+1)}},
+			wantReason:  "5 MB limit",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,24 +213,22 @@ func TestPullDropsAttachmentsBeforeDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			first := appendPulledEnvelope(t, rig.remote, "manager", "first text", tc.attachments)
-			reply := appendPulledReply(t, rig.remote, first, "later reply")
-
-			var done bool
-			var err error
-			if tc.rawWire {
-				done, err = pullRawEnvelopes(t, rig, first, reply)
-			} else {
-				done, err = rig.pull(t, t0)
-			}
-			if err != nil || !done {
+			appendPulledReply(t, rig.remote, first, "later reply")
+			if done, err := rig.pull(t, t0); err != nil || !done {
 				t.Fatalf("pull done=%v err=%v", done, err)
 			}
-			assertPulledTextWithoutAttachments(t, rig, first)
+			body := assertPulledRejected(t, rig, first, tc.wantReason)
+			if tc.forbidden != "" && strings.Contains(body, tc.forbidden) {
+				t.Fatalf("body = %q, must not show %q", body, tc.forbidden)
+			}
+			if tc.name == "name with control character" && strings.Count(body, "\n") != 2 {
+				t.Fatalf("body = %q, remote name forged extra line", body)
+			}
 		})
 	}
 }
 
-func TestPullDropsAttachmentsWithFoldedFieldNames(t *testing.T) {
+func TestPullRejectsAttachmentsWithFoldedFieldNames(t *testing.T) {
 	cases := []struct {
 		name  string
 		keyed map[string][]envelope.Attachment
@@ -189,35 +258,15 @@ func TestPullDropsAttachmentsWithFoldedFieldNames(t *testing.T) {
 			if err != nil || !done {
 				t.Fatalf("pull done=%v err=%v", done, err)
 			}
-			assertPulledTextWithoutAttachments(t, rig, first)
+			body := assertPulledRejected(t, rig, first, "spelled differently")
+			if strings.Contains(body, "/etc/passwd") || strings.Contains(body, "/etc/shadow") {
+				t.Fatalf("body = %q, must not show remote paths", body)
+			}
 		})
 	}
 }
 
-func TestPullDropsAttachmentsFromUndeliverableRecords(t *testing.T) {
-	rig := newPullRig(t)
-	appendPulledEnvelope(t, rig.remote, "ghost", "for ghost", []envelope.Attachment{{Name: "passwd", Path: "/etc/passwd"}})
-
-	if _, err := rig.pull(t, t0); !errors.Is(err, store.ErrUnknownAgent) {
-		t.Fatalf("first pull = %v, want unknown agent", err)
-	}
-	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
-		t.Fatalf("settled pull done=%v err=%v", done, err)
-	}
-	records := rig.records(t)
-	if len(records) != 1 {
-		t.Fatalf("records = %d, want 1", len(records))
-	}
-	if len(records[0].Envelope.Attachments) != 0 {
-		t.Fatalf("undeliverable record carries attachments: %+v", records[0].Envelope.Attachments)
-	}
-	if text := envelope.Render(records[0].Envelope, "abcd"); strings.Contains(text, "attached:") {
-		t.Fatalf("undeliverable record rendered attachments: %q", text)
-	}
-	noLocalAttachmentFiles(t, rig.local)
-}
-
-func TestPullDropsAttachmentsOfWrongJSONShape(t *testing.T) {
+func TestPullRejectsWrongAttachmentJSONShape(t *testing.T) {
 	rig := newPullRig(t)
 	if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
 		t.Fatal(err)
@@ -226,7 +275,7 @@ func TestPullDropsAttachmentsOfWrongJSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := envelope.New(addr.Local("worker"), to, envelope.KindMessage, "wrong shape", nil)
+	first, err := envelope.New(addr.Local("worker"), to, envelope.KindMessage, "first text", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,24 +301,146 @@ func TestPullDropsAttachmentsOfWrongJSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wire := fmt.Sprintf(`{"offset":100,"envelope":%s}`+"\n"+`{"offset":200,"envelope":%s}`+"\n"+`{"offset":200,"caught_up":true}`+"\n", firstRaw, secondRaw)
-
-	if done, err := rig.pullWire(t, wire); err != nil || !done {
+	done, err := pullRawEnvelopeJSON(t, rig, firstRaw, secondRaw)
+	if err != nil || !done {
 		t.Fatalf("pull done=%v err=%v", done, err)
 	}
-	if got := rig.bodies(t, "manager"); !slices.Equal(got, []string{"wrong shape", "later reply"}) {
-		t.Fatalf("manager got %q, want wrong shape and later reply", got)
+	assertPulledRejected(t, rig, first, "not a list of files")
+}
+
+func TestPullKeepsCursorWhenAttachmentWriteFails(t *testing.T) {
+	rig := newPullRig(t)
+	if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	appendPulledEnvelope(t, rig.remote, "manager", "first text", []envelope.Attachment{{Name: "notes.txt", Data: []byte("secret notes")}})
+	original := rig.local.Fsync
+	rig.local.Fsync = func(f *os.File) error {
+		if strings.Contains(f.Name(), string(os.PathSeparator)+"files"+string(os.PathSeparator)) {
+			return errors.New("disk full")
+		}
+		if original != nil {
+			return original(f)
+		}
+		return f.Sync()
+	}
+	done, err := rig.pull(t, t0)
+	if err == nil || done {
+		t.Fatalf("pull done=%v err=%v, want failure", done, err)
+	}
+	if cursor, _ := rig.saved(t); cursor != 0 {
+		t.Fatalf("saved cursor = %d, want 0", cursor)
+	}
+	if cursor := rig.cursor; cursor != 0 {
+		t.Fatalf("cursor = %d, want 0", cursor)
+	}
+	if messages, err := rig.local.Messages("manager"); err != nil || len(messages) != 0 {
+		t.Fatalf("messages = %+v, %v; want none", messages, err)
+	}
+	noLocalAttachmentFiles(t, rig.local)
+
+	rig.local.Fsync = nil
+	done, err = rig.pull(t, t0)
+	if err != nil || !done {
+		t.Fatalf("retry done=%v err=%v", done, err)
 	}
 	messages, err := rig.local.Messages("manager")
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("messages = %+v, %v; want one", messages, err)
+	}
+	data, err := os.ReadFile(messages[0].Envelope.Attachments[0].Path)
+	if err != nil || string(data) != "secret notes" {
+		t.Fatalf("attachment = %q, %v", data, err)
+	}
+	if cursor, _ := rig.saved(t); cursor == 0 {
+		t.Fatalf("saved cursor = 0 after retry")
+	}
+}
+
+func TestPullAgainGivesOneMessageAndOneSetOfFiles(t *testing.T) {
+	t.Run("cursor behind", func(t *testing.T) {
+		rig := newPullRig(t)
+		if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
+			t.Fatal(err)
+		}
+		env := appendPulledEnvelope(t, rig.remote, "manager", "first text", []envelope.Attachment{{Name: "notes.txt", Data: []byte("kept")}})
+		if done, err := rig.pull(t, t0); err != nil || !done {
+			t.Fatalf("first pull done=%v err=%v", done, err)
+		}
+		rig.staleCursor(t, 0)
+		if done, err := rig.pull(t, t0); err != nil || !done {
+			t.Fatalf("second pull done=%v err=%v", done, err)
+		}
+		messages, err := rig.local.Messages("manager")
+		if err != nil || len(messages) != 1 {
+			t.Fatalf("messages = %+v, %v; want one", messages, err)
+		}
+		dir := filepath.Join(rig.local.Root(), "files", env.ID)
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "notes.txt" {
+			t.Fatalf("files = %v, %v; want one notes.txt", entries, err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "notes.txt"))
+		if err != nil || string(data) != "kept" {
+			t.Fatalf("attachment = %q, %v", data, err)
+		}
+	})
+
+	t.Run("files written before the message was stored", func(t *testing.T) {
+		rig := newPullRig(t)
+		if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
+			t.Fatal(err)
+		}
+		env := appendPulledEnvelope(t, rig.remote, "manager", "first text", []envelope.Attachment{{Name: "notes.txt", Data: []byte("kept")}})
+		dir := filepath.Join(rig.local.Root(), "files", env.ID)
+		if err := os.MkdirAll(dir, store.DirMode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("kept"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if done, err := rig.pull(t, t0); err != nil || !done {
+			t.Fatalf("pull done=%v err=%v", done, err)
+		}
+		messages, err := rig.local.Messages("manager")
+		if err != nil || len(messages) != 1 {
+			t.Fatalf("messages = %+v, %v; want one", messages, err)
+		}
+		entries, err := os.ReadDir(filepath.Join(rig.local.Root(), "files"))
+		if err != nil || len(entries) != 1 || entries[0].Name() != env.ID {
+			t.Fatalf("files dirs = %v, %v; want only %s", entries, err, env.ID)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "notes.txt"))
+		if err != nil || string(data) != "kept" {
+			t.Fatalf("attachment = %q, %v", data, err)
+		}
+	})
+}
+
+func TestPullRecordsOnlyAttachmentNamesWhenUndeliverable(t *testing.T) {
+	rig := newPullRig(t)
+	appendPulledEnvelope(t, rig.remote, "ghost", "for ghost", []envelope.Attachment{{Name: "notes.txt", Data: []byte("secret bytes")}})
+	if _, err := rig.pull(t, t0); !errors.Is(err, store.ErrUnknownAgent) {
+		t.Fatalf("first pull = %v, want unknown agent", err)
+	}
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("settled pull done=%v err=%v", done, err)
+	}
+	records := rig.records(t)
+	if len(records) != 1 {
+		t.Fatalf("records = %d, want 1", len(records))
+	}
+	atts := records[0].Envelope.Attachments
+	if len(atts) != 1 || atts[0].Name != "notes.txt" || len(atts[0].Data) != 0 || atts[0].Path != "" {
+		t.Fatalf("undeliverable attachments = %+v, want name only", atts)
+	}
+	raw, err := os.ReadFile(rig.base + ".undeliverable")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, m := range messages {
-		if len(m.Envelope.Attachments) != 0 {
-			t.Fatalf("message %d stored attachments: %+v", i, m.Envelope.Attachments)
-		}
-		if text := envelope.Render(m.Envelope, m.Short); strings.Contains(text, "attached:") {
-			t.Fatalf("message %d rendered an attached line: %q", i, text)
+	for _, forbidden := range []string{"secret bytes", `"data"`, `"path"`, "c2VjcmV0"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Fatalf("undeliverable file contains %q: %s", forbidden, raw)
 		}
 	}
 	noLocalAttachmentFiles(t, rig.local)
