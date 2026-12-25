@@ -675,6 +675,7 @@ func TestCheckRemoteSSHFailureIsErrorNotGateFailure(t *testing.T) {
 	}
 	assertContains(t, stderr, "ssh rpi failed while running the gate")
 	assertContains(t, stderr, "Connection refused")
+	assertContains(t, stderr, "the gate may still be running on rpi")
 	assertNotContains(t, stdout, "gate: failed")
 	assertNotContains(t, stdout, "gate: passed")
 }
@@ -882,7 +883,20 @@ exec /bin/sh -c "$*"`
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		proc := startCmd(t, cmd)
-		gatePid := waitForPIDFile(t, gatePID)
+		var gatePid int
+		waitForCondition(t, "gate pidfile", func() bool {
+			data, err := os.ReadFile(gatePID)
+			if err == nil {
+				_, scanErr := fmt.Sscan(strings.TrimSpace(string(data)), &gatePid)
+				return scanErr == nil && gatePid > 0
+			}
+			select {
+			case <-proc.done:
+				t.Fatalf("check exited before gate started: %v; stderr:\n%s", proc.err, stderr.String())
+			default:
+			}
+			return false
+		})
 		registerPIDCleanup(t, gatePid)
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("signal check: %v", err)
@@ -959,6 +973,39 @@ func TestCheckRemoteGateExit255IsGateFailureNotSSHError(t *testing.T) {
 	assertNotContains(t, stderr, "failed while running the gate")
 	assertNotContains(t, stdout, "gate: passed")
 	assertNoRemoteGateTemps(t, rf)
+}
+
+func TestCheckRemoteStopFailureSaysGateMayStillBeRunning(t *testing.T) {
+	rf := newRemoteFixture(t)
+	patchSSHStub(t, rf, `exec /bin/sh -c "$*"`, `case "$*" in
+  *'kill -STOP'*)
+    printf 'connection to pi-ssh closed\n' >&2
+    exit 255 ;;
+esac
+exec /bin/sh -c "$*"`)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+	gatePID := filepath.Join(rf.root, "stop-fail-gate.pid")
+	gate := filepath.Join(rf.root, "stop-fail-gate.sh")
+	writeExe(t, gate, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nexec sleep 120\n", gatePID))
+
+	cmd := exec.Command(binaryPath, "subagent", "check", rec.Name, "--", gate)
+	cmd.Dir = rf.workRepo
+	cmd.Env = rf.buildEnv()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	proc := startCmd(t, cmd)
+	gatePid := waitForPIDFile(t, gatePID)
+	registerPIDCleanup(t, gatePid)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signal check: %v", err)
+	}
+	if err := proc.wait(); err == nil {
+		t.Fatalf("expected check to exit non-zero after SIGTERM")
+	}
+	assertContains(t, stderr.String(), "failed while stopping the gate")
+	assertContains(t, stderr.String(), "the gate may still be running on rpi")
 }
 
 func TestCheckLocalGateKilledBySignalReports128PlusSignal(t *testing.T) {

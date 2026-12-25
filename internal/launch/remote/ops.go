@@ -194,6 +194,10 @@ func (c Conn) DiscardCommand(wt string) (string, error) {
 
 const gateExitMarker = "__RECADO_GATE_EXIT__"
 
+func posixScript(args []string, body string) string {
+	return "/bin/sh -c " + shell.Quote(buildRemoteScript(args, body))
+}
+
 // GateResult is the outcome of a gate command run on a Host.
 type GateResult struct {
 	ExitCode    int
@@ -213,15 +217,28 @@ func (c Conn) RunGate(ctx context.Context, argv []string, dir string, out io.Wri
 	args = append(args, dir, token)
 	args = append(args, argv...)
 	const body = `dir="$1"; token="$2"; shift 2
-pidfile="${TMPDIR:-/tmp}/recado-check-$token.pid"
-cd "$dir" || { printf 'cannot enter worktree %s on host\n' "$dir" >&2; exit 1; }
-printf '%s\n' "$$" > "$pidfile" || { printf 'cannot record gate process in %s\n' "$pidfile" >&2; exit 1; }
+base="${TMPDIR:-/tmp}/recado-check-$token"
+pidfile="$base.pid"
+stopfile="$base.stop"
+if [ -e "$stopfile" ]; then rm -f "$stopfile"; exit 0; fi
+cd "$dir" || {
+  if [ -e "$stopfile" ]; then rm -f "$stopfile"; exit 0; fi
+  printf 'cannot enter worktree %s on host\n' "$dir" >&2
+  exit 1
+}
+printf '%s\n' "$$" > "$pidfile.tmp" && mv -f "$pidfile.tmp" "$pidfile" || {
+  rm -f "$pidfile.tmp"
+  if [ -e "$stopfile" ]; then rm -f "$stopfile"; exit 0; fi
+  printf 'cannot record gate process in %s\n' "$pidfile" >&2
+  exit 1
+}
+if [ -e "$stopfile" ]; then rm -f "$pidfile" "$stopfile"; exit 0; fi
 rc=0
 "$@" 2>&1 || rc=$?
 rm -f "$pidfile"
 printf '` + gateExitMarker + ` %s\n' "$rc" >&2
 exit 0`
-	script := buildRemoteScript(args, body)
+	script := posixScript(args, body)
 	cmd, err := ssh.Command(context.WithoutCancel(ctx), c.sshTarget, script)
 	if err != nil {
 		return GateResult{}, fmt.Errorf("ssh %s failed while running the gate: %w", c.host, err)
@@ -238,6 +255,11 @@ exit 0`
 	case waitErr := <-done:
 		return c.parseGateResult(waitErr, errBuf.String())
 	case <-ctx.Done():
+		select {
+		case waitErr := <-done:
+			return c.parseGateResult(waitErr, errBuf.String())
+		default:
+		}
 		stopErr := c.stopGate(token)
 		if stopErr != nil {
 			_ = cmd.Process.Kill()
@@ -245,7 +267,7 @@ exit 0`
 			case <-done:
 			case <-time.After(time.Second):
 			}
-			return GateResult{}, fmt.Errorf("ssh %s failed while stopping the gate: %w", c.host, stopErr)
+			return GateResult{}, fmt.Errorf("ssh %s failed while stopping the gate; the gate may still be running on %s: %w", c.host, c.host, stopErr)
 		}
 		timer := time.NewTimer(5 * time.Second)
 		defer timer.Stop()
@@ -257,7 +279,7 @@ exit 0`
 			case <-done:
 			case <-time.After(time.Second):
 			}
-			return GateResult{}, fmt.Errorf("ssh %s timed out waiting for the gate to stop", c.host)
+			return GateResult{}, fmt.Errorf("ssh %s timed out waiting for the gate to stop; the gate may still be running on %s", c.host, c.host)
 		}
 		return GateResult{Interrupted: true}, nil
 	}
@@ -279,39 +301,51 @@ func (c Conn) parseGateResult(waitErr error, stderr string) (GateResult, error) 
 	if msg == "" {
 		msg = "gate exit status was not reported"
 	}
-	return GateResult{}, fmt.Errorf("ssh %s failed while running the gate: %s", c.host, msg)
+	return GateResult{}, fmt.Errorf("ssh %s failed while running the gate: %s; the gate may still be running on %s", c.host, msg, c.host)
 }
 
 func (c Conn) stopGate(token string) error {
-	const body = `pidfile="${TMPDIR:-/tmp}/recado-check-$1.pid"
+	const body = `base="${TMPDIR:-/tmp}/recado-check-$1"
+pidfile="$base.pid"
+stopfile="$base.stop"
+: > "$stopfile" || { printf 'cannot record gate stop in %s\n' "$stopfile" >&2; exit 1; }
 i=0
-while [ ! -s "$pidfile" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i + 1)); done
+while [ ! -s "$pidfile" ] && [ -e "$stopfile" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i + 1)); done
+if [ ! -e "$stopfile" ]; then rm -f "$pidfile.tmp"; exit 0; fi
+if [ ! -s "$pidfile" ]; then rm -f "$pidfile.tmp"; exit 0; fi
 root=$(cat "$pidfile" 2>/dev/null) || root=
 case $root in
-  ''|*[!0-9]*) rm -f "$pidfile"; exit 0 ;;
+  ''|*[!0-9]*) rm -f "$pidfile" "$pidfile.tmp" "$stopfile"; exit 0 ;;
 esac
-pids=$(ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$root" '
-  { parent[$1] = $2; list[++n] = $1 }
-  END {
-    tree[root] = 1
-    changed = 1
-    while (changed) {
-      changed = 0
-      for (i = 1; i <= n; i++) {
-        p = list[i]
-        if (!(p in tree) && (parent[p] in tree)) { tree[p] = 1; changed = 1 }
+tree() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
+    { parent[$1] = $2; list[++n] = $1 }
+    END {
+      tree[root] = 1
+      changed = 1
+      while (changed) {
+        changed = 0
+        for (i = 1; i <= n; i++) {
+          p = list[i]
+          if (!(p in tree) && (parent[p] in tree)) { tree[p] = 1; changed = 1 }
+        }
       }
-    }
-    for (p in tree) printf "%s ", p
-  }')
-rm -f "$pidfile"
-if [ -z "$pids" ]; then exit 0; fi
+      for (p in tree) printf "%s ", p
+    }'
+}
+kill -STOP "$root" 2>/dev/null || true
+pids=$(tree "$root")
+if [ -n "$pids" ]; then kill -STOP $pids 2>/dev/null || true; fi
+pids="$pids $(tree "$root")"
+kill -STOP $pids 2>/dev/null || true
 kill -TERM $pids 2>/dev/null || true
+kill -CONT $pids 2>/dev/null || true
 sleep 0.2
 kill -KILL $pids 2>/dev/null || true
+rm -f "$pidfile" "$pidfile.tmp" "$stopfile"
 exit 0`
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := c.runScript(ctx, nil, []string{token}, body)
+	_, err := runRemoteScriptText(ctx, c.sshTarget, nil, posixScript([]string{token}, body))
 	return err
 }

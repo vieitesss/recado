@@ -365,6 +365,9 @@ func exitCodeOf(err error) int {
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
+		if wait, ok := exitErr.Sys().(syscall.WaitStatus); ok && wait.Signaled() {
+			return 128 + int(wait.Signal())
+		}
 		return exitErr.ExitCode()
 	}
 	return -1

@@ -447,7 +447,10 @@ func buildRemoteScript(args []string, body string) string {
 }
 
 func runRemoteScript(ctx context.Context, sshTarget string, stdin io.Reader, args []string, body string) (string, error) {
-	script := buildRemoteScript(args, body)
+	return runRemoteScriptText(ctx, sshTarget, stdin, buildRemoteScript(args, body))
+}
+
+func runRemoteScriptText(ctx context.Context, sshTarget string, stdin io.Reader, script string) (string, error) {
 	cmd, err := ssh.Command(ctx, sshTarget, script)
 	if err != nil {
 		return "", err
