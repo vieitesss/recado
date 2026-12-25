@@ -17,6 +17,7 @@ import * as net from "node:net";
 
 const plugin = (await import(pathToFileURL(process.env.SHIM).href)).default;
 const scenario = process.env.SCENARIO;
+const attempts = [];
 const prompts = [];
 const refused = new Set((process.env.REFUSE ?? "").split(",").filter(Boolean));
 const tools = {};
@@ -36,6 +37,7 @@ const ctx = {
 			return { location: { directory: locations[sessionID] ?? "" } };
 		},
 		async prompt({ sessionID, text, delivery }) {
+			attempts.push({ sessionID, text });
 			if (refused.has(sessionID)) throw new Error("session " + sessionID + " is busy");
 			const wait = held.get(sessionID);
 			if (wait) await wait();
@@ -305,6 +307,18 @@ const cases = {
 		result({ b, prompts });
 	},
 
+	async recreatedWhileInFlight() {
+		await emit("session.created", "ses_a");
+		const gate = hold("ses_a");
+		await emit("session.execution.succeeded", "ses_a");
+		await gate.entered;
+		await emit("session.deleted", "ses_a");
+		await emit("session.created", "ses_a");
+		gate.refuse();
+		await waitFor(() => prompts.some((p) => p.sessionID === "ses_a"));
+		result({ attempts: attempts.filter((p) => p.sessionID === "ses_a").length, prompts: prompts.filter((p) => p.sessionID === "ses_a") });
+	},
+
 	async sessionMoved() {
 		if (process.env.SESSION_MODEL) {
 			await recadoAs("ses_a", "hook", "opencode", "session-start", "--model", process.env.SESSION_MODEL);
@@ -503,6 +517,25 @@ func TestOpenCodeHandedOverMessageSurvivesDeletedSession(t *testing.T) {
 	}
 	if len(aTexts["ses_b"]) != 1 || aTexts["ses_b"][0] != "for B" {
 		t.Errorf("ses_b received %q, want its message while ses_a was gone", aTexts["ses_b"])
+	}
+}
+
+func TestOpenCodeRetriesHandedOverMessageAfterRecreationDuringPrompt(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "recreatedWhileInFlight",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "turn-end",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-H","text":"after delete"}]}`,
+	}, 30*time.Second)
+	if got["attempts"] != 2.0 {
+		t.Errorf("prompt attempts = %v, want the refused one and one retry", got["attempts"])
+	}
+	prompts, _ := got["prompts"].([]any)
+	if len(prompts) != 1 {
+		t.Fatalf("the session received %d prompts, want the handed-over message once: %v", len(prompts), prompts)
+	}
+	if p, _ := prompts[0].(map[string]any); p["sessionID"] != "ses_a" || p["text"] != "after delete" {
+		t.Errorf("the session was given %v, want its handed-over message", prompts[0])
 	}
 }
 
