@@ -188,7 +188,7 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 		return got, nil
 	}
 	stored := slices.DeleteFunc(slices.Clone(msgs), func(m Message) bool { return m.State != StateStored })
-	if s.claim(id, stored) != nil {
+	if s.claim(id, stored, false) != nil {
 		return got, nil
 	}
 	if got.Message.State == StateStored {
@@ -221,12 +221,16 @@ type MailboxOptions struct {
 	StoredOnly    bool
 	ClaimableOnly bool
 	// Claim marks the selected stored messages queued; otherwise this is a peek.
-	Claim bool
+	// HandOver makes a claim a plain queued receipt instead of a claim: the
+	// caller takes those messages out of delivery at once.
+	Claim    bool
+	HandOver bool
 }
 
 // Mailbox returns matching messages in append order, with short ids unique in
 // the whole mailbox. Claim marks all matching stored messages queued in one
-// batch under the mailbox lock; an unsuccessful claim records none of them.
+// batch under the mailbox lock; HandOver records them as already handed over
+// instead of merely claimed; an unsuccessful claim records none of them.
 func (s *Store) Mailbox(id string, opts MailboxOptions) ([]Message, error) {
 	how := syscall.LOCK_SH
 	if opts.Claim {
@@ -261,7 +265,7 @@ func (s *Store) Mailbox(id string, opts MailboxOptions) ([]Message, error) {
 		}
 	}
 	if opts.Claim {
-		if err := s.claim(id, selected); err != nil {
+		if err := s.claim(id, selected, opts.HandOver); err != nil {
 			return nil, err
 		}
 	}
@@ -269,15 +273,15 @@ func (s *Store) Mailbox(id string, opts MailboxOptions) ([]Message, error) {
 }
 
 // claim writes a queued receipt for every stored message of msgs, in one batch,
-// and only then marks them queued. The receipt records the claim so a turn
-// start does not count the message read before it was handed over. The caller
-// holds the mailbox lock.
-func (s *Store) claim(id string, msgs []Message) error {
+// and only then marks them queued. The receipt records the claim unless handed
+// is set, in which case it is a plain queued receipt already out of delivery.
+// The caller holds the mailbox lock.
+func (s *Store) claim(id string, msgs []Message, handed bool) error {
 	ts := envelope.FormatTime(time.Now())
 	var receipts []receipt
 	for _, msg := range msgs {
 		if msg.State == StateStored {
-			receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: StateQueued, Claimed: true, TS: ts})
+			receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: StateQueued, Claimed: !handed, TS: ts})
 		}
 	}
 	if err := s.appendReceipts(id, receipts); err != nil {
@@ -286,7 +290,7 @@ func (s *Store) claim(id string, msgs []Message) error {
 	for i := range msgs {
 		if msgs[i].State == StateStored {
 			msgs[i].State = StateQueued
-			msgs[i].claimed = true
+			msgs[i].claimed = !handed
 		}
 	}
 	return nil

@@ -41,15 +41,8 @@ of recado's delivery path: recovery and debugging, never the normal path.
 			if err != nil {
 				return err
 			}
-			if !peek {
-				release, err := st.LockDelivery(target.Agent)
-				if err != nil {
-					return err
-				}
-				defer release()
-			}
 			msgs, err := st.Mailbox(target.Agent, store.MailboxOptions{
-				Meta: meta, ExcludeRead: !all, Claim: !peek,
+				Meta: meta, ExcludeRead: !all, Claim: !peek, HandOver: !peek,
 			})
 			if err != nil {
 				return err
@@ -61,23 +54,11 @@ of recado's delivery path: recovery and debugging, never the normal path.
 			}
 
 			if jsonFlag(cmd) {
-				err = printJSON(cmd.OutOrStdout(), struct {
+				return printJSON(cmd.OutOrStdout(), struct {
 					Messages []message `json:"messages"`
 				}{out})
-			} else {
-				err = printMessages(cmd.OutOrStdout(), out)
 			}
-			if err != nil {
-				return err
-			}
-			if peek {
-				return nil
-			}
-			ids := make([]string, len(msgs))
-			for i, msg := range msgs {
-				ids[i] = msg.Envelope.ID
-			}
-			return st.MarkHandedOver(target.Agent, ids)
+			return printMessages(cmd.OutOrStdout(), out)
 		}),
 	}
 	cmd.Flags().BoolVar(&peek, "peek", false, "list without claiming the messages")
