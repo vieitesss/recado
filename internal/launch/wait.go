@@ -32,6 +32,7 @@ type waitResult struct {
 	Name        string `json:"name"`
 	Report      string `json:"report"`
 	Reason      string `json:"reason"`
+	Message     string `json:"message,omitempty"`
 	EnvProblems int    `json:"env_problems"`
 	Line        string `json:"line,omitempty"`
 }
@@ -201,8 +202,8 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				obs.LastWorktreeFingerprint = wait.WorktreeFingerprint(ctx, rec.CWD)
 			}
 		} else {
-			obs.InboxComplete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
-			if !obs.InboxComplete && obs.Process != rex.StatusExited {
+			obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
+			if !obs.Complete && obs.Process != rex.StatusExited {
 				obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
 			}
 		}
@@ -234,6 +235,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				Name:        rec.Name,
 				Report:      rec.Report,
 				Reason:      dec.Reason,
+				Message:     dec.Message,
 				EnvProblems: wait.EnvProblems(rec.Report),
 				Line:        dec.Line,
 			})

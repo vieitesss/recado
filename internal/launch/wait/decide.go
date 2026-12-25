@@ -22,7 +22,8 @@ type Config struct {
 // Observation captures one poll cycle's external readings.
 type Observation struct {
 	ReportPresent           bool
-	InboxComplete           bool
+	Complete                bool
+	Message                 string
 	Process                 rex.AliveStatus
 	AgentIdle               bool
 	ErrorLine               string
@@ -40,10 +41,11 @@ type State struct {
 
 // Decision is the result of evaluating one Observation at timestamp now.
 type Decision struct {
-	Done   bool
-	Reason string
-	Line   string
-	Err    error
+	Done    bool
+	Reason  string
+	Message string
+	Line    string
+	Err     error
 }
 
 // Decide evaluates one observation against the clock and prior state.
@@ -80,8 +82,8 @@ func Decide(now time.Time, obs Observation, st State, cfg Config) (Decision, Sta
 		return rexTimeout(now, next, cfg), next
 	}
 
-	if obs.InboxComplete {
-		return Decision{Done: true, Reason: "inbox"}, next
+	if obs.Complete {
+		return Decision{Done: true, Reason: "complete", Message: obs.Message}, next
 	}
 	if obs.Process == rex.StatusExited {
 		return Decision{Done: true, Reason: "exited"}, next

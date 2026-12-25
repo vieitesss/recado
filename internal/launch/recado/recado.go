@@ -56,6 +56,7 @@ func WhoamiUpstream(ctx context.Context) (string, error) {
 
 type inboxResponse struct {
 	Messages []struct {
+		Short    string `json:"short"`
 		Envelope struct {
 			From string `json:"from"`
 			Kind string `json:"kind"`
@@ -76,11 +77,12 @@ type agentsResponse struct {
 }
 
 // Completed checks `recado inbox --peek --as <caller> --json` for a completion
-// message from name or referencing report without claiming messages.
-func Completed(ctx context.Context, caller, name, report string) bool {
+// message from name or referencing report without claiming messages, and
+// returns its short id.
+func Completed(ctx context.Context, caller, name, report string) (string, bool) {
 	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--as", inboxCaller(caller), "--json").Output()
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
-		return false
+		return "", false
 	}
 	return inboxComplete(out, name, report)
 }
@@ -96,10 +98,10 @@ func inboxCaller(caller string) string {
 	return caller
 }
 
-func inboxComplete(raw []byte, name, report string) bool {
+func inboxComplete(raw []byte, name, report string) (string, bool) {
 	var resp inboxResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return false
+		return "", false
 	}
 	for _, msg := range resp.Messages {
 		from := msg.Envelope.From
@@ -107,10 +109,10 @@ func inboxComplete(raw []byte, name, report string) bool {
 			continue
 		}
 		if msg.Envelope.Kind == "complete" || (report != "" && msg.Envelope.Meta.Report == report) {
-			return true
+			return msg.Short, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // Idle checks `recado agents --json` for whether name's state is "idle".
