@@ -365,6 +365,7 @@ func newFixture(t *testing.T) *fixture {
 			"SUBAGENT_STALL_CHECK_MS": "10",
 			"SUBAGENT_STARTUP_POLLS":  "0",
 			"SUBAGENT_BRIEF_POLLS":    "10",
+			"SUBAGENT_REGISTER_POLLS": "0",
 			"CLAUDECODE":              "1",
 			"PATH":                    binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		},
