@@ -209,6 +209,15 @@ func TestRowsFormatColumns(t *testing.T) {
 	}
 }
 
+func TestRowsFutureStateShowsZeroAge(t *testing.T) {
+	a := liveAgent("future", "/w/future", "idle", 1)
+	a.StateTS = testNow.Add(5 * time.Minute).Format(time.RFC3339Nano)
+	rows := BuildRows([]agents.Agent{a}, testNow, "/home")
+	if r := rowByID(t, rows, "future"); r.Age != "0s" {
+		t.Errorf("future state age = %q, want 0s", r.Age)
+	}
+}
+
 func TestRowsHarnessAbbreviations(t *testing.T) {
 	for harness, want := range map[string]string{
 		"claude": "CC", "pi": "Pi", "opencode": "OC", "agy": "AG", "codex": "CX", "": "-",
