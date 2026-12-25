@@ -219,7 +219,8 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	names := &upstreamNames{id: id, machine: machine, hostname: r.Hostname, log: log, now: now}
 	cursor, err := readCursor(base)
 	if err != nil {
-		return err
+		log.noted(log.entry("", fmt.Errorf("relay cursor %s: %w; treating as 0", base+".cursor", err)))
+		cursor = 0
 	}
 	if err := writeRecord(lock); err != nil {
 		return err
