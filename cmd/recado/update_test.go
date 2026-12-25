@@ -640,12 +640,20 @@ func TestInstallScriptFailsWhenTheInstalledBinaryDoesNotRun(t *testing.T) {
 	binDir := t.TempDir()
 	writeInstallCurl(t, binDir)
 	installDir := t.TempDir()
+	previous := []byte("#!/bin/sh\necho 'old recado'\n")
+	target := filepath.Join(installDir, "recado")
+	if err := os.WriteFile(target, previous, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	out, err := runInstallScript(t, fixture, binDir, installDir, "")
 	if err == nil {
 		t.Fatalf("install.sh succeeded when the installed binary failed: %s", out)
 	}
 	if strings.Contains(out, "installed") {
 		t.Errorf("out = %q, want no installed claim", out)
+	}
+	if got, readErr := os.ReadFile(target); readErr != nil || !bytes.Equal(got, previous) {
+		t.Errorf("previous binary = %q, %v; want it untouched byte for byte", got, readErr)
 	}
 }
 
