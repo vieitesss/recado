@@ -25,9 +25,10 @@ function ownedDir(dir: string): void {
 // launcherAddr is RECADO_ADDR as the launcher set it, before this extension
 // writes a session id. Beside RECADO_HARNESS, even "pi", it was exported by the
 // parent session that spawned Pi. Shutdown restores both before /reload
-// reevaluates the extension, so this session's own pair reads as neither.
+// reevaluates the extension, so this session's own pair reads as neither. An
+// empty RECADO_ADDR is unset, as agentID treats it.
 const startHarness = process.env.RECADO_HARNESS;
-const launcherAddr = startHarness ? undefined : process.env.RECADO_ADDR;
+const launcherAddr = startHarness ? undefined : process.env.RECADO_ADDR || undefined;
 
 function agentID(ctx: ExtensionContext): string {
 	if (launcherAddr) return launcherAddr.slice(launcherAddr.lastIndexOf("/") + 1);
