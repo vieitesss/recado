@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"syscall"
 	"time"
 
@@ -146,28 +145,15 @@ func decodeOutboxRecord(line []byte) (envelope.Envelope, error) {
 	return env, nil
 }
 
-// SetOutboxWarning makes s write one line to w for each damaged outbox record
-// it skips while reading the outbox.
-func (s *Store) SetOutboxWarning(w io.Writer) {
-	if w == nil {
-		outboxWarners.Delete(s)
-		return
-	}
-	outboxWarners.Store(s, w)
-}
-
-var outboxWarners sync.Map // *Store -> io.Writer
-
 func (s *Store) warnDamaged(f *os.File, offset int64, cause error) {
-	w, ok := outboxWarners.Load(s)
-	if !ok {
+	if s.Warn == nil {
 		return
 	}
 	line, err := lineNumberAt(f, offset)
 	if err != nil {
 		line = 0
 	}
-	fmt.Fprintf(w.(io.Writer), "warning: outbox.jsonl line %d at byte %d: skipping damaged record: %v\n", line, offset, cause)
+	fmt.Fprintf(s.Warn, "warning: outbox.jsonl line %d at byte %d: skipping damaged record: %v\n", line, offset, cause)
 }
 
 func lineNumberAt(f *os.File, offset int64) (int, error) {
@@ -193,44 +179,50 @@ func lineNumberAt(f *os.File, offset int64) (int, error) {
 	return n, nil
 }
 
-// outboxFingerprint is the cached fingerprint of the outbox bytes through its
-// first readable record. It fits in Store.outboxCachedInfo without adding
-// fields to Store.
-type outboxFingerprint struct {
-	sum   [32]byte
-	n     int64
-	found bool
-}
-
-func (outboxFingerprint) Name() string       { return "outbox.jsonl" }
-func (f outboxFingerprint) Size() int64      { return f.n }
-func (outboxFingerprint) Mode() os.FileMode  { return 0 }
-func (outboxFingerprint) ModTime() time.Time { return time.Time{} }
-func (outboxFingerprint) IsDir() bool        { return false }
-func (outboxFingerprint) Sys() any           { return nil }
+// outboxMtimeWindow is how recent an outbox mtime may be before stat evidence
+// is trusted on its own. Coarse filesystem timestamps can give a same-size
+// rewrite the same mtime, so within this window the cached bytes are checked.
+const outboxMtimeWindow = 2 * time.Second
 
 // cachedOutboxID returns the outbox id for f, reusing the last decoded id
-// while the bytes of its first readable record are unchanged.
+// while the outbox stat evidence is unchanged and its mtime is old enough that
+// a later write could not share it. Within the mtime window it compares the
+// cached bytes through the first readable record.
 func (s *Store) cachedOutboxID(f *os.File, info os.FileInfo) (string, error) {
 	s.outboxMu.Lock()
 	defer s.outboxMu.Unlock()
-	if fp, ok := s.outboxCachedInfo.(outboxFingerprint); ok {
-		if fp.found || info.Size() == fp.n {
-			sum, n, err := hashPrefix(f, fp.n)
-			if err == nil && n == fp.n && sum == fp.sum {
-				return s.outboxCachedID, nil
-			}
+	if s.outboxCachedInfo != nil &&
+		os.SameFile(s.outboxCachedInfo, info) &&
+		s.outboxCachedInfo.Size() == info.Size() &&
+		s.outboxCachedInfo.ModTime().Equal(info.ModTime()) {
+		if time.Since(info.ModTime()) >= outboxMtimeWindow {
+			return s.outboxCachedID, nil
+		}
+		sum, n, err := hashPrefix(f, s.outboxCachedLen)
+		if err != nil {
+			return "", err
+		}
+		if s.outboxBytes != nil {
+			s.outboxBytes(n)
+		}
+		if n == s.outboxCachedLen && sum == s.outboxCachedHash {
+			return s.outboxCachedID, nil
 		}
 	}
 	if s.outboxRead != nil {
 		s.outboxRead()
 	}
-	id, n, found, sum, err := outboxScan(f)
+	id, n, sum, err := outboxScan(f)
 	if err != nil {
 		return "", err
 	}
-	s.outboxCachedInfo = outboxFingerprint{sum: sum, n: n, found: found}
+	if s.outboxBytes != nil {
+		s.outboxBytes(n)
+	}
+	s.outboxCachedInfo = info
 	s.outboxCachedID = id
+	s.outboxCachedHash = sum
+	s.outboxCachedLen = n
 	return id, nil
 }
 
@@ -253,7 +245,7 @@ func hashPrefix(f *os.File, n int64) ([32]byte, int64, error) {
 // complete record, whichever name that record is for. It also fingerprints the
 // bytes through that record, so unchanged polls need no decode. A file with no
 // readable record has an empty id and is fingerprinted through its end.
-func outboxScan(f *os.File) (id string, n int64, found bool, sum [32]byte, err error) {
+func outboxScan(f *os.File) (id string, n int64, sum [32]byte, err error) {
 	h := sha256.New()
 	r := bufio.NewReader(io.NewSectionReader(f, 0, math.MaxInt64))
 	for {
@@ -264,10 +256,10 @@ func outboxScan(f *os.File) (id string, n int64, found bool, sum [32]byte, err e
 				n += int64(len(line))
 			}
 			copy(sum[:], h.Sum(nil))
-			return "", n, false, sum, nil
+			return "", n, sum, nil
 		}
 		if rerr != nil {
-			return "", 0, false, [32]byte{}, rerr
+			return "", 0, [32]byte{}, rerr
 		}
 		h.Write(line)
 		n += int64(len(line))
@@ -279,6 +271,6 @@ func outboxScan(f *os.File) (id string, n int64, found bool, sum [32]byte, err e
 			continue
 		}
 		copy(sum[:], h.Sum(nil))
-		return env.ID, n, true, sum, nil
+		return env.ID, n, sum, nil
 	}
 }

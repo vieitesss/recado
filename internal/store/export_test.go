@@ -21,6 +21,11 @@ func OnOutboxIDRead(s *Store, saw func()) {
 	s.outboxRead = saw
 }
 
+// OnOutboxIDBytes reports how many outbox bytes s reads to decide its id.
+func OnOutboxIDBytes(s *Store, saw func(n int64)) {
+	s.outboxBytes = saw
+}
+
 // FailReceiptWrites makes every later receipt write fail.
 func FailReceiptWrites(s *Store) {
 	s.write = func(f *os.File, data []byte) (int, error) {

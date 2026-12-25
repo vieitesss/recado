@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -79,6 +80,10 @@ func TestReadOutboxRecomputesIDAfterASameSizeRewrite(t *testing.T) {
 	}
 	want := first.Records[1].Envelope.ID
 	path := filepath.Join(root, "outbox.jsonl")
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil {
+		t.Fatal(err)
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -100,5 +105,46 @@ func TestReadOutboxRecomputesIDAfterASameSizeRewrite(t *testing.T) {
 	}
 	if after.ID != want {
 		t.Fatalf("id = %q, want %q after rewriting the first record", after.ID, want)
+	}
+}
+
+func TestReadOutboxIdlePollPastMtimeWindowReadsNoRecordBytes(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := outboxAttachmentsEnv(t, true)
+	if err := st.AppendOutbox(env); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "outbox.jsonl")
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	var bytesRead int64
+	store.OnOutboxIDRead(st, func() { reads++ })
+	store.OnOutboxIDBytes(st, func(n int64) { bytesRead += n })
+	first, err := st.ReadOutbox(0, []string{"host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 || bytesRead == 0 || first.ID != env.ID {
+		t.Fatalf("first read: decodes=%d bytes=%d id=%q, want 1, some bytes and %s", reads, bytesRead, first.ID, env.ID)
+	}
+	bytesRead = 0
+	for i := range 3 {
+		idle, err := st.ReadOutbox(first.End, []string{"host"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reads != 1 || idle.ID != env.ID {
+			t.Fatalf("idle poll %d: decodes=%d id=%q, want no decode and %s", i, reads, idle.ID, env.ID)
+		}
+	}
+	if bytesRead != 0 {
+		t.Fatalf("idle polls read %d record bytes, want 0", bytesRead)
 	}
 }
