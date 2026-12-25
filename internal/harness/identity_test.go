@@ -263,6 +263,29 @@ func TestIdentityHookAgent(t *testing.T) {
 			want: "subagent-1",
 		},
 		{
+			name:     "launcher address is not claude's when a codex variable names the outer session",
+			h:        claude,
+			env:      []string{"RECADO_ADDR=parent", "CODEX_THREAD_ID=" + identityCodex},
+			fallback: "abcd1234",
+			want:     "abcd1234",
+		},
+		{
+			name: "launcher address is not agy's when a codex variable names the outer session",
+			h:    agy,
+			env: []string{
+				"RECADO_ADDR=parent", "CODEX_SESSION_ID=" + identityCodex,
+				"ANTIGRAVITY_CONVERSATION_ID=" + identityConv,
+			},
+			want: identityConvID,
+		},
+		{
+			name:     "codex variable ignores a malformed inherited address for claude",
+			h:        claude,
+			env:      []string{"RECADO_ADDR=Nope!", "CODEX_THREAD_ID=" + identityCodex},
+			fallback: "abcd1234",
+			want:     "abcd1234",
+		},
+		{
 			name: "native agy session names the Agent",
 			h:    agy,
 			env:  []string{"ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
