@@ -171,6 +171,9 @@ func (s *Service) push(agent store.Agent, h harness.Harness, msgs []store.Messag
 			return pushed, msgs[i:]
 		}
 		pushed = append(pushed, msg)
+		// A settlement that cannot be written leaves the claim in place: a later
+		// drain may deliver the message again, never lose it.
+		_ = s.Store.SettleClaim(agent.ID, []string{msg.Envelope.ID})
 	}
 	return pushed, nil
 }
@@ -225,7 +228,7 @@ func (s *Service) drainLocked(id string) (drainResult, error) {
 	if err != nil {
 		return drainResult{}, err
 	}
-	msgs, err := s.Store.Mailbox(id, store.MailboxOptions{StoredOnly: true, Claim: true})
+	msgs, err := s.Store.Mailbox(id, store.MailboxOptions{ClaimableOnly: true, Claim: true})
 	if err != nil || len(msgs) == 0 {
 		return drainResult{}, err
 	}
