@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -69,6 +70,12 @@ type Store struct {
 	parsed func(path string)
 	// entryRead, when set, is told each registry entry file as it is read.
 	entryRead func(path string)
+	// outboxCachedInfo and outboxCachedID remember the first record's id for
+	// an unchanged outbox file, so idle polls do not reread it.
+	outboxMu         sync.Mutex
+	outboxCachedInfo os.FileInfo
+	outboxCachedID   string
+	outboxRead       func()
 }
 
 // DefaultRoot is ${RECADO_STATE_DIR}, else

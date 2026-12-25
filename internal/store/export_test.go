@@ -16,6 +16,11 @@ func OnEntryRead(s *Store, saw func()) {
 	s.entryRead = func(string) { saw() }
 }
 
+// OnOutboxIDRead reports every time s decodes the outbox's first record.
+func OnOutboxIDRead(s *Store, saw func()) {
+	s.outboxRead = saw
+}
+
 // FailReceiptWrites makes every later receipt write fail.
 func FailReceiptWrites(s *Store) {
 	s.write = func(f *os.File, data []byte) (int, error) {

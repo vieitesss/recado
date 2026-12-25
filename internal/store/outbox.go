@@ -79,7 +79,7 @@ func (s *Store) ReadOutbox(after int64, names []string) (OutboxBatch, error) {
 	if err != nil {
 		return OutboxBatch{}, err
 	}
-	id, err := outboxID(f)
+	id, err := s.cachedOutboxID(f, info)
 	if err != nil {
 		return OutboxBatch{}, err
 	}
@@ -111,7 +111,7 @@ func (s *Store) ReadOutbox(after int64, names []string) (OutboxBatch, error) {
 		}
 		start := batch.End
 		batch.End += int64(len(line))
-		env, err := envelope.Decode(line)
+		env, err := decodeOutboxAttachmentEnvelope(line)
 		if err != nil {
 			return failed, fmt.Errorf("outbox at %d: %w", start, err)
 		}
@@ -128,6 +128,28 @@ func (s *Store) ReadOutbox(after int64, names []string) (OutboxBatch, error) {
 		batch.Records = append(batch.Records, OutboxRecord{Offset: batch.End, Envelope: env, Others: batch.Others})
 		batch.Others = nil
 	}
+}
+
+// cachedOutboxID returns the outbox id for f, reusing the last decoded id
+// while the outbox file is unchanged. An idle poll only stats the file.
+func (s *Store) cachedOutboxID(f *os.File, info os.FileInfo) (string, error) {
+	s.outboxMu.Lock()
+	defer s.outboxMu.Unlock()
+	if s.outboxCachedInfo != nil && os.SameFile(s.outboxCachedInfo, info) &&
+		s.outboxCachedInfo.Size() == info.Size() &&
+		s.outboxCachedInfo.ModTime().Equal(info.ModTime()) {
+		return s.outboxCachedID, nil
+	}
+	if s.outboxRead != nil {
+		s.outboxRead()
+	}
+	id, err := outboxID(f)
+	if err != nil {
+		return "", err
+	}
+	s.outboxCachedInfo = info
+	s.outboxCachedID = id
+	return id, nil
 }
 
 // outboxID names the outbox in f: the envelope id of its first complete record,
