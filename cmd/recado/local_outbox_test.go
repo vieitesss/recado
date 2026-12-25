@@ -380,8 +380,18 @@ func TestRelayFallsBackFromAnOlderRemoteAndRetriesFlagEveryPull(t *testing.T) {
 	if err != nil || len(messages) != 1 || messages[0].Envelope.Body != "first answer" {
 		t.Fatalf("messages = %+v, %v; want first answer", messages, err)
 	}
-	if log, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log")); err == nil && len(log) != 0 {
-		t.Fatalf("Relay logged the old-flag rejection: %q", log)
+	relayLog := func() string {
+		data, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log"))
+		if errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if log := relayLog(); strings.Contains(log, "outbox connection") {
+		t.Fatalf("Relay recorded the fallback as a failure: %q", log)
 	}
 	logCalls := func() []string {
 		data, err := os.ReadFile(calls)
@@ -405,7 +415,7 @@ func TestRelayFallsBackFromAnOlderRemoteAndRetriesFlagEveryPull(t *testing.T) {
 	if len(secondCalls) != 2 || !strings.Contains(secondCalls[0], "--attachments") || strings.Contains(secondCalls[1], "--attachments") {
 		t.Fatalf("second pull calls = %q, want the flag retried first", secondCalls)
 	}
-	if log, err := os.ReadFile(filepath.Join(local.Root, "relay", "rpi.log")); err == nil && len(log) != 0 {
-		t.Fatalf("Relay logged the fallback: %q", log)
+	if log := relayLog(); strings.Contains(log, "outbox connection") {
+		t.Fatalf("Relay recorded the fallback as a failure: %q", log)
 	}
 }
