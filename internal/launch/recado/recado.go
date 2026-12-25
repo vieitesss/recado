@@ -127,8 +127,11 @@ func Registered(ctx context.Context, name, host string) (bool, error) {
 		args = append(args, "--machine", host)
 	}
 	cmd := exec.CommandContext(ctx, "recado", args...)
-	cmd.WaitDelay = 20 * time.Millisecond
+	cmd.WaitDelay = 200 * time.Millisecond
 	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
+	}
 	if err != nil {
 		detail := err.Error()
 		var exitErr *exec.ExitError
