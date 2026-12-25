@@ -62,10 +62,14 @@ main() {
 	fi
 	dir="${RECADO_INSTALL_DIR:-$HOME/.local/bin}"
 	name="${RECADO_INSTALL_NAME:-recado}"
+	case "$name" in
+	*/* | . | ..) fail "invalid RECADO_INSTALL_NAME '$name': must be a plain file name, not a path" ;;
+	esac
 	archive="recado_$(platform).tar.gz"
 
 	tmp="$(mktemp -d)"
-	trap 'rm -rf "$tmp"' EXIT
+	stage=""
+	trap 'rm -rf "$tmp"; [ -z "$stage" ] || rm -f "$stage"' EXIT
 
 	download "$base/$archive" "$tmp/$archive" || fail "download failed: $base/$archive"
 	download "$base/checksums.txt" "$tmp/checksums.txt" || fail "download failed: $base/checksums.txt"
@@ -76,13 +80,19 @@ main() {
 
 	tar -xzf "$tmp/$archive" -C "$tmp" recado
 	mkdir -p "$dir"
+	[ ! -d "$dir/$name" ] || fail "$dir/$name is a directory"
 	# Move a copy into place: writing over a running binary fails on Linux and
-	# can get the process killed on macOS.
-	cp "$tmp/recado" "$dir/.$name.new"
-	chmod 755 "$dir/.$name.new"
-	mv -f "$dir/.$name.new" "$dir/$name"
+	# can get the process killed on macOS. Stage in the install dir under a
+	# name of its own so the final rename stays on one file system and two
+	# installs at once don't take each other's file.
+	stage="$(mktemp "$dir/.$name.XXXXXX")" || fail "cannot create a staging file in $dir"
+	cp "$tmp/recado" "$stage"
+	chmod 755 "$stage"
+	mv -f "$stage" "$dir/$name"
+	stage=""
 
-	echo "installed $("$dir/$name" --version) to $dir/$name"
+	version="$("$dir/$name" --version)" || fail "$dir/$name did not run"
+	echo "installed $version to $dir/$name"
 	case ":$PATH:" in
 	*":$dir:"*) ;;
 	*) echo "note: $dir is not on PATH; add it to your shell profile" ;;
