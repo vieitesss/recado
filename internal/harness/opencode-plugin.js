@@ -5,6 +5,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 const hookTimeout = 10_000
+const sessionLookupTimeout = 1_000
 const rememberedIDs = 1_000
 
 function stateDir() {
@@ -92,11 +93,20 @@ export default {
 		async function locate(sessionID, data, refresh = false) {
 			let directory = directoryIn(data) || (refresh ? "" : directories.get(sessionID)) || ""
 			if (!directory) {
+				let timer
 				try {
-					const session = await ctx.session?.get?.({ sessionID })
+					const session = await Promise.race([
+						Promise.resolve().then(() => ctx.session?.get?.({ sessionID })),
+						new Promise((resolve) => {
+							timer = setTimeout(() => resolve(undefined), sessionLookupTimeout)
+							timer.unref?.()
+						}),
+					])
 					directory = session?.location?.directory ?? session?.data?.location?.directory ?? ""
 				} catch {
 					directory = ""
+				} finally {
+					clearTimeout(timer)
 				}
 			}
 			if (typeof directory === "string" && directory) directories.set(sessionID, directory)
