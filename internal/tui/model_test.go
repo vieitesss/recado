@@ -316,6 +316,73 @@ func TestKeysMoveSelectionAndScrollTheWindow(t *testing.T) {
 	}
 }
 
+func TestViewFitsShortWindows(t *testing.T) {
+	var list []agents.Agent
+	for _, id := range []string{"a", "b", "c", "d"} {
+		list = append(list, liveAgent(id, "/home/me/"+id, "busy", 1))
+	}
+	for _, withNote := range []bool{false, true} {
+		for height := 2; height <= 7; height++ {
+			var damaged []error
+			if withNote {
+				damaged = []error{errors.New("note")}
+			}
+			m := testModel(fixedSource(list, damaged))
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+			loadOnce(t, m)
+			for i := 0; i < 3; i++ {
+				if _, cmd := m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"}); cmd != nil {
+					t.Fatalf("j returned a command")
+				}
+			}
+			lines := strings.Split(viewText(m), "\n")
+			if len(lines) != height {
+				t.Fatalf("height %d with note %v rendered %d lines, want %d:\n%s", height, withNote, len(lines), height, strings.Join(lines, "\n"))
+			}
+			if lines[len(lines)-1] != keysLine {
+				t.Errorf("height %d with note %v last line = %q, want keys", height, withNote, lines[len(lines)-1])
+			}
+
+			wantHeader, wantBlank, wantLocal, wantNote := true, true, true, withNote
+			switch {
+			case height >= 6:
+			case height == 5:
+				wantBlank = !withNote
+			case height == 4:
+				wantBlank, wantNote = false, false
+			case height == 3:
+				wantBlank, wantLocal, wantNote = false, false, false
+			case height == 2:
+				wantHeader, wantBlank, wantLocal, wantNote = false, false, false, false
+			}
+			has := func(match func(string) bool) bool {
+				for _, line := range lines {
+					if match(line) {
+						return true
+					}
+				}
+				return false
+			}
+			checks := []struct {
+				name string
+				got  bool
+				want bool
+			}{
+				{"header", has(func(s string) bool { return s == "nothing waiting on you" }), wantHeader},
+				{"blank", has(func(s string) bool { return s == "" }), wantBlank},
+				{"local", has(func(s string) bool { return s == "local" }), wantLocal},
+				{"note", has(func(s string) bool { return strings.Contains(s, "damaged registry entry") }), wantNote},
+				{"selected", has(func(s string) bool { return strings.Contains(s, "~/d") }), true},
+			}
+			for _, c := range checks {
+				if c.got != c.want {
+					t.Errorf("height %d with note %v: %s shown = %v, want %v:\n%s", height, withNote, c.name, c.got, c.want, strings.Join(lines, "\n"))
+				}
+			}
+		}
+	}
+}
+
 func TestQuitKeys(t *testing.T) {
 	m := testModel(fixedSource(nil, nil))
 	for _, key := range []tea.KeyPressMsg{
