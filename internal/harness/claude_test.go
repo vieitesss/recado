@@ -332,6 +332,34 @@ func TestClaudeHookDialect(t *testing.T) {
 	}
 }
 
+func TestClaudeHookRecordsTheReportedModel(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	input := `{"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee","hook_event_name":"SessionStart","model":"claude-sonnet-4-5"}`
+	plan, err := (&Claude{}).PrepareHook(HookRequest{Event: "session-start", Input: strings.NewReader(input), Env: []string{"HOME=/tmp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := store.Agent{ID: "01a177db", Harness: "claude"}
+	if err := plan.Configure(&agent); err != nil {
+		t.Fatal(err)
+	}
+	if agent.Model != "claude-sonnet-4-5" {
+		t.Errorf("model = %q, want the model the session start reported", agent.Model)
+	}
+
+	compactInput := `{"session_id":"01a177db-2b83-77ac-9faa-a97df881c9ee","hook_event_name":"SessionStart","source":"compact"}`
+	compact, err := (&Claude{}).PrepareHook(HookRequest{Event: "session-start", Input: strings.NewReader(compactInput), Env: []string{"HOME=/tmp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := compact.Configure(&agent); err != nil {
+		t.Fatal(err)
+	}
+	if agent.Model != "claude-sonnet-4-5" {
+		t.Errorf("model after compaction = %q, want the recorded model kept", agent.Model)
+	}
+}
+
 func TestClaudeWhoseChildKeepsTheOutputOpenIsRead(t *testing.T) {
 	bin := t.TempDir()
 	script := "#!/bin/sh\necho '2.1.335 (Claude Code)'\n/bin/sleep 3 &\n"

@@ -104,7 +104,7 @@ func (o *OpenCode) configDir() (string, error) {
 //go:embed opencode-plugin.js
 var opencodePlugin string
 
-const openCodeShimVersion = "4"
+const openCodeShimVersion = "5"
 
 // Plugin is the file `recado skill setup` installs into OpenCode, version-stamped
 // on its first line.

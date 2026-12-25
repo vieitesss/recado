@@ -146,7 +146,7 @@ const ctxFor = (session) => ({
 	sessionManager: { getSessionId: () => session },
 	ui: { notify: (message) => errors.push(message) },
 	isIdle: () => !compacting && !streaming,
-	model: process.env.NO_MODEL === "1" ? undefined : { provider: "fake" },
+	model: process.env.NO_MODEL === "1" ? undefined : { provider: "fake", id: process.env.MODEL_ID ?? "fake-model" },
 	modelRegistry: { hasConfiguredAuth: () => process.env.NO_AUTH !== "1" },
 });
 const fire = async (event, ctx) => { await handlers[event]({}, ctx); };
@@ -390,6 +390,7 @@ func TestNestedPiSessionLeavesItsParentAlone(t *testing.T) {
 		"SCENARIO":         "backlog",
 		"RECADO_HARNESS":   "pi",
 		"RECADO_ADDR":      "boss",
+		"RECADO_MANAGER":   "recado://local/manager",
 		"RECADO_STATE_DIR": state,
 		"PATH":             bin + ":/usr/bin:/bin",
 	}, 10*time.Second)
@@ -397,6 +398,51 @@ func TestNestedPiSessionLeavesItsParentAlone(t *testing.T) {
 		t.Errorf("the nested session received %v, want none of the parent's messages", sends)
 	}
 	parentUntouched()
+	st, err := store.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested, err := st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nested.LaunchedBy != "" {
+		t.Errorf("nested launched_by = %q, want none: its parent inherited RECADO_MANAGER", nested.LaunchedBy)
+	}
+	if nested.Model != "fake-model" {
+		t.Errorf("nested model = %q, want the model Pi reported", nested.Model)
+	}
+}
+
+func TestPiExtensionRecordsLaunchedModelAndCreator(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	got := runShimIn(t, root, "recado.ts", Extension(), piRunner, map[string]string{
+		"SCENARIO":         "lifecycle",
+		"RECADO_ADDR":      "recado://local/worker",
+		"RECADO_MANAGER":   "recado://local/manager",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 10*time.Second)
+	if errors, _ := got["errors"].([]any); len(errors) != 0 {
+		t.Errorf("the lifecycle left notices: %v", errors)
+	}
+	st, err := store.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launched, err := st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launched.LaunchedBy != "recado://local/manager" {
+		t.Errorf("launched_by = %q, want the creating manager address", launched.LaunchedBy)
+	}
+	if launched.Model != "fake-model" {
+		t.Errorf("model = %q, want the model Pi reported", launched.Model)
+	}
 }
 
 func TestPiExtensionReloadKeepsLauncherAndSessionAddressesSeparate(t *testing.T) {

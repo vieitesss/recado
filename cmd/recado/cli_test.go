@@ -816,7 +816,7 @@ func TestSkillManagesThePiExtension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), `// recado-shim: "6"`+"\n") {
+	if !strings.HasPrefix(string(data), `// recado-shim: "7"`+"\n") {
 		t.Errorf("the installed extension is not version-stamped: %q", string(data[:40]))
 	}
 	if out := mustExec(t, a, "", "skill", "status"); !strings.Contains(lineWith(out, shimPath), "current") {
@@ -871,7 +871,7 @@ func TestSkillManagesTheOpenCodePlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), `// recado-shim: "4"`+"\n") {
+	if !strings.HasPrefix(string(data), `// recado-shim: "5"`+"\n") {
 		t.Errorf("the installed plugin is not version-stamped: %q", string(data[:40]))
 	}
 	if out := mustExec(t, a, "", "skill", "status"); !strings.Contains(lineWith(out, pluginPath), "current") {

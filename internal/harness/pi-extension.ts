@@ -44,9 +44,11 @@ function hookFailure(err: ExecFileException, stderr: string): string {
 
 type pending = { id?: string; text: string };
 
-function hook(event: string, sock?: string): Promise<pending[]> {
+function hook(event: string, sock?: string, model?: string): Promise<pending[]> {
 	const args = ["hook", "pi", event, "--json"];
 	if (sock) args.push("--endpoint", sock);
+	if (model) args.push("--model", model);
+	if (launcherAddr !== undefined) args.push("--launched");
 	// The child may push a backlog to this very socket while draining. Keep
 	// the event loop free to acknowledge it before the child can exit.
 	return new Promise((resolve, reject) => {
@@ -112,8 +114,9 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function report(ctx: ExtensionContext, event: string, endpoint?: string) {
+		const model = ctx.model && typeof ctx.model.id === "string" ? ctx.model.id : undefined;
 		try {
-			for (const msg of await hook(event, endpoint)) enqueue(msg);
+			for (const msg of await hook(event, endpoint, model)) enqueue(msg);
 		} catch (err) {
 			ctx.ui.notify(`recado: hook ${event} failed: ${(err as Error).message}`, "error");
 		}
