@@ -63,3 +63,27 @@ exit 0
 		t.Fatalf("Registered took %s, want it to stop waiting near the 200ms WaitDelay", elapsed)
 	}
 }
+
+func TestRegisteredMatchesAddressSuffixOnlyAfterSlash(t *testing.T) {
+	cases := []struct {
+		name    string
+		address string
+		want    bool
+	}{
+		{name: "slash suffix matches", address: "recado://local/subagent-build-one", want: true},
+		{name: "bare suffix does not match", address: "recado://local/othersubagent-build-one", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RECADO_AGENTS_JSON", `{"agents":[{"id":"other","address":"`+tc.address+`","name":"other","state":"busy"}]}`)
+			installRecadoStub(t, `printf '%s\n' "$RECADO_AGENTS_JSON"`+"\n")
+			ok, err := recado.Registered(context.Background(), "subagent-build-one", "local")
+			if err != nil {
+				t.Fatalf("Registered error = %v, want nil", err)
+			}
+			if ok != tc.want {
+				t.Fatalf("Registered = %v, want %v", ok, tc.want)
+			}
+		})
+	}
+}
