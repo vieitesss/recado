@@ -1,7 +1,10 @@
 package launch_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -94,25 +97,81 @@ func TestLaunchWithSessionRemote(t *testing.T) {
 }
 
 func TestLaunchWithSessionConcurrentSameName(t *testing.T) {
-	f := newFixture(t)
-	f.unsetEnv("REX_BLOCK")
+	t.Run("local session", func(t *testing.T) {
+		f := newFixture(t)
+		f.unsetEnv("REX_BLOCK")
+		f.writeFixtureFile("rex-new-hold-local", "1")
 
-	first := f.runWithStdinAsync("First.\n",
-		"launch", "--host", "local", "--stage", "build", "--item", "first", "--session", "shared")
-	second := f.runWithStdinAsync("Second.\n",
-		"launch", "--host", "local", "--stage", "build", "--item", "second", "--session", "shared")
-	for i, res := range []runResult{<-first, <-second} {
-		if res.code != 0 {
-			t.Fatalf("launch %d exit = %d, stderr:\n%s", i, res.code, res.stderr)
+		first := startLaunchAsync(t, f, f.repoDir, "First.\n", nil,
+			"launch", "--host", "local", "--stage", "build", "--item", "first", "--session", "shared")
+		waitForCondition(t, "first launch to reach session creation", func() bool {
+			return strings.Count(f.readLog("rex.log"), "local new shared") >= 1
+		})
+
+		watcher := newLineWatcher("waiting for another launch to finish")
+		second := startLaunchAsync(t, f, f.repoDir, "Second.\n", watcher,
+			"launch", "--host", "local", "--stage", "build", "--item", "second", "--session", "shared")
+		waitForSecondLaunchGate(t, second, watcher, func() string { return f.readLog("rex.log") }, "local new shared")
+		if err := os.Remove(filepath.Join(f.root, "rex-new-hold-local")); err != nil {
+			t.Fatalf("release session creation: %v", err)
 		}
-		parseLaunchJSON(t, res.stdout)
-	}
-	rexLog := f.readLog("rex.log")
-	assertContains(t, rexLog, "local ls --json")
-	assertContains(t, rexLog, "local new shared -c "+f.repoDir+" --json")
-	if got := strings.Count(rexLog, "window new -s session:remote-shared "); got != 2 {
-		t.Errorf("expected 2 windows in session:remote-shared, got %d; rex.log:\n%s", got, rexLog)
-	}
+
+		for i, res := range []runResult{<-first, <-second} {
+			if res.code != 0 {
+				t.Fatalf("launch %d exit = %d, stderr:\n%s", i, res.code, res.stderr)
+			}
+			parseLaunchJSON(t, res.stdout)
+		}
+		rexLog := f.readLog("rex.log")
+		assertContains(t, rexLog, "local ls --json")
+		if got := strings.Count(rexLog, "local new shared"); got != 1 {
+			t.Errorf("expected exactly 1 'local new shared', got %d; rex.log:\n%s", got, rexLog)
+		}
+		if got := strings.Count(rexLog, "window new -s session:remote-shared "); got != 2 {
+			t.Errorf("expected 2 windows in session:remote-shared, got %d; rex.log:\n%s", got, rexLog)
+		}
+		if got := countRexSessions(t, f, "local", "shared"); got != 1 {
+			t.Errorf("expected 1 session labelled shared, got %d", got)
+		}
+	})
+
+	t.Run("remote subagents session", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rf.unsetEnv("REX_BLOCK")
+		rf.writeFixtureFile("rex-new-hold-rpi", "1")
+
+		first := startLaunchAsync(t, rf.fixture, rf.workRepo, "First remote.\n", nil,
+			"launch", "--host", "rpi", "--stage", "build", "--item", "remote-first")
+		waitForCondition(t, "first remote launch to reach session creation", func() bool {
+			return strings.Count(rf.readLog("rex.log"), "rpi new subagents") >= 1
+		})
+
+		watcher := newLineWatcher("waiting for another launch to finish")
+		second := startLaunchAsync(t, rf.fixture, rf.workRepo, "Second remote.\n", watcher,
+			"launch", "--host", "rpi", "--stage", "build", "--item", "remote-second")
+		waitForSecondLaunchGate(t, second, watcher, func() string { return rf.readLog("rex.log") }, "rpi new subagents")
+		if err := os.Remove(filepath.Join(rf.root, "rex-new-hold-rpi")); err != nil {
+			t.Fatalf("release session creation: %v", err)
+		}
+
+		for i, res := range []runResult{<-first, <-second} {
+			if res.code != 0 {
+				t.Fatalf("launch %d exit = %d, stderr:\n%s", i, res.code, res.stderr)
+			}
+			parseLaunchJSON(t, res.stdout)
+		}
+		rexLog := rf.readLog("rex.log")
+		assertContains(t, rexLog, "rpi ls --json")
+		if got := strings.Count(rexLog, "rpi new subagents"); got != 1 {
+			t.Errorf("expected exactly 1 'rpi new subagents', got %d; rex.log:\n%s", got, rexLog)
+		}
+		if got := strings.Count(rexLog, "rpi window new -s session:remote-subagents "); got != 2 {
+			t.Errorf("expected 2 windows in session:remote-subagents, got %d; rex.log:\n%s", got, rexLog)
+		}
+		if got := countRexSessions(t, rf.fixture, "rpi", "subagents"); got != 1 {
+			t.Errorf("expected 1 session labelled subagents, got %d", got)
+		}
+	})
 }
 
 func TestLaunchWithSessionLocalEnsureSessionErrors(t *testing.T) {
@@ -171,6 +230,80 @@ esac
 		assertContains(t, stderr, "cannot find or create the local Rex session 'work'")
 		assertNotContains(t, stderr, "remote")
 	})
+}
+
+func startLaunchAsync(t *testing.T, f *fixture, dir, stdin string, stderr *lineWatcher, args ...string) <-chan runResult {
+	t.Helper()
+	if stderr == nil {
+		stderr = newLineWatcher("")
+	}
+	done := make(chan runResult, 1)
+	cmd := exec.Command(binaryPath, append([]string{"subagent"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = f.buildEnv()
+	cmd.Stdin = strings.NewReader(stdin)
+	var outBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = stderr
+	p := startCmd(t, cmd)
+	go func() {
+		<-p.done
+		code := 0
+		if p.err != nil {
+			if exitErr, ok := p.err.(*exec.ExitError); ok {
+				code = exitErr.ExitCode()
+			} else {
+				code = -1
+			}
+		}
+		done <- runResult{outBuf.String(), stderr.String(), code}
+	}()
+	return done
+}
+
+func waitForSecondLaunchGate(t *testing.T, second <-chan runResult, watcher *lineWatcher, rexLog func() string, newCall string) {
+	t.Helper()
+	waitForCondition(t, "second launch to wait for the lock or create a session", func() bool {
+		if strings.Contains(watcher.String(), "waiting for another launch to finish") || strings.Count(rexLog(), newCall) >= 2 {
+			return true
+		}
+		select {
+		case res := <-second:
+			t.Fatalf("second launch exited before waiting for the lock or creating a session: exit %d; stderr:\n%s", res.code, res.stderr)
+		default:
+		}
+		return false
+	})
+}
+
+func countRexSessions(t *testing.T, f *fixture, server, label string) int {
+	t.Helper()
+	args := []string{}
+	if server != "local" {
+		args = append(args, "-S", server)
+	}
+	args = append(args, "ls", "--json")
+	cmd := exec.Command(filepath.Join(f.binDir, "rex"), args...)
+	cmd.Env = f.buildEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("list rex sessions on %s: %v", server, err)
+	}
+	var payload struct {
+		Sessions []struct {
+			Label string `json:"label"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(out, &payload); err != nil {
+		t.Fatalf("parse rex sessions %q: %v", out, err)
+	}
+	count := 0
+	for _, s := range payload.Sessions {
+		if s.Label == label {
+			count++
+		}
+	}
+	return count
 }
 
 func TestLaunchWithSessionFailuresCreateNoSession(t *testing.T) {

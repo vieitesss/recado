@@ -509,11 +509,37 @@ case "$sub" in
             fi
         done
         if [ "$has_json" -eq 1 ]; then
-            if [ -f "$FIXTURE_DIR/rex-sessions-$server.json" ]; then
-                cat "$FIXTURE_DIR/rex-sessions-$server.json"
-            else
-                printf '{"sessions":[]}\n'
+            sessions_dir="$FIXTURE_DIR/rex-sessions-$server.d"
+            created=0
+            for f in "$sessions_dir"/s-*.json; do
+                [ -f "$f" ] || continue
+                created=1
+                break
+            done
+            if [ "$created" -eq 0 ]; then
+                if [ -f "$FIXTURE_DIR/rex-sessions-$server.json" ]; then
+                    cat "$FIXTURE_DIR/rex-sessions-$server.json"
+                else
+                    printf '{"sessions":[]}\n'
+                fi
+                exit 0
             fi
+            printf '{"sessions":['
+            first=1
+            if [ -f "$FIXTURE_DIR/rex-sessions-$server.json" ]; then
+                raw=$(tr -d '\n' < "$FIXTURE_DIR/rex-sessions-$server.json")
+                entries=$(printf '%s' "$raw" | sed 's/^.*"sessions":\[//; s/\]}$//')
+                if [ -n "$entries" ] && [ "$entries" != "$raw" ]; then
+                    printf '%s' "$entries"
+                    first=0
+                fi
+            fi
+            for f in "$sessions_dir"/s-*.json; do
+                [ -f "$f" ] || continue
+                if [ "$first" -eq 1 ]; then first=0; else printf ','; fi
+                cat "$f"
+            done
+            printf ']}\n'
             exit 0
         fi
         if [ -f "$FIXTURE_DIR/rex-sessions-$server" ]; then
@@ -527,6 +553,9 @@ case "$sub" in
             printf 'Error: no host named %s\n' "$server" >&2
             exit 1
         fi
+        if [ -f "$FIXTURE_DIR/rex-new-hold-$server" ]; then
+            while [ -f "$FIXTURE_DIR/rex-new-hold-$server" ]; do sleep 0.01; done
+        fi
         label=""
         while [ "$#" -gt 0 ]; do
             case "$1" in
@@ -536,8 +565,18 @@ case "$sub" in
             esac
         done
         [ -n "$label" ] || label="subagents"
+        sessions_dir="$FIXTURE_DIR/rex-sessions-$server.d"
+        mkdir -p "$sessions_dir"
+        n=1
+        while ! mkdir "$sessions_dir/s-$n" 2>/dev/null; do
+            n=$((n + 1))
+        done
         sid="session:remote-$label"
-        printf '{"sessions":[{"label":"%s","session_id":"%s"}]}\n' "$label" "$sid" > "$FIXTURE_DIR/rex-sessions-$server.json"
+        if [ "$n" -gt 1 ]; then
+            sid="$sid-$n"
+        fi
+        printf '{"label":"%s","session_id":"%s"}' "$label" "$sid" > "$sessions_dir/s-$n.json.tmp"
+        mv "$sessions_dir/s-$n.json.tmp" "$sessions_dir/s-$n.json"
         printf '{"session_id":"%s"}\n' "$sid"
         ;;
     window)
