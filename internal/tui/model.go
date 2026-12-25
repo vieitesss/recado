@@ -229,12 +229,50 @@ func (m *Model) viewHeight() int {
 	return m.height
 }
 
-func (m *Model) visibleHeight() int {
-	h := m.viewHeight() - 3 - len(m.notes()) - 1
-	if h < 1 {
-		h = 1
+type frame struct {
+	header, blank, local, notes bool
+	rows                        int
+}
+
+func (m *Model) layout() frame {
+	height := m.viewHeight()
+	noteCount := len(m.notes())
+	f := frame{header: true, blank: true, local: true, notes: true}
+	minRows := 1
+	if height < 2 {
+		minRows = 0
 	}
-	return h
+	fixed := func() int {
+		n := 1 // key line
+		if f.header {
+			n++
+		}
+		if f.blank {
+			n++
+		}
+		if f.local {
+			n++
+		}
+		if f.notes {
+			n += noteCount
+		}
+		return n
+	}
+	for _, drop := range []*bool{&f.blank, &f.notes, &f.local, &f.header} {
+		if fixed()+minRows <= height {
+			break
+		}
+		*drop = false
+	}
+	f.rows = height - fixed()
+	if f.rows < 0 {
+		f.rows = 0
+	}
+	return f
+}
+
+func (m *Model) visibleHeight() int {
+	return m.layout().rows
 }
 
 func (m *Model) clamp() {
@@ -249,6 +287,10 @@ func (m *Model) clamp() {
 		m.selected = len(m.rows) - 1
 	}
 	h := m.visibleHeight()
+	if h < 1 {
+		m.offset = 0
+		return
+	}
 	if m.selected < m.offset {
 		m.offset = m.selected
 	}
@@ -269,34 +311,46 @@ func (m *Model) clamp() {
 
 func (m *Model) View() tea.View {
 	width := m.viewWidth()
+	f := m.layout()
+	notes := m.notes()
 	header := "nothing waiting on you"
 	if n := WaitingCount(m.rows); n > 0 {
 		header = fmt.Sprintf("%d waiting on you", n)
 	}
-	lines := []string{clip(header, width), "", "local"}
+	var lines []string
+	if f.header {
+		lines = append(lines, clip(header, width))
+	}
+	if f.blank {
+		lines = append(lines, "")
+	}
+	if f.local {
+		lines = append(lines, "local")
+	}
 
-	listHeight := m.visibleHeight()
-	if len(m.rows) == 0 {
-		if m.loaded {
-			lines = append(lines, clip("  no live agents", width))
+	listStart := len(lines)
+	if f.rows > 0 {
+		if len(m.rows) == 0 {
+			if m.loaded {
+				lines = append(lines, clip("  no live agents", width))
+			} else {
+				lines = append(lines, "")
+			}
 		} else {
-			lines = append(lines, "")
+			rowLines := RenderRows(m.rows, width)
+			end := min(m.offset+f.rows, len(rowLines))
+			for i := m.offset; i < end; i++ {
+				lines = append(lines, styleRow(rowLines[i], m.rows[i], i == m.selected))
+			}
 		}
-		for len(lines) < 3+listHeight {
-			lines = append(lines, "")
-		}
-	} else {
-		rowLines := RenderRows(m.rows, width)
-		end := min(m.offset+listHeight, len(rowLines))
-		for i := m.offset; i < end; i++ {
-			lines = append(lines, styleRow(rowLines[i], m.rows[i], i == m.selected))
-		}
-		for len(lines) < 3+listHeight {
+		for len(lines)-listStart < f.rows {
 			lines = append(lines, "")
 		}
 	}
-	for _, note := range m.notes() {
-		lines = append(lines, clip(note, width))
+	if f.notes {
+		for _, note := range notes {
+			lines = append(lines, clip(note, width))
+		}
 	}
 	lines = append(lines, clip(keysLine, width))
 
