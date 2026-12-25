@@ -451,7 +451,13 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 				}
 				return nil
 			}
-			if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
+			unresolved := errors.Is(err, store.ErrUnknownAgent) || errors.Is(err, store.ErrAmbiguousName)
+			var damaged *store.DamagedError
+			if errors.As(err, &damaged) {
+				unresolved = true
+				err = fmt.Errorf("damaged registry entry: %w", err)
+			}
+			if !unresolved {
 				return err
 			}
 			return handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
