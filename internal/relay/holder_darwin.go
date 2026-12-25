@@ -31,7 +31,31 @@ func processArgs(pid int) ([]string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return parseProcArgs(data)
+	args, _, ok := parseProcArgs(data)
+	return args, ok
+}
+
+func processEnv(pid int) ([]string, bool) {
+	data, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil {
+		return nil, false
+	}
+	_, env, ok := parseProcArgs(data)
+	return env, ok
+}
+
+func processPIDs() ([]int, error) {
+	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
+	if err != nil {
+		return nil, err
+	}
+	pids := make([]int, 0, len(procs))
+	for _, proc := range procs {
+		if pid := int(proc.Proc.P_pid); pid > 0 {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, nil
 }
 
 // sstop is SSTOP of <sys/proc.h>, which x/sys/unix does not have.

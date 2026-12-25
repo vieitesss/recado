@@ -10,6 +10,10 @@ func processUID(int) (int, bool) { return 0, false }
 
 func processArgs(int) ([]string, bool) { return nil, false }
 
+func processEnv(int) ([]string, bool) { return nil, false }
+
+func processPIDs() ([]int, error) { return nil, nil }
+
 func threadsStopped(int) (bool, error) { return false, nil }
 
 func holdsLock(int, string) bool { return false }

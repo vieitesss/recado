@@ -784,7 +784,7 @@ func TestUpdateHelpSaysWhatSetupDoesToRelays(t *testing.T) {
 			t.Fatal(err)
 		}
 		help := strings.Join(strings.Fields(out), " ")
-		for _, want := range []string{"restarts every running relay of this state directory", "A relay it cannot stop is left running"} {
+		for _, want := range []string{"restarts every running relay of this state directory", "A relay it cannot stop is left running", "ends every running Outbox follow"} {
 			if !strings.Contains(help, want) {
 				t.Errorf("%s help lacks %q:\n%s", strings.Join(command, " "), want, out)
 			}

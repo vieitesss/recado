@@ -30,7 +30,9 @@ func (a *app) newUpdateCmd() *cobra.Command {
 with the new binary, so the skill stubs, shims and hooks match it. Setup also
 restarts every running relay of this state directory with that binary, after
 any push it has in progress. A relay it cannot stop is left running, with a
-warning that says how to stop it.
+warning that says how to stop it. Setup also ends every running Outbox follow
+of this state directory, so a Relay reconnects with the new binary, and warns
+of a follow it cannot end.
 
 The install command is $RECADO_INSTALL_CMD, else the install script at
 ` + installURL + `. It runs with RECADO_INSTALL_DIR set to the running

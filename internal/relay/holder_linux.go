@@ -31,6 +31,17 @@ func processArgs(pid int) ([]string, bool) {
 	return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00"), true
 }
 
+func processEnv(pid int) ([]string, bool) {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+	if err != nil {
+		return nil, false
+	}
+	if len(data) == 0 {
+		return nil, true
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00"), true
+}
+
 // threadsStopped reports whether every thread of process pid is stopped, as by
 // SIGSTOP. It looks twice: a thread may be created while the first look reads.
 func threadsStopped(pid int) (bool, error) {
@@ -116,6 +127,10 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 // lockOpeners returns the processes that may have lockPath open: here all of
 // them, since holdsLock is cheap enough to ask of each.
 func lockOpeners(string) ([]int, error) {
+	return processPIDs()
+}
+
+func processPIDs() ([]int, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
