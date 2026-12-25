@@ -68,7 +68,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		assertContains(t, rexLog, "rpi block call -b "+resp.Block+" process")
 	})
 
-	t.Run("remote completion in inbox returns inbox", func(t *testing.T) {
+	t.Run("remote completion in inbox returns complete", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		rf.setEnv("SUBAGENT_WAIT_POLL_MS", "100")
 		resp := launchRemoteForReturn(t, rf, "widget")
@@ -84,8 +84,8 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("wait exit = %d, stderr:\n%s", code, stderr)
 		}
-		if got := parseWaitJSON(t, stdout); got.Reason != "inbox" {
-			t.Fatalf("reason = %q, want inbox", got.Reason)
+		if got := parseWaitJSON(t, stdout); got.Reason != "complete" || got.Message != "0001" {
+			t.Fatalf("reason = %q, message = %q; want complete and 0001", got.Reason, got.Message)
 		}
 		assertContains(t, rf.readLog("recado.log"), "inbox --peek --as recado://local/manager --json")
 	})

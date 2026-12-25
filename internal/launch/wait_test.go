@@ -19,6 +19,7 @@ type waitResponse struct {
 	Name        string `json:"name"`
 	Report      string `json:"report"`
 	Reason      string `json:"reason"`
+	Message     string `json:"message,omitempty"`
 	EnvProblems int    `json:"env_problems"`
 	Line        string `json:"line,omitempty"`
 }
@@ -159,6 +160,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			t.Fatalf("unexpected wait response: %+v", resp)
 		}
 		assertNotContains(t, stdout, `"line":`)
+		assertNotContains(t, stdout, `"message":`)
 	})
 
 	t.Run("resolve by subagent name", func(t *testing.T) {
@@ -178,7 +180,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("report exists and inbox complete outranks exited and idle and uses --peek", func(t *testing.T) {
+	t.Run("report exists and complete outranks exited and idle and uses --peek", func(t *testing.T) {
 		f := newFixture(t)
 		launched := launchLocalForWait(t, f, "watch")
 		f.setRexProcessBlock(launched.Block, `{"last_exit":0}`)
@@ -195,8 +197,11 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		resp := parseWaitJSON(t, stdout)
-		if resp.Reason != "inbox" {
-			t.Fatalf("reason = %q, want inbox", resp.Reason)
+		if resp.Reason != "complete" {
+			t.Fatalf("reason = %q, want complete", resp.Reason)
+		}
+		if resp.Message != "0001" {
+			t.Fatalf("message = %q, want 0001", resp.Message)
 		}
 		assertContains(t, f.readLog("recado.log"), "inbox --peek --as recado://local/manager --json")
 	})
@@ -229,14 +234,14 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			t.Fatalf("reason = %q, want exited for other sender", resp.Reason)
 		}
 
-		// Matching sender with kind=message and matching meta.report returns inbox.
+		// Matching sender with kind=message and matching meta.report returns complete.
 		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+name, "message", report))
 		stdout, stderr, code = f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait (meta.report) exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
-		if resp := parseWaitJSON(t, stdout); resp.Reason != "inbox" {
-			t.Fatalf("reason = %q, want inbox", resp.Reason)
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "complete" || resp.Message != "0001" {
+			t.Fatalf("reason = %q, message = %q; want complete and 0001", resp.Reason, resp.Message)
 		}
 	})
 
@@ -258,6 +263,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		if resp.Reason != "idle" {
 			t.Fatalf("reason = %q, want idle", resp.Reason)
 		}
+		assertNotContains(t, stdout, `"message":`)
 	})
 
 	t.Run("idle-seconds 0 matches by id and returns idle immediately", func(t *testing.T) {
@@ -1013,7 +1019,7 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 			t.Fatalf("wait recado://local exit=%d stderr:\n%s", code, stderr)
 		}
 		resp := parseWaitJSON(t, stdout)
-		if resp.Name != name || resp.Reason != "inbox" {
+		if resp.Name != name || resp.Reason != "complete" || resp.Message != "0001" {
 			t.Fatalf("unexpected wait response: %+v", resp)
 		}
 
