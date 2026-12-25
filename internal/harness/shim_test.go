@@ -28,6 +28,20 @@ func requireNode(t *testing.T) string {
 	return node
 }
 
+func TestRequireNodeResolvesAShimToTheRealNode(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real-node")
+	script := "#!/bin/sh\ncase \"$*\" in\n  \"-p process.execPath\") echo '" + real + "' ;;\n  *) echo 'node is not a valid shim' >&2; exit 1 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "node"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	if got := requireNode(t); got != real {
+		t.Errorf("requireNode = %q, want %q, the path node reports", got, real)
+	}
+}
+
 func fakeRecado(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
