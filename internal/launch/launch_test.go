@@ -44,6 +44,7 @@ func TestLaunchBuildStageBasic(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("launch exit code = %d, want 0; stderr:\n%s", code, stderr)
 	}
+	assertNotContains(t, stderr, "cannot attach reports")
 
 	resp := parseLaunchJSON(t, stdout)
 	if !strings.HasPrefix(resp.Name, "subagent-build-") {
