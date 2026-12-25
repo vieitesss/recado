@@ -256,12 +256,15 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
+	if rec.Host != "local" && !prep.RecadoAttachesReport {
+		fmt.Fprintf(stderr, "[subagent] recado on %s cannot attach reports; update recado there to get reports attached\n", rec.Host)
+	}
 	rec.CWD = prep.CWD
 	rec.Main = prep.Main
 	rec.RemoteFiles = prep.AttachmentsDir
 
 	l := &launch{rexClient: rexClient, store: state.Open(), stderr: stderr, target: target, rec: &rec}
-	promptPath, removePrompt, opened, err := l.openAndRecord(sigCtx, profile, stageEntry.Role, prep.Skills, brief, prep.Session, prep.Attachments, rec.Host != "local")
+	promptPath, removePrompt, opened, err := l.openAndRecord(sigCtx, profile, stageEntry.Role, prep.Skills, brief, prep.Session, prep.Attachments, prep.RecadoAttachesReport)
 	windowOpened = opened
 	if err != nil {
 		return err

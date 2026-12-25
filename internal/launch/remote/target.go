@@ -20,12 +20,13 @@ import (
 // Prepared holds the resolved workspace paths, skills list, and Rex session ID
 // produced by Target.Prepare.
 type Prepared struct {
-	CWD            string
-	Main           string
-	Skills         string
-	Session        string
-	Attachments    []PlacedAttachment
-	AttachmentsDir string
+	CWD                  string
+	Main                 string
+	Skills               string
+	Session              string
+	Attachments          []PlacedAttachment
+	AttachmentsDir       string
+	RecadoAttachesReport bool
 }
 
 // Target encapsulates the launch steps that differ between local and SSH Hosts.
