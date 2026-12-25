@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
@@ -168,8 +170,7 @@ func (c Client) Validate(machineName string) error {
 // Stream is a running remote recado operation whose stdout is consumed.
 type Stream struct {
 	Stdout io.ReadCloser
-	cmd    *exec.Cmd
-	stop   func() bool
+	close  func()
 }
 
 // How long Close waits, once the command is dead, for another process that
@@ -179,11 +180,252 @@ const streamWaitDelay = 500 * time.Millisecond
 
 // Close kills the remote command and waits for it.
 func (s *Stream) Close() {
-	if s.stop != nil {
-		s.stop()
+	if s.close != nil {
+		s.close()
 	}
-	_ = s.cmd.Process.Kill()
-	_ = s.cmd.Wait()
+}
+
+// oldFlagRejection is what a recado that predates the outbox --attachments
+// flag prints before exiting 2.
+var oldFlagRejection = []string{
+	"unknown flag: --attachments",
+	"recado: unknown flag: --attachments",
+}
+
+// stderrGuard holds back stderr that could be the old flag rejection until the
+// process either proves it is that rejection or prints anything else.
+type stderrGuard struct {
+	target io.Writer
+	hold   bool
+	mu     sync.Mutex
+	buf    []byte
+	done   bool
+}
+
+func (g *stderrGuard) Write(p []byte) (int, error) {
+	if !g.hold {
+		return g.target.Write(p)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.done {
+		_, err := g.target.Write(p)
+		return len(p), err
+	}
+	g.buf = append(g.buf, p...)
+	if couldBeOldFlagRejection(g.buf) {
+		return len(p), nil
+	}
+	_, err := g.target.Write(g.buf)
+	g.buf = nil
+	g.done = true
+	return len(p), err
+}
+
+func couldBeOldFlagRejection(buf []byte) bool {
+	trimmed := bytes.TrimRight(buf, "\r\n")
+	for _, want := range oldFlagRejection {
+		if bytes.HasPrefix([]byte(want), trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *stderrGuard) commit() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.done {
+		return
+	}
+	g.done = true
+	if len(g.buf) > 0 {
+		_, _ = g.target.Write(g.buf)
+		g.buf = nil
+	}
+}
+
+func (g *stderrGuard) isOldFlagRejection(waitErr error) bool {
+	var exit *exec.ExitError
+	if !errors.As(waitErr, &exit) || exit.ExitCode() != 2 {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.done {
+		return false
+	}
+	msg := string(bytes.TrimRight(g.buf, "\r\n"))
+	for _, want := range oldFlagRejection {
+		if msg == want {
+			g.done = true
+			g.buf = nil
+			return true
+		}
+	}
+	return false
+}
+
+// streamProcess is one launched outbox command and its stderr.
+type streamProcess struct {
+	cmd             *exec.Cmd
+	stdout          *os.File
+	stderr          *stderrGuard
+	withAttachments bool
+	done            chan struct{}
+	waitErr         error
+}
+
+func (p *streamProcess) kill() {
+	select {
+	case <-p.done:
+		return
+	default:
+		_ = p.cmd.Process.Kill()
+	}
+}
+
+// processStream streams a remote outbox; when an older recado rejects
+// --attachments, it retries once without the flag within the same pull.
+type processStream struct {
+	ctx     context.Context
+	client  Client
+	machine string
+	names   []string
+	after   int64
+	stderr  io.Writer
+	mu      sync.Mutex
+	proc    *streamProcess
+	closed  bool
+	stop    func() bool
+}
+
+func (p *processStream) start(withAttachments bool) (*streamProcess, error) {
+	args := []string{"outbox", "--follow"}
+	if withAttachments {
+		args = append(args, "--attachments")
+	}
+	for _, name := range p.names {
+		args = append(args, "--host", name)
+	}
+	cmd, err := p.client.command(p.machine, append(args, "--after", strconv.FormatInt(p.after, 10), "--json")...)
+	if err != nil {
+		return nil, err
+	}
+	stdout, writeEnd, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	guard := &stderrGuard{target: p.stderr, hold: withAttachments}
+	cmd.Stdout = writeEnd
+	cmd.Stderr = guard
+	cmd.WaitDelay = streamWaitDelay
+	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
+		_ = writeEnd.Close()
+		return nil, err
+	}
+	_ = writeEnd.Close()
+	proc := &streamProcess{
+		cmd: cmd, stdout: stdout, stderr: guard,
+		withAttachments: withAttachments, done: make(chan struct{}),
+	}
+	go func() {
+		proc.waitErr = cmd.Wait()
+		close(proc.done)
+	}()
+	return proc, nil
+}
+
+func (p *processStream) killCurrent() {
+	p.mu.Lock()
+	proc := p.proc
+	p.mu.Unlock()
+	if proc != nil {
+		proc.kill()
+	}
+}
+
+// Read reads stdout, transparently falling back once to an outbox command
+// without --attachments when the remote recado rejects only that flag.
+func (p *processStream) Read(b []byte) (int, error) {
+	for {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return 0, io.ErrClosedPipe
+		}
+		proc := p.proc
+		p.mu.Unlock()
+		if proc == nil {
+			return 0, io.EOF
+		}
+		n, err := proc.stdout.Read(b)
+		if n > 0 {
+			proc.stderr.commit()
+			return n, err
+		}
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, io.EOF) {
+			proc.stderr.commit()
+			return 0, err
+		}
+		<-proc.done
+		if proc.withAttachments && p.ctx.Err() == nil && proc.stderr.isOldFlagRejection(proc.waitErr) {
+			_ = proc.stdout.Close()
+			next, startErr := p.start(false)
+			if startErr != nil {
+				return 0, startErr
+			}
+			if p.ctx.Err() != nil {
+				next.kill()
+				<-next.done
+				_ = next.stdout.Close()
+				return 0, io.EOF
+			}
+			p.mu.Lock()
+			if p.closed {
+				p.mu.Unlock()
+				next.kill()
+				<-next.done
+				_ = next.stdout.Close()
+				return 0, io.EOF
+			}
+			p.proc = next
+			p.mu.Unlock()
+			continue
+		}
+		proc.stderr.commit()
+		_ = proc.stdout.Close()
+		return 0, io.EOF
+	}
+}
+
+func (p *processStream) Close() error {
+	p.close()
+	return nil
+}
+
+func (p *processStream) close() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	proc := p.proc
+	stop := p.stop
+	p.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	if proc != nil {
+		proc.kill()
+		<-proc.done
+		_ = proc.stdout.Close()
+	}
 }
 
 // OutboxStream starts recado outbox --follow on machine for the Upstream
@@ -191,25 +433,17 @@ func (s *Stream) Close() {
 // remote stderr to stderr. The last name wins on a remote recado that reads
 // only one --host, so callers put the installation id last.
 func (c Client) OutboxStream(ctx context.Context, machineName string, names []string, after int64, stderr io.Writer) (*Stream, error) {
-	args := []string{"outbox", "--follow"}
-	for _, name := range names {
-		args = append(args, "--host", name)
+	if stderr == nil {
+		stderr = io.Discard
 	}
-	cmd, err := c.command(machineName, append(args, "--after", strconv.FormatInt(after, 10), "--json")...)
+	p := &processStream{ctx: ctx, client: c, machine: machineName, names: names, after: after, stderr: stderr}
+	proc, err := p.start(true)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stderr = stderr
-	cmd.WaitDelay = streamWaitDelay
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err = cmd.Start(); err != nil {
-		return nil, err
-	}
-	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
-	return &Stream{Stdout: stdout, cmd: cmd, stop: stop}, nil
+	p.proc = proc
+	p.stop = context.AfterFunc(ctx, p.killCurrent)
+	return &Stream{Stdout: p, close: p.close}, nil
 }
 
 // Agents runs `recado agents --json` on machine, with --all when withGone, and
