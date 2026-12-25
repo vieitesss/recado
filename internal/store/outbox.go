@@ -188,17 +188,19 @@ const outboxMtimeWindow = 2 * time.Second
 var outboxNow = time.Now
 
 // cachedOutboxID returns the outbox id for f, reusing the last decoded id
-// while the outbox stat evidence is unchanged and its mtime is old enough that
-// a later write could not share it. Within the mtime window it compares the
-// cached bytes through the first readable record.
+// while the outbox stat evidence is unchanged and its mtime was already old
+// enough when that evidence was cached that a later write could not share it.
+// Otherwise it compares the cached bytes through the first readable record,
+// and once the window has passed that checked evidence counts as old.
 func (s *Store) cachedOutboxID(f *os.File, info os.FileInfo) (string, error) {
 	s.outboxMu.Lock()
 	defer s.outboxMu.Unlock()
+	now := outboxNow()
 	if s.outboxCachedInfo != nil &&
 		os.SameFile(s.outboxCachedInfo, info) &&
 		s.outboxCachedInfo.Size() == info.Size() &&
 		s.outboxCachedInfo.ModTime().Equal(info.ModTime()) {
-		if outboxNow().Sub(info.ModTime()) >= outboxMtimeWindow {
+		if s.outboxCachedOld {
 			return s.outboxCachedID, nil
 		}
 		sum, n, err := hashPrefix(f, s.outboxCachedLen)
@@ -209,6 +211,9 @@ func (s *Store) cachedOutboxID(f *os.File, info os.FileInfo) (string, error) {
 			s.outboxBytes(n)
 		}
 		if n == s.outboxCachedLen && sum == s.outboxCachedHash {
+			if now.Sub(info.ModTime()) >= outboxMtimeWindow {
+				s.outboxCachedOld = true
+			}
 			return s.outboxCachedID, nil
 		}
 	}
@@ -226,6 +231,7 @@ func (s *Store) cachedOutboxID(f *os.File, info os.FileInfo) (string, error) {
 	s.outboxCachedID = id
 	s.outboxCachedHash = sum
 	s.outboxCachedLen = n
+	s.outboxCachedOld = now.Sub(info.ModTime()) >= outboxMtimeWindow
 	return id, nil
 }
 

@@ -74,12 +74,14 @@ type Store struct {
 	Warn io.Writer
 	// outboxCachedInfo, outboxCachedID, outboxCachedHash and outboxCachedLen
 	// remember the first readable record's id and the bytes through it, so idle
-	// polls do not reread the outbox.
+	// polls do not reread the outbox. outboxCachedOld records that the mtime was
+	// already outside outboxMtimeWindow when this evidence was cached.
 	outboxMu         sync.Mutex
 	outboxCachedInfo os.FileInfo
 	outboxCachedID   string
 	outboxCachedHash [32]byte
 	outboxCachedLen  int64
+	outboxCachedOld  bool
 	outboxRead       func()
 	outboxBytes      func(int64)
 }
