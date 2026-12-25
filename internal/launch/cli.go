@@ -79,7 +79,10 @@ Usage:
       its combined output, and the path of the full log next to the report
       (report path with .md replaced by -gate.log); only a failure keeps the log.
       Exits non-zero when the gate fails or evidence is missing. A remote
-      Subagent is not supported yet.
+      Subagent is fetched first (updating its local branch and report), then
+      its commits and diff stat come from that local branch, while uncommitted
+      files and the gate run on its Host in the Subagent's worktree. Ctrl-C or
+      SIGTERM stops a remote gate and its children on the Host too.
 
   recado subagent close WINDOW|NAME|recado://HOST/.../<name>
       Close the Subagent's Rex window, then stop the processes the window
@@ -137,7 +140,7 @@ func run(ctx context.Context, cmd string, args []string) (int, error) {
 	case "fetch":
 		return 0, runFetch(ctx, os.Stderr, args)
 	case "check":
-		return runCheck(ctx, args, os.Stdout)
+		return runCheck(ctx, args, os.Stdout, os.Stderr)
 	case "close":
 		return 0, runClose(ctx, os.Stderr, args)
 	case "ls":

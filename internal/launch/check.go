@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vieitesss/recado/internal/launch/remote"
 	"github.com/vieitesss/recado/internal/launch/state"
 )
 
@@ -62,7 +63,7 @@ func parseCheckArgs(args []string) (checkOptions, error) {
 	return opts, nil
 }
 
-func runCheck(ctx context.Context, args []string, stdout io.Writer) (int, error) {
+func runCheck(ctx context.Context, args []string, stdout, errOut io.Writer) (int, error) {
 	opts, err := parseCheckArgs(args)
 	if err != nil {
 		return 0, err
@@ -84,8 +85,20 @@ func runCheck(ctx context.Context, args []string, stdout io.Writer) (int, error)
 	if !ok {
 		return 0, fmt.Errorf("no Subagent or window named %s", opts.target)
 	}
-	if rec.Host != "local" {
-		return 0, fmt.Errorf("check for remote Subagent %s on %s is not supported yet", rec.Name, rec.Host)
+
+	isRemote := rec.Host != "local"
+	var outcome fetchOutcome
+	if isRemote {
+		outcome, err = fetchRemoteRecord(ctx, errOut, rec)
+		if err != nil {
+			return 0, err
+		}
+		if outcome.worktreeStatus == "wt-missing" {
+			return 0, fmt.Errorf("missing worktree for %s on %s: %s", rec.Name, rec.Host, rec.CWD)
+		}
+		if !outcome.reportCopied {
+			return 0, fmt.Errorf("missing report for %s on %s: %s", rec.Name, rec.Host, rec.RemoteReport)
+		}
 	}
 
 	base := rec.Base
@@ -100,42 +113,59 @@ func runCheck(ctx context.Context, args []string, stdout io.Writer) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	if rec.CWD == "" {
-		return 0, fmt.Errorf("missing worktree for %s: no worktree recorded", rec.Name)
-	}
-	if info, err := os.Stat(rec.CWD); err != nil || !info.IsDir() {
-		return 0, fmt.Errorf("missing worktree for %s: %s", rec.Name, rec.CWD)
+	if !isRemote {
+		if rec.CWD == "" {
+			return 0, fmt.Errorf("missing worktree for %s: no worktree recorded", rec.Name)
+		}
+		if info, err := os.Stat(rec.CWD); err != nil || !info.IsDir() {
+			return 0, fmt.Errorf("missing worktree for %s: %s", rec.Name, rec.CWD)
+		}
 	}
 
-	baseCommit, ok := gitRefCommit(ctx, rec.CWD, base)
+	gitDir := rec.CWD
+	targetRef := "HEAD"
+	if isRemote {
+		gitDir = rec.Main
+		targetRef = "refs/heads/" + rec.Name
+	}
+	baseCommit, ok := gitRefCommit(ctx, gitDir, base)
 	if !ok {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		if _, gitOK := gitRefCommit(ctx, rec.CWD, "HEAD"); !gitOK {
-			return 0, fmt.Errorf("worktree %s for %s is not a git checkout", rec.CWD, rec.Name)
+		if _, gitOK := gitRefCommit(ctx, gitDir, "HEAD"); !gitOK {
+			return 0, fmt.Errorf("worktree %s for %s is not a git checkout", gitDir, rec.Name)
 		}
-		return 0, fmt.Errorf("bad base %s for %s: not a commit in %s", base, rec.Name, rec.CWD)
+		return 0, fmt.Errorf("bad base %s for %s: not a commit in %s", base, rec.Name, gitDir)
 	}
 
-	commitsOut, err := checkGit(ctx, rec.CWD, "log", "--oneline", baseCommit+"..HEAD")
+	commitsOut, err := checkGit(ctx, gitDir, "log", "--oneline", baseCommit+".."+targetRef)
 	if err != nil {
 		return 0, fmt.Errorf("cannot read commits for %s: %w", rec.Name, err)
 	}
 	commits := strings.TrimRight(string(commitsOut), "\r\n")
 	diffStat := ""
 	if commits != "" {
-		out, err := checkGit(ctx, rec.CWD, "diff", "--stat", baseCommit+"...HEAD")
+		out, err := checkGit(ctx, gitDir, "diff", "--stat", baseCommit+"..."+targetRef)
 		if err != nil {
 			return 0, fmt.Errorf("cannot read diff stat for %s: %w", rec.Name, err)
 		}
 		diffStat = strings.TrimRight(string(out), "\r\n")
 	}
-	dirtyOut, err := checkGit(ctx, rec.CWD, "status", "--porcelain", "--untracked-files=normal")
-	if err != nil {
-		return 0, fmt.Errorf("cannot read uncommitted files for %s: %w", rec.Name, err)
+	dirty := ""
+	if isRemote {
+		lines, err := outcome.conn.DirtyWorktree(ctx, rec.CWD)
+		if err != nil {
+			return 0, fmt.Errorf("ssh %s failed while reading uncommitted files in %s: %w", rec.Host, rec.CWD, err)
+		}
+		dirty = strings.Join(lines, "\n")
+	} else {
+		dirtyOut, err := checkGit(ctx, rec.CWD, "status", "--porcelain", "--untracked-files=normal")
+		if err != nil {
+			return 0, fmt.Errorf("cannot read uncommitted files for %s: %w", rec.Name, err)
+		}
+		dirty = strings.TrimRight(string(dirtyOut), "\r\n")
 	}
-	dirty := strings.TrimRight(string(dirtyOut), "\r\n")
 
 	fmt.Fprintf(stdout, "== report ==\n%s\n", firstLines(report, 12))
 	fmt.Fprintln(stdout, "== commits ==")
@@ -155,6 +185,9 @@ func runCheck(ctx context.Context, args []string, stdout io.Writer) (int, error)
 	if len(opts.gate) == 0 {
 		fmt.Fprintln(stdout, "gate: not run")
 		return 0, nil
+	}
+	if isRemote {
+		return runRemoteCheckGate(ctx, outcome.conn, rec, opts.gate, stdout)
 	}
 	return runCheckGate(ctx, rec, opts.gate, stdout)
 }
@@ -200,6 +233,46 @@ func checkGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		return out, err
 	}
 	return out, nil
+}
+
+func runRemoteCheckGate(ctx context.Context, conn remote.Conn, rec state.Record, argv []string, stdout io.Writer) (int, error) {
+	logPath := gateLogPath(rec.Report)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return 0, fmt.Errorf("cannot write gate log %s: %w", logPath, err)
+	}
+	if ctx.Err() != nil {
+		_ = logFile.Close()
+		return 0, errors.New("check interrupted; gate stopped")
+	}
+	result, runErr := conn.RunGate(ctx, argv, rec.CWD, logFile)
+	closeErr := logFile.Close()
+	if runErr != nil {
+		return 0, runErr
+	}
+	if closeErr != nil {
+		return 0, fmt.Errorf("cannot write gate log %s: %w", logPath, closeErr)
+	}
+	if result.Interrupted {
+		return 0, errors.New("check interrupted; gate stopped")
+	}
+	if result.ExitCode != 0 {
+		tail, err := tailLines(logPath, 40)
+		if err != nil {
+			return 0, fmt.Errorf("cannot read gate log %s: %w", logPath, err)
+		}
+		fmt.Fprintf(stdout, "gate: failed (exit %d)\n", result.ExitCode)
+		if strings.TrimSpace(tail) != "" {
+			fmt.Fprintln(stdout, tail)
+		}
+		fmt.Fprintf(stdout, "gate log: %s\n", logPath)
+		return 1, nil
+	}
+	if err := os.Remove(logPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("cannot remove gate log %s: %w", logPath, err)
+	}
+	fmt.Fprintln(stdout, "gate: passed")
+	return 0, nil
 }
 
 func runCheckGate(ctx context.Context, rec state.Record, argv []string, stdout io.Writer) (int, error) {

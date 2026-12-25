@@ -368,21 +368,43 @@ func TestCheckEvidenceErrors(t *testing.T) {
 	})
 }
 
-func TestCheckRemoteNotSupportedYet(t *testing.T) {
+func TestCheckRemoteFetchesAndPrintsEvidence(t *testing.T) {
 	rf := newRemoteFixture(t)
-	rf.seedRecord("", stateRecord{
-		Window: "win-remote-check",
-		Name:   "subagent-build-remote",
-		Host:   "rpi",
-	})
-	_, stderr, code := rf.run("check", "subagent-build-remote")
-	if code == 0 {
-		t.Fatal("expected non-zero exit for remote Subagent")
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	tip := commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote-work.txt", "remote work\n")
+	writeRemoteReport(t, rec.RemoteReport, "Remote report body\n")
+
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", "/bin/true")
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
 	}
-	assertContains(t, stderr, "not supported yet")
-	assertContains(t, stderr, "rpi")
-	if rf.readLog("ssh.log") != "" {
-		t.Fatalf("remote check should not call ssh yet:\n%s", rf.readLog("ssh.log"))
+	assertContains(t, stderr, "[subagent] copied report to "+rec.Report)
+	assertNotContains(t, stdout, "[subagent]")
+	assertContains(t, stdout, "== report ==\nRemote report body\n")
+	assertContains(t, stdout, "== commits ==\n")
+	assertContains(t, stdout, "change remote-work.txt")
+	assertContains(t, stdout, "== diff stat ==\n")
+	assertContains(t, stdout, "remote-work.txt")
+	assertContains(t, stdout, "== gate ==\ngate: passed\n")
+	if !(strings.Index(stdout, "== report ==") < strings.Index(stdout, "== commits ==") &&
+		strings.Index(stdout, "== commits ==") < strings.Index(stdout, "== diff stat ==") &&
+		strings.Index(stdout, "== diff stat ==") < strings.Index(stdout, "== gate ==")) {
+		t.Fatalf("sections out of order:\n%s", stdout)
+	}
+	if got := gitOutput(t, rf.workRepo, "rev-parse", "refs/heads/"+rec.Name); got != tip {
+		t.Fatalf("local branch tip = %s, want %s", got, tip)
+	}
+	data, err := os.ReadFile(rec.Report)
+	if err != nil {
+		t.Fatalf("read local report: %v", err)
+	}
+	if string(data) != "Remote report body\n" {
+		t.Fatalf("local report = %q", data)
+	}
+	logPath := strings.TrimSuffix(rec.Report, ".md") + "-gate.log"
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("passing remote gate should not keep log %s: err=%v", logPath, err)
 	}
 }
 
@@ -437,6 +459,7 @@ func TestCheckArgumentValidationAndHelp(t *testing.T) {
 	}
 	assertContains(t, helpOut, "recado subagent check NAME|WINDOW [--base REF] [-- GATE COMMAND...]")
 	assertContains(t, helpOut, "--base REF")
+	assertNotContains(t, helpOut, "not supported yet")
 
 	cases := []struct {
 		name string
@@ -474,4 +497,273 @@ func TestCheckDiffStatUsesThreeDotsWhenBaseBranchMoved(t *testing.T) {
 	}
 	assertContains(t, stdout, "branch-work.txt")
 	assertNotContains(t, stdout, "main-added.txt")
+	assertContains(t, stdout, "branch work")
+	assertNotContains(t, stdout, "main moved")
+}
+
+func TestCheckRemoteDiffStatUsesThreeDotsWhenBaseBranchMoved(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	commitRemoteFile(t, rf.remoteWorktree(rec.Name), "branch-work.txt", "branch\n")
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+
+	baseBranch := gitOutput(t, rf.workRepo, "symbolic-ref", "--short", "HEAD")
+	commitFile(t, rf.workRepo, "main-added.txt", "main\n", "main moved")
+
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--base", baseBranch)
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stdout, "branch-work.txt")
+	assertNotContains(t, stdout, "main-added.txt")
+	assertContains(t, stdout, "change branch-work.txt")
+	assertNotContains(t, stdout, "main moved")
+}
+
+func TestCheckRemoteFetchFailureRunsNoGate(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	base := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
+	localWT := filepath.Join(rf.home, "local-diverged-check")
+	gitOutput(t, rf.workRepo, "worktree", "add", "-q", "-b", rec.Name, localWT, base)
+	commitRemoteFile(t, localWT, "local.txt", "local work\n")
+	gitOutput(t, rf.workRepo, "worktree", "remove", localWT)
+	commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+
+	marker := filepath.Join(rf.root, "gate-ran")
+	gate := filepath.Join(rf.root, "remote-fetch-fail-gate.sh")
+	writeExe(t, gate, fmt.Sprintf("#!/bin/sh\nprintf 'ran\\n' > %q\n", marker))
+
+	_, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", gate)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for failed fetch")
+	}
+	assertContains(t, stderr, "has diverged")
+	assertContains(t, stderr, "refusing to force-update it")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("gate ran after fetch failure: err=%v", err)
+	}
+}
+
+func TestCheckRemoteUncommittedReadsHostAndStillRunsGate(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	wt := rf.remoteWorktree(rec.Name)
+	commitRemoteFile(t, wt, "tracked.txt", "one\n")
+	if err := os.WriteFile(filepath.Join(wt, "tracked.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "untracked.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf.workRepo, "local-only-untracked.txt"), []byte("local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+
+	marker := filepath.Join(rf.root, "gate-ran")
+	gate := filepath.Join(rf.root, "remote-dirty-gate.sh")
+	writeExe(t, gate, fmt.Sprintf("#!/bin/sh\nprintf 'ran\\n' > %q\n", marker))
+
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", gate)
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stdout, "== uncommitted (warning) ==\n")
+	assertContains(t, stdout, " M tracked.txt")
+	assertContains(t, stdout, "?? untracked.txt")
+	assertNotContains(t, stdout, "local-only-untracked.txt")
+	assertContains(t, stdout, "gate: passed")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("gate did not run despite uncommitted files: %v", err)
+	}
+}
+
+func TestCheckRemoteGateRunsArgvInWorktreeWithRemotePATH(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+
+	record := filepath.Join(rf.root, "remote-gate-args")
+	gate := filepath.Join(rf.root, "remote-gate.sh")
+	writeExe(t, gate, fmt.Sprintf(`#!/bin/sh
+printf 'pwd=%%s\n' "$PWD" > %q
+printf 'argc=%%s\n' "$#" >> %q
+for arg in "$@"; do printf 'arg=%%s\n' "$arg" >> %q; done
+printf 'mise=%%s\n' "$(command -v mise)" >> %q
+`, record, record, record, record))
+
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--",
+		gate, "a b", "$HOME", "it's 'quoted'", "; echo injected")
+	if code != 0 {
+		t.Fatalf("check exit = %d, stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("read gate args record: %v", err)
+	}
+	got := string(data)
+	wantPWD, err := filepath.EvalSymlinks(rec.CWD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertContains(t, got, "pwd="+wantPWD)
+	assertContains(t, got, "argc=4")
+	assertContains(t, got, "arg=a b")
+	assertContains(t, got, "arg=$HOME")
+	assertContains(t, got, "arg=it's 'quoted'")
+	assertContains(t, got, "arg=; echo injected")
+	assertContains(t, got, "mise="+filepath.Join(rf.remoteBinDir, "mise"))
+}
+
+func TestCheckRemoteGateFailureShowsExitCodeLast40AndLog(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+
+	script := `i=1
+while [ "$i" -le 60 ]; do echo "gate line $i"; i=$((i+1)); done
+echo "gate stderr tail" >&2
+exit 7`
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", "/bin/sh", "-c", script)
+	if code != 1 {
+		t.Fatalf("check exit = %d, want 1; stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stdout, "gate: failed (exit 7)")
+	assertNotContains(t, stdout, "gate line 1\n")
+	assertNotContains(t, stdout, "gate line 21\n")
+	assertContains(t, stdout, "gate line 22\n")
+	assertContains(t, stdout, "gate line 60")
+	assertContains(t, stdout, "gate stderr tail")
+	logPath := strings.TrimSuffix(rec.Report, ".md") + "-gate.log"
+	assertContains(t, stdout, "gate log: "+logPath)
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read full gate log: %v", err)
+	}
+	assertContains(t, string(data), "gate line 1\n")
+	assertContains(t, string(data), "gate line 60\n")
+	assertContains(t, string(data), "gate stderr tail")
+}
+
+func TestCheckRemoteSSHFailureIsErrorNotGateFailure(t *testing.T) {
+	rf := newRemoteFixture(t)
+	launchRemoteForReturn(t, rf, "widget")
+	rec := rf.onlyRecord()
+	writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+
+	sshPath := filepath.Join(rf.binDir, "ssh")
+	orig, err := os.ReadFile(sshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := "gate-ssh-failure-marker"
+	writeExe(t, sshPath, "#!/bin/sh\ncase \"$*\" in *"+marker+"*) printf 'ssh: connect to host pi-ssh port 22: Connection refused\\n' >&2; exit 255 ;; esac\n"+
+		strings.TrimPrefix(string(orig), "#!/bin/sh\n"))
+	gate := filepath.Join(rf.root, marker)
+
+	stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", gate)
+	if code != 1 {
+		t.Fatalf("check exit = %d, want 1; stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stderr, "ssh rpi failed while running the gate")
+	assertContains(t, stderr, "Connection refused")
+	assertNotContains(t, stdout, "gate: failed")
+	assertNotContains(t, stdout, "gate: passed")
+}
+
+func TestCheckRemoteMissingWorktreeOrReport(t *testing.T) {
+	t.Run("no report on Host despite stale local report", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		commitRemoteFile(t, rf.remoteWorktree(rec.Name), "remote.txt", "remote work\n")
+		writeReport(t, rec.Report, "stale local report")
+		marker := filepath.Join(rf.root, "gate-ran")
+		gate := filepath.Join(rf.root, "remote-missing-report-gate.sh")
+		writeExe(t, gate, fmt.Sprintf("#!/bin/sh\nprintf 'ran\\n' > %q\n", marker))
+
+		stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", gate)
+		if code != 1 {
+			t.Fatalf("check exit = %d, want 1; stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+		}
+		assertContains(t, stderr, "missing report")
+		assertContains(t, stderr, "rpi")
+		assertNotContains(t, stdout, "stale local report")
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("gate ran without a report: err=%v", err)
+		}
+	})
+
+	t.Run("missing worktree on Host", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+		gitOutput(t, remoteRepoPath(rf), "worktree", "remove", "--force", rec.CWD)
+		marker := filepath.Join(rf.root, "gate-ran")
+		gate := filepath.Join(rf.root, "remote-missing-worktree-gate.sh")
+		writeExe(t, gate, fmt.Sprintf("#!/bin/sh\nprintf 'ran\\n' > %q\n", marker))
+
+		stdout, stderr, code := rf.runInDir(rf.workRepo, "", "check", rec.Name, "--", gate)
+		if code != 1 {
+			t.Fatalf("check exit = %d, want 1; stderr:\n%s\nstdout:\n%s", code, stderr, stdout)
+		}
+		assertContains(t, stderr, "missing worktree")
+		assertContains(t, stderr, "rpi")
+		assertContains(t, stderr, rec.CWD)
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("gate ran without a worktree: err=%v", err)
+		}
+	})
+}
+
+func TestCheckRemoteSignalStopsGateAndChildren(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sig  syscall.Signal
+	}{
+		{name: "SIGINT", sig: syscall.SIGINT},
+		{name: "SIGTERM", sig: syscall.SIGTERM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rf := newRemoteFixture(t)
+			launchRemoteForReturn(t, rf, "widget")
+			rec := rf.onlyRecord()
+			writeRemoteReport(t, rec.RemoteReport, "Remote report.\n")
+			gatePID := filepath.Join(rf.root, "remote-gate.pid")
+			childPID := filepath.Join(rf.root, "remote-gate-child.pid")
+			gate := filepath.Join(rf.root, "slow-remote-gate.sh")
+			writeExe(t, gate, fmt.Sprintf(`#!/bin/sh
+echo $$ > %q
+sleep 120 &
+echo $! > %q
+wait
+`, gatePID, childPID))
+
+			cmd := exec.Command(binaryPath, "subagent", "check", rec.Name, "--", gate)
+			cmd.Dir = rf.workRepo
+			cmd.Env = rf.buildEnv()
+			proc := startCmd(t, cmd)
+			gatePid := waitForPIDFile(t, gatePID)
+			childPid := waitForPIDFile(t, childPID)
+			registerPIDCleanup(t, gatePid)
+			registerPIDCleanup(t, childPid)
+			if err := cmd.Process.Signal(tc.sig); err != nil {
+				t.Fatalf("signal check: %v", err)
+			}
+			if err := proc.wait(); err == nil {
+				t.Fatalf("expected check to exit non-zero after %s", tc.name)
+			}
+			waitForCondition(t, "remote gate and child stopped", func() bool {
+				return !pidAlive(gatePid) && !pidAlive(childPid)
+			})
+		})
+	}
 }

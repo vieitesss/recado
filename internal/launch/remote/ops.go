@@ -1,16 +1,21 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vieitesss/recado/internal/launch/machines"
 	"github.com/vieitesss/recado/internal/launch/shell"
+	"github.com/vieitesss/recado/internal/launch/ssh"
 	"github.com/vieitesss/recado/internal/launch/state"
 )
 
@@ -185,4 +190,128 @@ git -C "$1" branch -D "$3"`
 func (c Conn) DiscardCommand(wt string) (string, error) {
 	script := buildRemoteScript([]string{wt}, `git -C "$1" reset --hard HEAD && git -C "$1" clean -ffd`)
 	return "ssh " + shell.Quote(c.sshTarget) + " " + shell.Quote(script), nil
+}
+
+const gateExitMarker = "__RECADO_GATE_EXIT__"
+
+// GateResult is the outcome of a gate command run on a Host.
+type GateResult struct {
+	ExitCode    int
+	Interrupted bool
+}
+
+// RunGate runs argv in dir on the Host with combined output written to out.
+// On ctx cancellation it stops the gate and its children on the Host before
+// returning Interrupted. A missing or unusable SSH session is an error, not a
+// gate failure.
+func (c Conn) RunGate(ctx context.Context, argv []string, dir string, out io.Writer) (GateResult, error) {
+	if len(argv) == 0 {
+		return GateResult{}, errors.New("gate command is empty")
+	}
+	token := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	args := make([]string, 0, 2+len(argv))
+	args = append(args, dir, token)
+	args = append(args, argv...)
+	const body = `dir="$1"; token="$2"; shift 2
+pidfile="${TMPDIR:-/tmp}/recado-check-$token.pid"
+cd "$dir" || { printf 'cannot enter worktree %s on host\n' "$dir" >&2; exit 1; }
+printf '%s\n' "$$" > "$pidfile" || { printf 'cannot record gate process in %s\n' "$pidfile" >&2; exit 1; }
+rc=0
+"$@" 2>&1 || rc=$?
+rm -f "$pidfile"
+printf '` + gateExitMarker + ` %s\n' "$rc" >&2
+exit 0`
+	script := buildRemoteScript(args, body)
+	cmd, err := ssh.Command(context.WithoutCancel(ctx), c.sshTarget, script)
+	if err != nil {
+		return GateResult{}, fmt.Errorf("ssh %s failed while running the gate: %w", c.host, err)
+	}
+	cmd.Stdout = out
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		return GateResult{}, fmt.Errorf("ssh %s failed while running the gate: %w", c.host, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case waitErr := <-done:
+		return c.parseGateResult(waitErr, errBuf.String())
+	case <-ctx.Done():
+		stopErr := c.stopGate(token)
+		if stopErr != nil {
+			_ = cmd.Process.Kill()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+			}
+			return GateResult{}, fmt.Errorf("ssh %s failed while stopping the gate: %w", c.host, stopErr)
+		}
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			_ = cmd.Process.Kill()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+			}
+			return GateResult{}, fmt.Errorf("ssh %s timed out waiting for the gate to stop", c.host)
+		}
+		return GateResult{Interrupted: true}, nil
+	}
+}
+
+func (c Conn) parseGateResult(waitErr error, stderr string) (GateResult, error) {
+	for _, line := range strings.Split(stderr, "\n") {
+		if rest, ok := strings.CutPrefix(line, gateExitMarker+" "); ok {
+			code, err := strconv.Atoi(strings.TrimSpace(rest))
+			if err == nil && code >= 0 && code <= 255 {
+				return GateResult{ExitCode: code}, nil
+			}
+		}
+	}
+	msg := strings.TrimSpace(stderr)
+	if msg == "" && waitErr != nil {
+		msg = waitErr.Error()
+	}
+	if msg == "" {
+		msg = "gate exit status was not reported"
+	}
+	return GateResult{}, fmt.Errorf("ssh %s failed while running the gate: %s", c.host, msg)
+}
+
+func (c Conn) stopGate(token string) error {
+	const body = `pidfile="${TMPDIR:-/tmp}/recado-check-$1.pid"
+i=0
+while [ ! -s "$pidfile" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i + 1)); done
+root=$(cat "$pidfile" 2>/dev/null) || root=
+case $root in
+  ''|*[!0-9]*) rm -f "$pidfile"; exit 0 ;;
+esac
+pids=$(ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$root" '
+  { parent[$1] = $2; list[++n] = $1 }
+  END {
+    tree[root] = 1
+    changed = 1
+    while (changed) {
+      changed = 0
+      for (i = 1; i <= n; i++) {
+        p = list[i]
+        if (!(p in tree) && (parent[p] in tree)) { tree[p] = 1; changed = 1 }
+      }
+    }
+    for (p in tree) printf "%s ", p
+  }')
+rm -f "$pidfile"
+if [ -z "$pids" ]; then exit 0; fi
+kill -TERM $pids 2>/dev/null || true
+sleep 0.2
+kill -KILL $pids 2>/dev/null || true
+exit 0`
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := c.runScript(ctx, nil, []string{token}, body)
+	return err
 }
