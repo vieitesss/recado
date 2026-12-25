@@ -348,6 +348,12 @@ const cases = {
 		result({ afterDelete, afterRecreate: attempts.length });
 	},
 
+	async turnEvents() {
+		await emit("session.created", "ses_a");
+		await emit("session.execution.started", "ses_a");
+		await emit("session.execution.succeeded", "ses_a");
+		result({});
+	},
 	async sessionMoved() {
 		if (process.env.SESSION_MODEL) {
 			await recadoAs("ses_a", "hook", "opencode", "session-start", "--model", process.env.SESSION_MODEL);
