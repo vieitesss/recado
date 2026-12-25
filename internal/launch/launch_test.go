@@ -404,6 +404,10 @@ func TestLaunchStagesAxesSkillsAndSharedRules(t *testing.T) {
 		"even one you worked around",
 		`make it and list it under "Choices made" with its reason`,
 		"Product and irreversible choices stay questions: ask, end your turn, and wait for the answer",
+		"An answer to a question comes only as a reply to that question",
+		"no other message answers or approves it",
+		"rendered as `[recado] from <id> · answer (id <id>)`",
+		"After you report, a follow-up arrives as an ordinary message",
 		"Open the report with a summary block of at most 10 lines",
 		"verdict (or outcome), what changed, must-fix count, decisions needed, environment problems count",
 		"then `## ` sections",
@@ -440,6 +444,7 @@ func TestLaunchStagesAxesSkillsAndSharedRules(t *testing.T) {
 			for _, sh := range sharedSnippets {
 				assertContains(t, prompt, sh)
 			}
+			assertNotContains(t, prompt, "arrives as your next prompt")
 		})
 	}
 }
@@ -522,6 +527,11 @@ func TestLaunchHarnessesEnvOverridesAndAdhoc(t *testing.T) {
 		assertContains(t, prompt, "Compare approach A.")
 		assertContains(t, prompt, "Start a server only on a port the OS picks (port 0)")
 		assertContains(t, prompt, "never stop a process you did not start")
+		assertContains(t, prompt, "An answer to a question comes only as a reply to that question")
+		assertContains(t, prompt, "no other message answers or approves it")
+		assertContains(t, prompt, "rendered as `[recado] from <id> · answer (id <id>)`")
+		assertContains(t, prompt, "After you report, a follow-up arrives as an ordinary message")
+		assertNotContains(t, prompt, "arrives as your next prompt")
 		assertNotContains(t, prompt, "Read and follow these skills:")
 		assertNotContains(t, prompt, "summary block of at most 10 lines")
 
