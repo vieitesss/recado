@@ -8,10 +8,11 @@ import (
 )
 
 const (
-	identityConv    = "1208f8ee-309e-4f0b-bf0c-6a0aa1262060"
-	identityConvID  = "1208f8ee"
-	identityCodex   = "01a22336-0000-7000-8000-969a76713fa4"
-	identityCodexID = "76713fa4"
+	identityConv         = "1208f8ee-309e-4f0b-bf0c-6a0aa1262060"
+	identityConvID       = "1208f8ee"
+	identityCodex        = "01a22336-0000-7000-8000-969a76713fa4"
+	identityCodexID      = "76713fa4"
+	identityCodexChildID = "abcdef12"
 )
 
 func TestIdentityWhoami(t *testing.T) {
@@ -77,14 +78,44 @@ func TestIdentityWhoami(t *testing.T) {
 			wantErr: "RECADO_ADDR:",
 		},
 		{
-			name:    "malformed address fails even when own marker's session is present",
-			env:     []string{"RECADO_HARNESS=agy", "RECADO_ADDR=Nope!", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			name: "own marker's agy session ignores a malformed inherited address",
+			env:  []string{"RECADO_HARNESS=agy", "RECADO_ADDR=Nope!", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local(identityConvID),
+		},
+		{
+			name: "own marker's agy session ignores an inherited address",
+			env:  []string{"RECADO_HARNESS=agy", "RECADO_ADDR=worker", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			want: addr.Local(identityConvID),
+		},
+		{
+			name: "own marker's codex session ignores an inherited address",
+			env:  []string{"RECADO_HARNESS=codex", "RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			want: addr.Local(identityCodexID),
+		},
+		{
+			name: "own marker's agy session without its signal keeps the launcher address",
+			env:  []string{"RECADO_HARNESS=agy", "RECADO_ADDR=worker"},
+			want: addr.Local("worker"),
+		},
+		{
+			name: "own marker's codex session without its signal keeps the launcher address",
+			env:  []string{"RECADO_HARNESS=codex", "RECADO_ADDR=worker"},
+			want: addr.Local("worker"),
+		},
+		{
+			name:    "malformed address still fails beside a codex marker without its signal",
+			env:     []string{"RECADO_HARNESS=codex", "RECADO_ADDR=Nope!"},
 			wantErr: "RECADO_ADDR:",
 		},
 		{
 			name: "remote address stands when nothing else names an Agent",
 			env:  []string{"RECADO_ADDR=rpi/worker"},
 			want: addr.Address{Machine: "rpi", Agent: "worker"},
+		},
+		{
+			name: "own claude marker keeps a remote launcher address intact",
+			env:  []string{"RECADO_HARNESS=claude", "RECADO_ADDR=recado://remote/agent"},
+			want: addr.Address{Machine: "remote", Agent: "agent"},
 		},
 		{
 			name: "own marker's native session names the Agent without an address",
@@ -103,7 +134,12 @@ func TestIdentityWhoami(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := (Identity{Harnesses: Default(), Env: tc.env}).Whoami()
+			got, err := (Identity{
+				Harnesses: Default(),
+				Env:       tc.env,
+				start:     400,
+				processes: func() map[int]process { return nil },
+			}).Whoami()
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("Whoami(%v) error = %v, want it to contain %q", tc.env, err, tc.wantErr)
@@ -133,6 +169,12 @@ func TestIdentityLaunchedBy(t *testing.T) {
 		{"a shim says its session was launched", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager"}, true, "recado://local/manager"},
 		{"a shim without the signal is nested", []string{"RECADO_HARNESS=pi", "RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager"}, false, ""},
 		{"empty manager records nothing", []string{"RECADO_ADDR=worker", "RECADO_MANAGER="}, false, ""},
+		{"a hook started from inside a codex session records no creator", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_THREAD_ID=" + identityCodex}, false, ""},
+		{"a settings harness hook with a codex variable records no creator even when launched", []string{"RECADO_HARNESS=claude", "RECADO_ADDR=parent", "RECADO_MANAGER=recado://local/manager", "CODEX_SESSION_ID=" + identityCodex}, true, ""},
+		{"whitespace CODEX_THREAD_ID still records the manager", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_THREAD_ID=   "}, false, "recado://local/manager"},
+		{"whitespace CODEX_SESSION_ID still records the manager", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_SESSION_ID=   "}, false, "recado://local/manager"},
+		{"non-blank invalid CODEX_THREAD_ID still counts as set", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_THREAD_ID=!!!"}, false, ""},
+		{"non-blank invalid CODEX_SESSION_ID still counts as set", []string{"RECADO_ADDR=worker", "RECADO_MANAGER=recado://local/manager", "CODEX_SESSION_ID=!!!"}, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := (Identity{Harnesses: Default(), Env: tc.env}).LaunchedBy(tc.launched)
@@ -260,35 +302,121 @@ func TestIdentityHookAgent(t *testing.T) {
 			want: "subagent-1",
 		},
 		{
+			name:     "launcher address is not claude's when a codex variable names the outer session",
+			h:        claude,
+			env:      []string{"RECADO_ADDR=parent", "CODEX_THREAD_ID=" + identityCodex},
+			fallback: "abcd1234",
+			want:     "abcd1234",
+		},
+		{
+			name: "launcher address is not agy's when a codex variable names the outer session",
+			h:    agy,
+			env: []string{
+				"RECADO_ADDR=parent", "CODEX_SESSION_ID=" + identityCodex,
+				"ANTIGRAVITY_CONVERSATION_ID=" + identityConv,
+			},
+			want: identityConvID,
+		},
+		{
+			name:     "codex variable ignores a malformed inherited address for claude",
+			h:        claude,
+			env:      []string{"RECADO_ADDR=Nope!", "CODEX_THREAD_ID=" + identityCodex},
+			fallback: "abcd1234",
+			want:     "abcd1234",
+		},
+		{
 			name: "native agy session names the Agent",
 			h:    agy,
 			env:  []string{"ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
 			want: identityConvID,
 		},
 		{
-			name: "foreign marker ignores the launcher address and uses the codex thread",
+			name: "foreign marker ignores the inherited codex thread and uses the payload",
 			h:    codex,
 			env: []string{
 				"RECADO_HARNESS=pi", "RECADO_ADDR=parent",
 				"CODEX_THREAD_ID=" + identityCodex,
 				"CODEX_SESSION_ID=01a2231d-2d78-7922-9df2-27c155547f35",
 			},
-			want: identityCodexID,
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
 		},
 		{
-			name: "own marker pair is inherited, so codex uses its thread",
+			name: "own marker pair is inherited, so codex uses the payload not the codex thread",
 			h:    codex,
 			env: []string{
 				"RECADO_HARNESS=codex", "RECADO_ADDR=worker",
 				"CODEX_THREAD_ID=" + identityCodex,
 			},
-			want: identityCodexID,
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
 		},
 		{
-			name: "launcher address overrides the codex thread without a marker",
+			name: "launcher address still names codex without the codex variables",
 			h:    codex,
-			env:  []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			env:  []string{"RECADO_ADDR=worker"},
 			want: "worker",
+		},
+		{
+			name: "whitespace CODEX_THREAD_ID leaves a settings hook the launcher address",
+			h:    agy,
+			env:  []string{"RECADO_ADDR=launched-sub", "CODEX_THREAD_ID=   "},
+			want: "launched-sub",
+		},
+		{
+			name: "whitespace CODEX_SESSION_ID leaves a settings hook the launcher address",
+			h:    agy,
+			env:  []string{"RECADO_ADDR=launched-sub", "CODEX_SESSION_ID=   "},
+			want: "launched-sub",
+		},
+		{
+			name: "whitespace CODEX_THREAD_ID leaves a codex hook the launcher address",
+			h:    codex,
+			env:  []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=   "},
+			want: "worker",
+		},
+		{
+			name: "whitespace CODEX_SESSION_ID leaves a codex hook the launcher address",
+			h:    codex,
+			env:  []string{"RECADO_ADDR=worker", "CODEX_SESSION_ID=   "},
+			want: "worker",
+		},
+		{
+			name: "valid CODEX_SESSION_ID still counts when CODEX_THREAD_ID is blank",
+			h:    codex,
+			env: []string{
+				"RECADO_ADDR=worker", "CODEX_THREAD_ID=   ",
+				"CODEX_SESSION_ID=01a2231d-2d78-7922-9df2-27c155547f35",
+			},
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
+		},
+		{
+			name:     "invalid non-blank CODEX_THREAD_ID still makes a codex hook nested",
+			h:        codex,
+			env:      []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=!!!"},
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
+		},
+		{
+			name:     "nested codex hook ignores the launcher address and uses the payload",
+			h:        codex,
+			env:      []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
+		},
+		{
+			name:     "nested codex hook uses the payload with only the codex session variable",
+			h:        codex,
+			env:      []string{"RECADO_ADDR=worker", "CODEX_SESSION_ID=01a2231d-2d78-7922-9df2-27c155547f35"},
+			fallback: identityCodexChildID,
+			want:     identityCodexChildID,
+		},
+		{
+			name:    "nested codex hook with no payload fails rather than using the parent id",
+			h:       codex,
+			env:     []string{"RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			wantErr: "harness codex did not report an agent id",
 		},
 		{
 			name:     "payload names the Agent when nothing else does",
@@ -460,8 +588,14 @@ func TestIdentityWhoamiPrefersTheInnermostHarness(t *testing.T) {
 			want:  "11111111",
 		},
 		{
-			name:   "the environment marker's harness is left out",
+			name:   "the chain decides for the environment marker's harness too",
 			chain:  ancestorChain("recado", "sh", "codex", "launchd"),
+			marker: "codex",
+			want:   identityCodexID,
+		},
+		{
+			name:   "the chain can choose the native harness over the environment marker's harness",
+			chain:  ancestorChain("recado", "sh", "agy", "codex"),
 			marker: "codex",
 			want:   "11111111",
 		},
@@ -486,6 +620,98 @@ func TestIdentityWhoamiPrefersTheInnermostHarness(t *testing.T) {
 			}
 			if ps > 1 {
 				t.Errorf("detecting read the process table %d times; want at most one", ps)
+			}
+		})
+	}
+}
+
+func TestIdentityWhoamiKeepsTheNativeAnswerBehindAnUnrecognisedProcess(t *testing.T) {
+	const claudeID = "01a177db"
+	env := []string{
+		"RECADO_HARNESS=claude",
+		"RECADO_ADDR=" + claudeID,
+		"CODEX_THREAD_ID=" + identityCodex,
+	}
+	for _, tc := range []struct {
+		name  string
+		chain map[int]process
+		want  string
+	}{
+		{
+			name:  "a codex running as node inside claude answers codex",
+			chain: ancestorChain("sh", "node", "claude"),
+			want:  identityCodexID,
+		},
+		{
+			name:  "a versioned codex inside claude answers codex",
+			chain: ancestorChain("sh", "codex-0.1", "claude"),
+			want:  identityCodexID,
+		},
+		{
+			name:  "claude nested in codex answers claude",
+			chain: ancestorChain("claude", "codex"),
+			want:  claudeID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := (Identity{
+				Harnesses: Default(),
+				Env:       env,
+				start:     400,
+				processes: func() map[int]process { return tc.chain },
+			}).Whoami()
+			if err != nil || got != addr.Local(tc.want) {
+				t.Fatalf("Whoami(%v) = %v, %v; want recado://local/%s", env, got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestIdentityWhoamiAndHookAgentAgreeForCodexAndAgyMarkers(t *testing.T) {
+	codex, _ := Default().Lookup("codex")
+	agy, _ := Default().Lookup("agy")
+
+	for _, tc := range []struct {
+		name      string
+		h         Harness
+		whoamiEnv []string
+		hookEnv   []string
+		fallback  string
+		want      string
+	}{
+		{
+			name:      "codex session-start matches whoami in its shell",
+			h:         codex,
+			whoamiEnv: []string{"RECADO_HARNESS=codex", "RECADO_ADDR=worker", "CODEX_THREAD_ID=" + identityCodex},
+			hookEnv:   []string{"RECADO_HARNESS=codex", "RECADO_ADDR=worker"},
+			fallback:  identityCodexID,
+			want:      identityCodexID,
+		},
+		{
+			name:      "agy session-start matches whoami beside the same marker",
+			h:         agy,
+			whoamiEnv: []string{"RECADO_HARNESS=agy", "RECADO_ADDR=worker", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			hookEnv:   []string{"RECADO_HARNESS=agy", "RECADO_ADDR=worker", "ANTIGRAVITY_CONVERSATION_ID=" + identityConv},
+			fallback:  "ffffffff",
+			want:      identityConvID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			who, err := (Identity{
+				Harnesses: Default(),
+				Env:       tc.whoamiEnv,
+				start:     400,
+				processes: func() map[int]process { return nil },
+			}).Whoami()
+			if err != nil || who != addr.Local(tc.want) {
+				t.Fatalf("Whoami(%v) = %v, %v; want recado://local/%s", tc.whoamiEnv, who, err, tc.want)
+			}
+			hook, err := (Identity{Harnesses: Default(), Env: tc.hookEnv}).HookAgent(tc.h, tc.fallback)
+			if err != nil || hook != tc.want {
+				t.Fatalf("HookAgent(%s, %q) = %q, %v; want %q", tc.h.Name(), tc.fallback, hook, err, tc.want)
+			}
+			if string(who.Agent) != hook {
+				t.Errorf("whoami = %s and session-start = %s; want the same id", who.Agent, hook)
 			}
 		})
 	}

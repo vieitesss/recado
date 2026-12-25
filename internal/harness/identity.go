@@ -26,22 +26,64 @@ type Identity struct {
 // Whoami returns the Address the invocation runs as for whoami, send and ask.
 func (i Identity) Whoami() (addr.Address, error) {
 	marker := EnvHarness(i.Env)
-	if marker != "" {
-		if id, ok := i.detectNative(marker); ok {
+	if marker == "" {
+		pair, ok, err := i.launcherAddr()
+		if err != nil {
+			return addr.Address{}, err
+		}
+		if ok {
+			return pair, nil
+		}
+		if id, ok := i.detectNative(""); ok {
 			return addr.Local(id), nil
 		}
+		return addr.Address{}, errUnknownIdentity()
 	}
-	self, ok, err := i.launcherAddr()
-	if err != nil {
-		return addr.Address{}, err
+
+	pair, pairOK, pairErr := i.launcherAddr()
+	var named Harness
+	var namedID string
+	var namedNative bool
+	hasNamed := false
+	if h, ok := i.Harnesses.Lookup(marker); ok {
+		named, hasNamed = h, true
+		namedID, namedNative = nativeSessionID(named, i.Env)
 	}
-	if ok {
-		return self, nil
+	_, fromSettings := named.(Settings)
+	// Codex and Agy export no pair of their own. A pair beside their marker
+	// came from a parent session, so their own session signal names them.
+	if hasNamed && fromSettings && namedNative {
+		pair, pairOK, pairErr = addr.Address{}, false, nil
 	}
-	if id, ok := i.detectNative(""); ok {
-		return addr.Local(id), nil
+	found := make([]detection, 0, len(i.Harnesses)+2)
+	for _, h := range i.Harnesses {
+		if h.Name() == marker {
+			continue
+		}
+		if id, ok := nativeSessionID(h, i.Env); ok {
+			found = append(found, detection{harness: h, id: id, native: true})
+		}
 	}
-	return addr.Address{}, fmt.Errorf("cannot tell which agent this is: set RECADO_ADDR or run inside a supported harness")
+	if hasNamed && pairOK && pair.IsLocal() {
+		found = append(found, detection{harness: named, id: pair.Agent, named: true})
+	}
+	if hasNamed && namedNative {
+		found = append(found, detection{harness: named, id: namedID, named: true, native: true})
+	}
+	if len(found) == 0 {
+		if pairErr != nil {
+			return addr.Address{}, pairErr
+		}
+		if pairOK {
+			return pair, nil
+		}
+		return addr.Address{}, errUnknownIdentity()
+	}
+	return addr.Local(i.innermost(found).id), nil
+}
+
+func errUnknownIdentity() error {
+	return fmt.Errorf("cannot tell which agent this is: set RECADO_ADDR or run inside a supported harness")
 }
 
 // HookAgent returns the Agent id a lifecycle hook for h names. fallback is the
@@ -52,7 +94,13 @@ func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 	// its settings file runs hooks in the environment it started with, so there
 	// a pair naming that harness came from a parent session.
 	_, fromSettings := h.(Settings)
-	if marker == "" || (marker == h.Name() && !fromSettings) {
+	codexEnv := hasCodexSessionEnv(i.Env)
+	// A Codex hook that sees Codex's shell variables is running in a Codex
+	// nested inside another Codex: the variable names the parent and the
+	// payload names this session, so neither a launcher address nor the
+	// variable can identify this hook.
+	nestedCodex := codexEnv && h.Name() == "codex"
+	if !(codexEnv && fromSettings) && (marker == "" || (marker == h.Name() && !fromSettings)) {
 		self, ok, err := i.launcherAddr()
 		if err != nil {
 			return "", err
@@ -64,7 +112,11 @@ func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 			return self.Agent, nil
 		}
 	}
-	id, ok := nativeSessionID(h, i.Env)
+	var id string
+	var ok bool
+	if !nestedCodex {
+		id, ok = nativeSessionID(h, i.Env)
+	}
 	if !ok && fallback != "" {
 		id, ok = fallback, true
 	}
@@ -91,7 +143,11 @@ func (i Identity) LaunchedBy(launched bool) string {
 	if _, ok := lookupEnv(i.Env, "RECADO_ADDR"); !ok {
 		return ""
 	}
-	if launched || EnvHarness(i.Env) == "" {
+	marker := EnvHarness(i.Env)
+	if hasCodexSessionEnv(i.Env) && (marker == "" || i.settingsMarker(marker)) {
+		return ""
+	}
+	if launched || marker == "" {
 		return manager
 	}
 	return ""
@@ -112,6 +168,15 @@ func (i Identity) CaptureAgent(h Harness) (string, bool) {
 		return "", false
 	}
 	return id, true
+}
+
+func (i Identity) settingsMarker(marker string) bool {
+	h, ok := i.Harnesses.Lookup(marker)
+	if !ok {
+		return false
+	}
+	_, fromSettings := h.(Settings)
+	return fromSettings
 }
 
 func (i Identity) launcherAddr() (addr.Address, bool, error) {
@@ -136,26 +201,62 @@ func (i Identity) detectNative(except string) (string, bool) {
 			continue
 		}
 		if id, ok := nativeSessionID(h, i.Env); ok {
-			found = append(found, detection{harness: h, id: id})
+			found = append(found, detection{harness: h, id: id, native: true})
 		}
 	}
-	switch len(found) {
-	case 0:
+	if len(found) == 0 {
 		return "", false
-	case 1:
-		return found[0].id, true
 	}
-	innermost := found[0]
-	processAncestor(i.chainStart(), i.chainTable(), func(command string) bool {
+	return i.innermost(found).id, true
+}
+
+func (i Identity) innermost(found []detection) detection {
+	if len(found) == 1 {
+		return found[0]
+	}
+	table := i.chainTable()
+	var matched []detection
+	for n, pid := 0, i.chainStart(); pid > 1 && n < 32; n++ {
+		p, ok := table[pid]
+		if !ok || p.parent == pid {
+			break
+		}
 		for _, d := range found {
-			if matchesHarnessProcess(d.harness.Name(), command) {
-				innermost = d
-				return true
+			if matchesHarnessProcess(d.harness.Name(), p.command) {
+				matched = append(matched, d)
+				break
 			}
 		}
-		return false
-	})
-	return innermost.id, true
+		pid = p.parent
+	}
+	for idx, d := range matched {
+		if !d.named || d.native || namedIsBacked(found, d, matched[idx+1:]) {
+			return d
+		}
+	}
+	return found[0]
+}
+
+// namedIsBacked reports whether every other harness whose own signal sees this
+// session appears further out in the chain than the harness RECADO_HARNESS
+// names. Otherwise one of them may be the unrecognised process nearer by, so
+// the named harness must not take the answer. Only a named harness whose sole
+// evidence is the RECADO_ADDR pair needs this guard; a named harness with its
+// own native signal competes in the chain like any two native signals.
+func namedIsBacked(found []detection, named detection, further []detection) bool {
+	shown := make(map[string]bool, len(further))
+	for _, d := range further {
+		shown[d.harness.Name()] = true
+	}
+	for _, d := range found {
+		if !d.native || d.harness.Name() == named.harness.Name() {
+			continue
+		}
+		if !shown[d.harness.Name()] {
+			return false
+		}
+	}
+	return true
 }
 
 func (i Identity) chainStart() int {
@@ -170,6 +271,20 @@ func (i Identity) chainTable() map[int]process {
 		return i.processes()
 	}
 	return processTable()
+}
+
+// hasCodexSessionEnv reports whether a shell inherited Codex's session
+// variables. Codex exports both to every command it spawns, so a hook that
+// sees either was started from a Codex command and its RECADO_ADDR belongs to
+// that outer session. A blank value counts as unset, as Codex.SessionID treats
+// it; any non-blank value counts as set even when it names no valid id.
+func hasCodexSessionEnv(env []string) bool {
+	for _, name := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+		if value, ok := lookupEnv(env, name); ok && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func nativeSessionID(h Harness, env []string) (string, bool) {
@@ -209,11 +324,16 @@ func shortSessionID(sessionID string, part idPart) string {
 type detection struct {
 	harness Harness
 	id      string
+	named   bool
+	native  bool
 }
 
 var harnessProcesses = map[string]func(string) bool{
-	"agy":   isAgyProcess,
-	"codex": func(command string) bool { return isProcess(command, "codex") },
+	"agy":      isAgyProcess,
+	"claude":   isClaudeProcess,
+	"codex":    func(command string) bool { return isProcess(command, "codex") },
+	"opencode": func(command string) bool { return isProcess(command, "opencode") },
+	"pi":       func(command string) bool { return isProcess(command, "pi") },
 }
 
 func matchesHarnessProcess(name, command string) bool {

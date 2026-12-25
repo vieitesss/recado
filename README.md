@@ -164,7 +164,10 @@ success, `1` failure, `2` usage error or unknown address.
   and keeps the session it runs in (see [docs/adr/0006](docs/adr/0006-inherited-identity-is-not-yours.md)).
   A launcher that itself runs inside an agent's session has to unset
   `RECADO_HARNESS` for the agent it starts, or `RECADO_ADDR` does not name that
-  agent.
+  agent. Inside a Codex session `RECADO_ADDR=x codex` is ignored because Codex
+  exports `CODEX_THREAD_ID` and `CODEX_SESSION_ID` to its commands, so to choose
+  the address unset both variables first
+  (`env -u CODEX_THREAD_ID -u CODEX_SESSION_ID RECADO_ADDR=x codex`).
 - `--kind` is free text (`message` by default; only `question` changes how the
   message is shown). `--meta k=v` attaches string metadata recado passes
   through untouched. `--file PATH` attaches files to `send`, `ask` and `reply`

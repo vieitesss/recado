@@ -40,8 +40,10 @@ type Codex struct {
 func (c *Codex) Name() string { return "codex" }
 
 // SessionID reports the agent id from the thread id Codex exports to every
-// shell command it spawns, so no session env file is needed; hooks get no such
-// variable and read their session id from stdin instead.
+// shell command it spawns, so no session env file is needed. A hook usually
+// has no such variable and reads its own session id from stdin; a hook that
+// sees one belongs to a Codex started from another Codex command, whose
+// variable names the outer Codex.
 func (c *Codex) SessionID(env []string) (string, bool) {
 	threadID, ok := lookupEnv(env, "CODEX_THREAD_ID")
 	if !ok {
