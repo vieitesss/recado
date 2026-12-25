@@ -61,14 +61,14 @@ func (i Identity) Whoami() (addr.Address, error) {
 			continue
 		}
 		if id, ok := nativeSessionID(h, i.Env); ok {
-			found = append(found, detection{harness: h, id: id})
+			found = append(found, detection{harness: h, id: id, native: true})
 		}
 	}
 	if hasNamed && pairOK && pair.IsLocal() {
-		found = append(found, detection{harness: named, id: pair.Agent})
+		found = append(found, detection{harness: named, id: pair.Agent, named: true})
 	}
 	if hasNamed && namedNative {
-		found = append(found, detection{harness: named, id: namedID})
+		found = append(found, detection{harness: named, id: namedID, named: true, native: true})
 	}
 	if len(found) == 0 {
 		if pairErr != nil {
@@ -201,7 +201,7 @@ func (i Identity) detectNative(except string) (string, bool) {
 			continue
 		}
 		if id, ok := nativeSessionID(h, i.Env); ok {
-			found = append(found, detection{harness: h, id: id})
+			found = append(found, detection{harness: h, id: id, native: true})
 		}
 	}
 	if len(found) == 0 {
@@ -214,17 +214,49 @@ func (i Identity) innermost(found []detection) detection {
 	if len(found) == 1 {
 		return found[0]
 	}
-	innermost := found[0]
-	processAncestor(i.chainStart(), i.chainTable(), func(command string) bool {
+	table := i.chainTable()
+	var matched []detection
+	for n, pid := 0, i.chainStart(); pid > 1 && n < 32; n++ {
+		p, ok := table[pid]
+		if !ok || p.parent == pid {
+			break
+		}
 		for _, d := range found {
-			if matchesHarnessProcess(d.harness.Name(), command) {
-				innermost = d
-				return true
+			if matchesHarnessProcess(d.harness.Name(), p.command) {
+				matched = append(matched, d)
+				break
 			}
 		}
-		return false
-	})
-	return innermost
+		pid = p.parent
+	}
+	for idx, d := range matched {
+		if !d.named || d.native || namedIsBacked(found, d, matched[idx+1:]) {
+			return d
+		}
+	}
+	return found[0]
+}
+
+// namedIsBacked reports whether every other harness whose own signal sees this
+// session appears further out in the chain than the harness RECADO_HARNESS
+// names. Otherwise one of them may be the unrecognised process nearer by, so
+// the named harness must not take the answer. Only a named harness whose sole
+// evidence is the RECADO_ADDR pair needs this guard; a named harness with its
+// own native signal competes in the chain like any two native signals.
+func namedIsBacked(found []detection, named detection, further []detection) bool {
+	shown := make(map[string]bool, len(further))
+	for _, d := range further {
+		shown[d.harness.Name()] = true
+	}
+	for _, d := range found {
+		if !d.native || d.harness.Name() == named.harness.Name() {
+			continue
+		}
+		if !shown[d.harness.Name()] {
+			return false
+		}
+	}
+	return true
 }
 
 func (i Identity) chainStart() int {
@@ -292,6 +324,8 @@ func shortSessionID(sessionID string, part idPart) string {
 type detection struct {
 	harness Harness
 	id      string
+	named   bool
+	native  bool
 }
 
 var harnessProcesses = map[string]func(string) bool{
