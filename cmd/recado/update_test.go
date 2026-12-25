@@ -1,8 +1,15 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"os"
 	osexec "os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -135,7 +142,7 @@ func TestUpdateMainMovesTheBuildIntoPlace(t *testing.T) {
 		`mktemp -d "$RECADO_INSTALL_DIR/.recado.XXXXXX"`,
 		`trap 'rm -rf "$d"' EXIT`,
 		`GOBIN="$d" go install github.com/vieitesss/recado/cmd/recado@main`,
-		`mv -f "$d/recado" "$RECADO_INSTALL_DIR/recado"`,
+		`mv -f "$d/recado" "$RECADO_INSTALL_DIR/${RECADO_INSTALL_NAME:-recado}"`,
 	} {
 		if !strings.Contains(install, want) {
 			t.Fatalf("install = %q, want it to contain %q", install, want)
@@ -185,6 +192,252 @@ func TestUpdateStopsWhenInstallFails(t *testing.T) {
 	a.execCmd = func(*osexec.Cmd) error { n++; return errors.New("exit 1") }
 	if _, err := exec(t, a, "", "update"); err == nil || n != 1 {
 		t.Fatalf("err = %v, commands run = %d", err, n)
+	}
+}
+
+func TestUpdateInstallsOverANonRecadoBinary(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "install-it")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "recado-dev")
+	if err := writeExecutable(bin, []byte("old-binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return bin, nil }
+	var ran []string
+	var installName string
+	a.execCmd = func(c *osexec.Cmd) error {
+		ran = append(ran, strings.Join(c.Args, " "))
+		if c.Args[0] != "sh" {
+			return nil
+		}
+		installName = lastEnv(c.Env, "RECADO_INSTALL_NAME")
+		name := installName
+		if name == "" {
+			name = "recado"
+		}
+		target := filepath.Join(lastEnv(c.Env, "RECADO_INSTALL_DIR"), name)
+		tmp := target + ".stub"
+		if err := writeExecutable(tmp, []byte("new-binary"), 0o700); err != nil {
+			return err
+		}
+		return os.Rename(tmp, target)
+	}
+	out, err := exec(t, a, "", "update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if installName != "recado-dev" {
+		t.Errorf("RECADO_INSTALL_NAME = %q, want recado-dev", installName)
+	}
+	want := []string{"sh -c install-it", bin + " skill setup"}
+	if !slices.Equal(ran, want) {
+		t.Errorf("ran %q, want %q", ran, want)
+	}
+	if !strings.Contains(out, "updated  "+bin) {
+		t.Errorf("out = %q, want it to report %s", out, bin)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "recado")); !os.IsNotExist(err) {
+		t.Errorf("a recado file appeared beside recado-dev: %v", err)
+	}
+	if got, err := os.ReadFile(bin); err != nil || string(got) != "new-binary" {
+		t.Errorf("running binary = %q, %v; want new-binary", got, err)
+	}
+}
+
+func TestUpdateSaysWhenTheInstallLeftTheBinaryUnchanged(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "old-install")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "recado-dev")
+	if err := writeExecutable(bin, []byte("old-binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return bin, nil }
+	var ran []string
+	a.execCmd = func(c *osexec.Cmd) error {
+		ran = append(ran, strings.Join(c.Args, " "))
+		if c.Args[0] != "sh" {
+			return nil
+		}
+		// An install script older than RECADO_INSTALL_NAME writes recado.
+		return writeExecutable(filepath.Join(lastEnv(c.Env, "RECADO_INSTALL_DIR"), "recado"), []byte("new-binary"), 0o700)
+	}
+	out, err := exec(t, a, "", "update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "updated") {
+		t.Errorf("out = %q, want no updated report when the running file did not change", out)
+	}
+	if !strings.Contains(out, "did not change") || !strings.Contains(out, bin) {
+		t.Errorf("out = %q, want it to say %s did not change", out, bin)
+	}
+	want := []string{"sh -c old-install", bin + " skill setup"}
+	if !slices.Equal(ran, want) {
+		t.Errorf("ran %q, want %q", ran, want)
+	}
+	if got, err := os.ReadFile(bin); err != nil || string(got) != "old-binary" {
+		t.Errorf("running binary = %q, %v; want old-binary", got, err)
+	}
+}
+
+func TestUpdateReportsInstalledWhenTheSameVersionReplacesTheFile(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "install-same-version")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "recado")
+	if err := writeExecutable(bin, []byte("same-binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return bin, nil }
+	a.execCmd = func(c *osexec.Cmd) error {
+		if c.Args[0] != "sh" {
+			return nil
+		}
+		name := lastEnv(c.Env, "RECADO_INSTALL_NAME")
+		if name == "" {
+			name = "recado"
+		}
+		target := filepath.Join(lastEnv(c.Env, "RECADO_INSTALL_DIR"), name)
+		tmp := target + ".stub"
+		if err := writeExecutable(tmp, []byte("same-binary"), 0o700); err != nil {
+			return err
+		}
+		return os.Rename(tmp, target)
+	}
+	out, err := exec(t, a, "", "update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "updated  "+bin) {
+		t.Errorf("out = %q, want an updated report: reinstalling the same version is not a failure", out)
+	}
+}
+
+func TestUpdateMainInstallsOverANonRecadoBinary(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "recado-dev")
+	if err := writeExecutable(bin, []byte("old-binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return bin, nil }
+	var ran []string
+	var installName string
+	a.execCmd = func(c *osexec.Cmd) error {
+		ran = append(ran, strings.Join(c.Args, " "))
+		if c.Args[0] != "sh" {
+			return nil
+		}
+		installName = lastEnv(c.Env, "RECADO_INSTALL_NAME")
+		name := installName
+		if name == "" {
+			name = "recado"
+		}
+		target := filepath.Join(lastEnv(c.Env, "RECADO_INSTALL_DIR"), name)
+		tmp := target + ".stub"
+		if err := writeExecutable(tmp, []byte("new-binary"), 0o700); err != nil {
+			return err
+		}
+		return os.Rename(tmp, target)
+	}
+	out, err := exec(t, a, "", "update", "--main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if installName != "recado-dev" {
+		t.Errorf("RECADO_INSTALL_NAME = %q, want recado-dev", installName)
+	}
+	want := []string{"sh -c " + mainInstallCmd, bin + " skill setup"}
+	if !slices.Equal(ran, want) {
+		t.Errorf("ran %q, want %q", ran, want)
+	}
+	if !strings.Contains(out, "updated  "+bin) {
+		t.Errorf("out = %q, want it to report %s", out, bin)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "recado")); !os.IsNotExist(err) {
+		t.Errorf("a recado file appeared beside recado-dev: %v", err)
+	}
+}
+
+func TestInstallScriptInstallsUnderTheRequestedName(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skipf("install.sh supports linux and darwin, not %s", runtime.GOOS)
+	}
+	archive := fmt.Sprintf("recado_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	fixture := t.TempDir()
+	payload := []byte("#!/bin/sh\necho 'recado v9.9.9'\n")
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "recado", Mode: 0o755, Size: int64(len(payload))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture, archive), buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	if err := os.WriteFile(filepath.Join(fixture, "checksums.txt"), []byte(fmt.Sprintf("%x  %s\n", sum, archive)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	curl := "#!/bin/sh\ncp \"$RECADO_TEST_DOWNLOAD_SOURCE/$(basename \"$2\")\" \"$4\"\n"
+	if err := writeExecutable(filepath.Join(binDir, "curl"), []byte(curl), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, installName string
+	}{{"default name", ""}, {"requested name", "recado-dev"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			installDir := t.TempDir()
+			t.Setenv("RECADO_INSTALL_NAME", tc.installName)
+			t.Setenv("RECADO_INSTALL_DIR", installDir)
+			t.Setenv("RECADO_DOWNLOAD_URL", "https://downloads.invalid/releases")
+			t.Setenv("RECADO_VERSION", "")
+			t.Setenv("RECADO_UPDATING", "1")
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("RECADO_TEST_DOWNLOAD_SOURCE", fixture)
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd := osexec.Command("sh", script)
+			cmd.Env = os.Environ()
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("install.sh failed: %v: %s", err, out)
+			}
+			wantName := tc.installName
+			if wantName == "" {
+				wantName = "recado"
+			}
+			wantPath := filepath.Join(installDir, wantName)
+			if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, payload) {
+				t.Errorf("installed file %s = %q, %v; want the release binary", wantPath, got, err)
+			}
+			other := "recado-dev"
+			if wantName == "recado-dev" {
+				other = "recado"
+			}
+			if _, err := os.Stat(filepath.Join(installDir, other)); !os.IsNotExist(err) {
+				t.Errorf("install.sh also wrote %s: %v", other, err)
+			}
+			if !strings.Contains(string(out), "to "+wantPath) {
+				t.Errorf("out = %q, want it to report %s", out, wantPath)
+			}
+		})
 	}
 }
 
