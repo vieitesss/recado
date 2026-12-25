@@ -347,7 +347,7 @@ func TestRemoteLaunchInitPushWorktreePromptAndRecord(t *testing.T) {
 	assertContains(t, sshLog, "worktree add")
 	assertContains(t, sshLog, "mise trust")
 	assertContains(t, rf.readLog("mise.log"), "trust")
-	assertContains(t, rf.readLog("recado.log"), "send recado://rpi/"+resp.Name+" ack")
+	assertContains(t, rf.readLog("recado.log"), "send recado://rpi/"+resp.Name+" Return route open. This is not a reply to any question. Carry on with your brief.")
 
 	// The stub's installation id, which is not this machine's hostname.
 	wantUpstream := "recado+upstream://testinstallationid/manager"
