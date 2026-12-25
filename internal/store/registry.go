@@ -44,6 +44,8 @@ type Agent struct {
 	CWD        string     `json:"cwd,omitempty"`
 	Name       string     `json:"name,omitempty"` // readable name: the repository or directory base
 	Display    string     `json:"-"`              // Name plus a telling id suffix, filled by List
+	LaunchedBy string     `json:"launched_by,omitempty"`
+	Model      string     `json:"model,omitempty"`
 	Started    time.Time  `json:"started"`
 	State      AgentState `json:"state,omitempty"`
 	StateTS    string     `json:"state_ts,omitempty"`
