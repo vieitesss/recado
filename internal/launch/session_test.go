@@ -100,6 +100,64 @@ func TestLaunchWithSessionConcurrentSameName(t *testing.T) {
 	}
 }
 
+func TestLaunchWithSessionLocalEnsureSessionErrors(t *testing.T) {
+	t.Run("new failure keeps rex detail", func(t *testing.T) {
+		f := newFixture(t)
+		f.unsetEnv("REX_BLOCK")
+		f.writeFixtureFile("rex-new-fail-local", "1")
+		_, stderr, code := f.runWithStdin("Work.\n",
+			"launch", "--host", "local", "--stage", "build", "--item", "widget", "--session", "work")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "cannot find or create the local Rex session 'work'")
+		assertContains(t, stderr, "Error: no host named local")
+		assertNotContains(t, stderr, "remote")
+	})
+
+	t.Run("ls failure keeps rex detail", func(t *testing.T) {
+		f := newFixture(t)
+		f.unsetEnv("REX_BLOCK")
+		f.writeFixtureFile("rex-ls-fail-local", "1")
+		_, stderr, code := f.runWithStdin("Work.\n",
+			"launch", "--host", "local", "--stage", "build", "--item", "widget", "--session", "work")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "cannot find or create the local Rex session 'work'")
+		assertContains(t, stderr, "Error: no host named local")
+		assertNotContains(t, stderr, "remote")
+	})
+
+	t.Run("unusable new output names local session", func(t *testing.T) {
+		f := newFixture(t)
+		f.unsetEnv("REX_BLOCK")
+		writeExe(t, filepath.Join(f.binDir, "rex"), `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --autostart=*) shift ;;
+        *) break ;;
+    esac
+done
+sub="${1:-}"
+[ "$#" -gt 0 ] && shift
+case "$sub" in
+    ls) printf '{"sessions":[]}\n' ;;
+    new) printf '{}\n' ;;
+    *) exit 1 ;;
+esac
+`)
+		_, stderr, code := f.runWithStdin("Work.\n",
+			"launch", "--host", "local", "--stage", "build", "--item", "widget", "--session", "work")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "cannot find or create the local Rex session 'work'")
+		assertNotContains(t, stderr, "remote")
+	})
+}
+
 func TestLaunchWithSessionFailuresCreateNoSession(t *testing.T) {
 	cases := []struct {
 		name       string

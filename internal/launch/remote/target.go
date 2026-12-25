@@ -89,7 +89,7 @@ func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, ca
 		return caller, nil
 	}
 	if os.Getenv("REX_BLOCK") == "" {
-		return "", errors.New("REX_BLOCK is not set; run from a Rex terminal")
+		return "", errors.New("REX_BLOCK is not set; run from a Rex terminal or pass --session NAME")
 	}
 	session, err := rexClient.WhoamiSession(ctx)
 	if err != nil {
