@@ -84,7 +84,8 @@ func (s *Store) syncDirs(path string) error {
 // cannotSync reports whether err says that a directory is not recado's to open,
 // or that its filesystem does not support syncing one.
 func cannotSync(err error) bool {
-	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP)
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EINVAL) ||
+		errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP)
 }
 
 func (s *Store) syncDir(dir string) error {
