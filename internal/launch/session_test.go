@@ -203,6 +203,31 @@ func TestLaunchWithSessionLocalEnsureSessionErrors(t *testing.T) {
 		assertNotContains(t, stderr, "remote")
 	})
 
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "malformed ls json", raw: "{not json"},
+		{name: "ls json without sessions", raw: `{"other":[]}`},
+	} {
+		t.Run(tc.name+" fails instead of creating a session", func(t *testing.T) {
+			f := newFixture(t)
+			f.unsetEnv("REX_BLOCK")
+			f.writeFixtureFile("rex-sessions-local.json", tc.raw)
+			_, stderr, code := f.runWithStdin("Work.\n",
+				"launch", "--host", "local", "--stage", "build", "--item", "widget", "--session", "work")
+			if code == 0 {
+				t.Fatalf("expected non-zero exit")
+			}
+			assertContains(t, stderr, "cannot find or create the local Rex session 'work'")
+			assertContains(t, stderr, "cannot parse rex ls --json output")
+			assertNotContains(t, stderr, "remote")
+			rexLog := f.readLog("rex.log")
+			assertContains(t, rexLog, "local ls --json")
+			assertNotContains(t, rexLog, "local new ")
+		})
+	}
+
 	t.Run("unusable new output names local session", func(t *testing.T) {
 		f := newFixture(t)
 		f.unsetEnv("REX_BLOCK")
