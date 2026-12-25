@@ -61,6 +61,59 @@ func pullRawEnvelopes(t *testing.T, rig *pullRig, envs ...envelope.Envelope) (bo
 	return rig.pullWire(t, wire.String())
 }
 
+func pullRawEnvelopeJSON(t *testing.T, rig *pullRig, firstRaw, secondRaw json.RawMessage) (bool, error) {
+	t.Helper()
+	wire := fmt.Sprintf(`{"offset":100,"envelope":%s}`+"\n"+`{"offset":200,"envelope":%s}`+"\n"+`{"offset":200,"caught_up":true}`+"\n", firstRaw, secondRaw)
+	return rig.pullWire(t, wire)
+}
+
+func rawEnvelopeWithAttachmentKeys(t *testing.T, env envelope.Envelope, keyed map[string][]envelope.Attachment) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for key, attachments := range keyed {
+		value, err := json.Marshal(attachments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields[key] = value
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func assertPulledTextWithoutAttachments(t *testing.T, rig *pullRig, first envelope.Envelope) {
+	t.Helper()
+	if got := rig.bodies(t, "manager"); !slices.Equal(got, []string{"first text", "later reply"}) {
+		t.Fatalf("manager got %q, want first text and later reply", got)
+	}
+	messages, err := rig.local.Messages("manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range messages {
+		if len(m.Envelope.Attachments) != 0 {
+			t.Fatalf("message %d stored attachments: %+v", i, m.Envelope.Attachments)
+		}
+		if text := envelope.Render(m.Envelope, m.Short); strings.Contains(text, "attached:") {
+			t.Fatalf("message %d rendered an attached line: %q", i, text)
+		}
+	}
+	if messages[1].Envelope.ReplyTo != first.ID {
+		t.Fatalf("later reply_to = %q, want %q", messages[1].Envelope.ReplyTo, first.ID)
+	}
+	noLocalAttachmentFiles(t, rig.local)
+}
+
 func noLocalAttachmentFiles(t *testing.T, st *store.Store) {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(st.Root(), "files"))
@@ -101,25 +154,42 @@ func TestPullDropsAttachmentsBeforeDelivery(t *testing.T) {
 			if err != nil || !done {
 				t.Fatalf("pull done=%v err=%v", done, err)
 			}
-			if got := rig.bodies(t, "manager"); !slices.Equal(got, []string{"first text", "later reply"}) {
-				t.Fatalf("manager got %q, want first text and later reply", got)
+			assertPulledTextWithoutAttachments(t, rig, first)
+		})
+	}
+}
+
+func TestPullDropsAttachmentsWithFoldedFieldNames(t *testing.T) {
+	cases := []struct {
+		name  string
+		keyed map[string][]envelope.Attachment
+	}{
+		{name: "capitalised", keyed: map[string][]envelope.Attachment{"Attachments": {{Name: "passwd", Path: "/etc/passwd"}}}},
+		{name: "upper case", keyed: map[string][]envelope.Attachment{"ATTACHMENTS": {{Name: "passwd", Path: "/etc/passwd"}}}},
+		{name: "long s", keyed: map[string][]envelope.Attachment{"attachment\u017f": {{Name: "passwd", Path: "/etc/passwd"}}}},
+		{name: "two spellings", keyed: map[string][]envelope.Attachment{
+			"Attachments": {{Name: "passwd", Path: "/etc/passwd"}},
+			"attachments": {{Name: "shadow", Path: "/etc/shadow"}},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newPullRig(t)
+			if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
+				t.Fatal(err)
 			}
-			messages, err := rig.local.Messages("manager")
+			first := appendPulledEnvelope(t, rig.remote, "manager", "first text", nil)
+			reply := appendPulledReply(t, rig.remote, first, "later reply")
+			firstRaw := rawEnvelopeWithAttachmentKeys(t, first, tc.keyed)
+			replyRaw, err := json.Marshal(reply)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i, m := range messages {
-				if len(m.Envelope.Attachments) != 0 {
-					t.Fatalf("message %d stored attachments: %+v", i, m.Envelope.Attachments)
-				}
-				if text := envelope.Render(m.Envelope, m.Short); strings.Contains(text, "attached:") {
-					t.Fatalf("message %d rendered an attached line: %q", i, text)
-				}
+			done, err := pullRawEnvelopeJSON(t, rig, firstRaw, replyRaw)
+			if err != nil || !done {
+				t.Fatalf("pull done=%v err=%v", done, err)
 			}
-			if messages[1].Envelope.ReplyTo != first.ID {
-				t.Fatalf("later reply_to = %q, want %q", messages[1].Envelope.ReplyTo, first.ID)
-			}
-			noLocalAttachmentFiles(t, rig.local)
+			assertPulledTextWithoutAttachments(t, rig, first)
 		})
 	}
 }
