@@ -73,10 +73,14 @@ Run `recado subagent wait WINDOW|NAME` as a background command to guard against
 a Subagent writing its report and going idle without waking you. Act on the
 JSON `reason` it prints:
 
-- `inbox`, `idle`, or `exited`. The report exists. Check `env_problems`, read
-  the report, then accept or send a follow-up. No follow-up is possible after
-  `exited`. After a follow-up, only a fresh `TASK COMPLETE` means done. On
-  `idle` without one, inspect the window with `rex [-S MACHINE] capture -b BLOCK`.
+- `complete`, `idle`, or `exited`. The report exists. On `complete`, `message`
+  carries the completion message's short id (absent for every other reason).
+  `wait` finds completions already read too, so after a follow-up it may return
+  at once with the id of the earlier completion; use that id to recognise one
+  you already handled. Check `env_problems`, read the report, then accept or
+  send a follow-up. No follow-up is possible after `exited`. After a follow-up,
+  only a fresh `TASK COMPLETE` means done. On `idle` without one, inspect the
+  window with `rex [-S MACHINE] capture -b BLOCK`.
 - `harness-error`, before the first report only. Read `line` in the JSON. For a
   folder-trust prompt, ask the user to approve it in the window and run `wait`
   again. Otherwise close the window and relaunch or report the block.
