@@ -54,6 +54,7 @@ Every message from a Subagent starts with its tag, either
 its Subagent by that tag.
 
 - `TASK COMPLETE: <summary>`. The work is done. Read the report file for detail.
+  A remote Subagent's `TASK COMPLETE` attaches its report.
 - `QUESTION: <question>`. The Subagent is waiting. Answer with
   `recado reply ID "ANSWER"`, where `ID` is the message id from the question.
 
