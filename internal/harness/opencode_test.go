@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -66,7 +64,7 @@ func TestOpenCodeShims(t *testing.T) {
 	}
 	body := string(s.Content)
 	for _, part := range []string{
-		`// recado-shim: "7"`,
+		`// recado-shim: "8"`,
 		`hook", "opencode"`,
 		`delivery: "queue"`,
 		`RECADO_ADDR`,
@@ -150,10 +148,7 @@ func TestDefaultRegistersOpenCode(t *testing.T) {
 
 func TestOpenCodePrepareHookReadsDirectory(t *testing.T) {
 	dir := t.TempDir()
-	plan, err := (&OpenCode{}).PrepareHook(HookRequest{
-		Event: "session-start",
-		Input: strings.NewReader(`{"directory":` + strconv.Quote(dir) + `}`),
-	})
+	plan, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start", CWD: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,25 +163,36 @@ func TestOpenCodePrepareHookReadsDirectory(t *testing.T) {
 	}
 }
 
-func TestOpenCodePrepareHookDoesNotWaitOnAnOpenStdin(t *testing.T) {
-	r, w, err := os.Pipe()
+func TestOpenCodePrepareHookMovedKeepsSession(t *testing.T) {
+	dir := t.TempDir()
+	plan, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start", CWD: dir, Moved: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
-	done := make(chan error, 1)
-	go func() {
-		_, err := (&OpenCode{}).PrepareHook(HookRequest{Event: "session-start", Input: r})
-		done <- err
-	}()
-	select {
-	case err := <-done:
+	if !plan.KeepSession {
+		t.Error("a moved session start must keep the session")
+	}
+}
+
+func TestOpenCodeTurnHooksIgnoreSessionStartFlags(t *testing.T) {
+	dir := t.TempDir()
+	for _, event := range []string{"turn-start", "turn-end"} {
+		plan, err := (&OpenCode{}).PrepareHook(HookRequest{Event: event, CWD: dir, Moved: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("PrepareHook waited for EOF on a pipe the caller left open")
+		if plan.KeepSession {
+			t.Errorf("%s kept the session", event)
+		}
+		if plan.Configure != nil {
+			var agent store.Agent
+			if err := plan.Configure(&agent); err != nil {
+				t.Fatal(err)
+			}
+			if agent.CWD != "" {
+				t.Errorf("%s configured cwd %q", event, agent.CWD)
+			}
+		}
 	}
 }
 

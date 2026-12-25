@@ -3,9 +3,7 @@ package harness
 import (
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -106,7 +104,7 @@ func (o *OpenCode) configDir() (string, error) {
 //go:embed opencode-plugin.js
 var opencodePlugin string
 
-const openCodeShimVersion = "7"
+const openCodeShimVersion = "8"
 
 // Plugin is the file `recado skill setup` installs into OpenCode, version-stamped
 // on its first line.
@@ -155,39 +153,14 @@ func (o *OpenCode) Check() error {
 // way; it has no blocking exit code to avoid.
 func (o *OpenCode) FailOpen() bool { return false }
 
-// readHookInput reads the hook payload without waiting forever on a caller
-// that leaves the pipe open, as an older plugin that did not close its child's
-// stdin does.
-func readHookInput(r io.Reader) ([]byte, error) {
-	if r == nil {
-		return nil, nil
-	}
-	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
-		if err := d.SetReadDeadline(time.Now().Add(250 * time.Millisecond)); err == nil {
-			defer func() { _ = d.SetReadDeadline(time.Time{}) }()
-		}
-	}
-	input, err := io.ReadAll(r)
-	if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
-		return nil, err
-	}
-	return input, nil
-}
-
-// PrepareHook owns OpenCode's hook payload: the session's own directory and
-// a move that continues the same session.
+// PrepareHook owns OpenCode's session directory and a move that continues the
+// same session. Only session-start reads the directory and move flags.
 func (o *OpenCode) PrepareHook(req HookRequest) (HookPlan, error) {
 	plan := DefaultHook(req)
-	input, err := readHookInput(req.Input)
-	if err != nil {
-		return HookPlan{}, err
+	if req.Event != "session-start" {
+		return plan, nil
 	}
-	var in struct {
-		Directory string `json:"directory"`
-		Source    string `json:"source"`
-	}
-	_ = json.Unmarshal(input, &in)
-	directory := strings.TrimSpace(in.Directory)
+	directory := strings.TrimSpace(req.CWD)
 	if filepath.IsAbs(directory) {
 		directory = filepath.Clean(directory)
 	}
@@ -203,7 +176,7 @@ func (o *OpenCode) PrepareHook(req HookRequest) (HookPlan, error) {
 		agent.Name = store.DeriveName(directory)
 		return nil
 	}
-	if req.Event == "session-start" && in.Source == "move" {
+	if req.Moved {
 		plan.KeepSession = true
 	}
 	return plan, nil

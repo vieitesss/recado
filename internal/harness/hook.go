@@ -16,6 +16,8 @@ type HookRequest struct {
 	Hold     bool
 	Model    string // the model the harness is running, when its shim reports it
 	Launched bool   // the harness session was started by a launcher (shims that overwrite the launcher pair)
+	CWD      string // the session's directory (session-start)
+	Moved    bool   // the session moved and goes on in another directory (session-start)
 }
 
 // HookResponse is the stdout dialect a harness expects from a hook. The

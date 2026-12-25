@@ -62,16 +62,18 @@ export default {
 			return agent
 		}
 
-		function hook(event, sessionID, endpoint, payload) {
+		function hook(event, sessionID, endpoint, cwd, moved) {
 			const args = ["hook", "opencode", event, "--json"]
 			if (endpoint) args.push("--endpoint", endpoint)
+			if (event === "session-start" && cwd) args.push("--cwd", cwd)
+			if (event === "session-start" && moved) args.push("--moved")
 			const agent = agentFor(sessionID)
 			if (agent === launcherID()) args.push("--launched")
 			const env = { ...process.env, RECADO_HARNESS: "opencode", RECADO_ADDR: agent }
 			// A drain can push to this plugin's own socket. The event loop must
 			// remain free to acknowledge that push before the hook can exit.
 			return new Promise((resolve) => {
-				const child = execFile("recado", args, { encoding: "utf8", env, timeout: hookTimeout }, (err, stdout) => {
+				execFile("recado", args, { encoding: "utf8", env, timeout: hookTimeout }, (err, stdout) => {
 					if (err || !stdout) return resolve(undefined)
 					try {
 						resolve((JSON.parse(stdout).pending ?? []).map((msg) => ({ agent, id: msg.id, text: msg.text })))
@@ -79,8 +81,6 @@ export default {
 						resolve(undefined)
 					}
 				})
-				child.stdin?.on("error", () => {})
-				child.stdin?.end(JSON.stringify(payload ?? {}))
 			})
 		}
 
@@ -193,7 +193,7 @@ export default {
 				return
 			}
 			const directory = await locate(sessionID, data)
-			const pending = await hook("session-start", sessionID, sock, { directory })
+			const pending = await hook("session-start", sessionID, sock, directory)
 			if (pending === undefined) {
 				console.error(`recado: session-start failed for ${sessionID}; is recado on PATH?`)
 				return
@@ -206,9 +206,7 @@ export default {
 
 		async function report(sessionID, event, data) {
 			await ensure(sessionID, data)
-			const pending = await hook(event, sessionID, undefined, {
-				directory: directories.get(sessionID) || directoryIn(data),
-			})
+			const pending = await hook(event, sessionID)
 			if (pending === undefined) {
 				console.error(`recado: hook ${event} failed for ${sessionID}`)
 				return
@@ -225,7 +223,7 @@ export default {
 				return
 			}
 			if (!directory) return
-			const pending = await hook("session-start", sessionID, sock, { directory, source: "move" })
+			const pending = await hook("session-start", sessionID, sock, directory, true)
 			if (pending === undefined) {
 				console.error(`recado: session move failed for ${sessionID}`)
 				return
