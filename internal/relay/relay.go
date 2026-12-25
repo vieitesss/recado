@@ -79,7 +79,7 @@ func (r Relay) Enroll(machine, id string) error {
 	}
 	found := false
 	for _, line := range strings.Split(string(data), "\n") {
-		if line == id {
+		if strings.TrimSuffix(line, "\r") == id {
 			found = true
 			break
 		}
@@ -295,7 +295,7 @@ func (r *relayInstance) mayExitAtStart() (bool, error) {
 		return false, err
 	}
 	defer store.Unlock(f)
-	enrolled, live, err := liveSenders(f, r.relay.Delivery.Store)
+	enrolled, live, err := liveSenders(f, r.relay.Delivery.Store, r.log)
 	if err != nil {
 		return false, err
 	}
@@ -337,7 +337,7 @@ func (r *relayInstance) mayExit(shouldExit func(enrolled, live bool) bool) (bool
 		return false, err
 	}
 	defer store.Unlock(f)
-	enrolled, live, err := liveSenders(f, r.relay.Delivery.Store)
+	enrolled, live, err := liveSenders(f, r.relay.Delivery.Store, r.log)
 	if err != nil {
 		return false, err
 	}
@@ -356,7 +356,7 @@ func (r *relayInstance) releaseInstanceLock() {
 	r.lock = nil
 }
 
-func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
+func liveSenders(f *os.File, st *store.Store, log *relayLog) (enrolled, live bool, err error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return false, false, err
 	}
@@ -364,16 +364,22 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 	for {
 		line, err := r.ReadString('\n')
 		if errors.Is(err, io.EOF) {
-			return enrolled, false, nil
+			return enrolled, live, nil
 		}
 		if err != nil {
 			return false, false, err
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if !addr.ValidID(id) {
-			return false, false, fmt.Errorf("invalid sender %q", id)
+			if log != nil {
+				log.noted(log.entry("", fmt.Errorf("senders file: skipping invalid sender %q", id)))
+			}
+			continue
 		}
 		enrolled = true
+		if live {
+			continue
+		}
 		a, err := st.Lookup(id)
 		// A Sender with no entry or a damaged one is not live.
 		var damaged *store.DamagedError
@@ -384,7 +390,7 @@ func liveSenders(f *os.File, st *store.Store) (enrolled, live bool, err error) {
 			return false, false, err
 		}
 		if a.Live() {
-			return true, true, nil
+			live = true
 		}
 	}
 }
