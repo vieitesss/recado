@@ -168,7 +168,11 @@ func (c *Client) EnsureSession(ctx context.Context, server, label, cwd string) (
 	if err != nil {
 		return "", ensureSessionError(server, label, stderr, raw, err)
 	}
-	if sid := findSessionID(raw, label); sid != "" {
+	sid, err := findSessionID(raw, label)
+	if err != nil {
+		return "", fmt.Errorf("%s: cannot parse rex ls --json output %q: %w", sessionErrorPrefix(server, label), strings.TrimSpace(string(raw)), err)
+	}
+	if sid != "" {
 		return sid, nil
 	}
 	created, stderr, err := c.runWithStderr(ctx, server, "new", label, "-c", cwd, "--json")
@@ -202,22 +206,25 @@ func ensureSessionError(server, label, stderr string, stdout []byte, err error) 
 	return fmt.Errorf("%s: %s", sessionErrorPrefix(server, label), detail)
 }
 
-func findSessionID(raw []byte, label string) string {
+func findSessionID(raw []byte, label string) (string, error) {
 	var payload struct {
-		Sessions []struct {
+		Sessions *[]struct {
 			Label     string `json:"label"`
 			SessionID string `json:"session_id"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return ""
+		return "", err
 	}
-	for _, s := range payload.Sessions {
+	if payload.Sessions == nil {
+		return "", errors.New(`missing "sessions" list`)
+	}
+	for _, s := range *payload.Sessions {
 		if s.Label == label {
-			return s.SessionID
+			return s.SessionID, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // WindowNew opens a detached Rex window and returns its window_id and first block_id.
