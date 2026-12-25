@@ -32,8 +32,8 @@ func (r Relay) Send(env envelope.Envelope) (deliver.Result, error) {
 }
 
 // Reply answers a message and enrolls the Sender for an outward remote route.
-func (r Relay) Reply(from addr.Address, query, body string) (deliver.Result, error) {
-	return r.enroll(r.Delivery.Reply(from, query, body))
+func (r Relay) Reply(from addr.Address, query, body string, attachments ...envelope.Attachment) (deliver.Result, error) {
+	return r.enroll(r.Delivery.Reply(from, query, body, attachments...))
 }
 
 func (r Relay) enroll(res deliver.Result, err error) (deliver.Result, error) {

@@ -45,6 +45,10 @@ func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
 }
 
 func run(machineName string, cmd *exec.Cmd, stdin []byte) ([]byte, error) {
+	return runWith(machineName, cmd, stdin, false)
+}
+
+func runWith(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool) ([]byte, error) {
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -52,7 +56,7 @@ func run(machineName string, cmd *exec.Cmd, stdin []byte) ([]byte, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, failure(machineName, err, stderr.String())
+		return nil, failure(machineName, err, stderr.String(), attachments)
 	}
 	return out, nil
 }
@@ -60,13 +64,16 @@ func run(machineName string, cmd *exec.Cmd, stdin []byte) ([]byte, error) {
 // failure reports a failed operation on machine: recado missing there, the
 // remote rejecting the input, or the transport itself failing. Every
 // command sent over a machine transport says it the same way.
-func failure(machineName string, err error, stderr string) error {
+func failure(machineName string, err error, stderr string, attachments bool) error {
 	detail := strings.TrimSpace(stderr)
 	var exit *exec.ExitError
 	if (errors.As(err, &exit) && exit.ExitCode() == 127) || (strings.Contains(detail, "recado") && (strings.Contains(detail, "executable file not found") || strings.Contains(detail, "command not found") || strings.Contains(detail, "not found"))) {
 		return fmt.Errorf("machine %q: recado is not installed or not on PATH: %s", machineName, detail)
 	}
 	if errors.As(err, &exit) && exit.ExitCode() == 2 {
+		if attachments && strings.Contains(detail, "unknown flag: --attachments") {
+			return fmt.Errorf("update recado on %s", machineName)
+		}
 		return fmt.Errorf("%w on machine %q: %s", ErrRemoteUsage, machineName, detail)
 	}
 	if detail != "" {
@@ -107,7 +114,12 @@ type DeliverResponse struct {
 // response names the same Envelope and a local recipient.
 func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered, error) {
 	machineName := to.Machine
-	cmd, err := c.command(machineName, "deliver", "--json")
+	hasAttachments := len(env.Attachments) > 0
+	args := []string{"deliver", "--json"}
+	if hasAttachments {
+		args = append(args, "--attachments")
+	}
+	cmd, err := c.command(machineName, args...)
 	if err != nil {
 		return Delivered{}, err
 	}
@@ -119,11 +131,17 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 	upstream := addr.Address{Machine: self, Agent: from.Agent, Upstream: true}
 	wire.From = upstream
 	wire.To = addr.Local(to.Agent)
+	if hasAttachments {
+		wire.Attachments = make([]envelope.Attachment, len(env.Attachments))
+		for i, a := range env.Attachments {
+			wire.Attachments[i] = envelope.Attachment{Name: a.Name, Data: a.Data}
+		}
+	}
 	line, err := wire.Line()
 	if err != nil {
 		return Delivered{}, err
 	}
-	out, err := run(machineName, cmd, line)
+	out, err := runWith(machineName, cmd, line, hasAttachments)
 	if err != nil {
 		return Delivered{}, err
 	}

@@ -1,6 +1,7 @@
 package envelope
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -72,6 +73,74 @@ func TestNewDefaults(t *testing.T) {
 	}
 }
 
+func TestLineOmitsEmptyAttachments(t *testing.T) {
+	env, err := New(addr.Local("a"), addr.Local("b"), KindMessage, "hi", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := env.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(line), "attachments") {
+		t.Fatalf("line = %s, want no attachments field when empty", line)
+	}
+	if !strings.Contains(string(line), `"v":1`) {
+		t.Fatalf("line = %s, want envelope version 1", line)
+	}
+}
+
+func TestAttachmentsRoundTrip(t *testing.T) {
+	env, err := New(addr.Local("a"), addr.Address{Machine: "rpi", Agent: "b"}, KindMessage, "see notes", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Attachments = []Attachment{{Name: "notes.md", Data: []byte{0, 1, 2, 255, '\n'}}}
+	line, err := env.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(line), `"attachments":[{"name":"notes.md","data":`) {
+		t.Fatalf("line = %s, want attachment name and bytes", line)
+	}
+	got, err := Decode(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Attachments) != 1 || got.Attachments[0].Name != "notes.md" || got.Attachments[0].Path != "" || !bytes.Equal(got.Attachments[0].Data, env.Attachments[0].Data) {
+		t.Fatalf("Decode attachments = %+v, want %+v", got.Attachments, env.Attachments)
+	}
+
+	env.Attachments = []Attachment{{Name: "notes.md", Path: "/state/files/id/notes.md"}}
+	line, err = env.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(line), `"path":"/state/files/id/notes.md"`) || strings.Contains(string(line), `"data"`) {
+		t.Fatalf("line = %s, want path without bytes", line)
+	}
+	got, err = Decode(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Attachments) != 1 || got.Attachments[0].Path != "/state/files/id/notes.md" || got.Attachments[0].Data != nil {
+		t.Fatalf("Decode stored attachments = %+v", got.Attachments)
+	}
+}
+
+func TestDecodeRejectsAttachmentHeaderBreakers(t *testing.T) {
+	for _, field := range []string{
+		`"attachments":[{"name":"bad\nname","data":"eA=="}]`,
+		`"attachments":[{"name":"ok.txt","path":"/tmp/bad\npath"}]`,
+		`"attachments":[{"name":"ok.txt","path":"/tmp/bad\u0000path"}]`,
+	} {
+		raw := `{"v":1,"id":"01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7","ts":"2026-10-26T10:00:00.123Z","from":"a","to":"b",` + field + `}`
+		if _, err := Decode([]byte(raw)); err == nil {
+			t.Errorf("Decode accepted %s", raw)
+		}
+	}
+}
+
 func TestDecodeNormalizes(t *testing.T) {
 	raw := `{"v":1,"id":"` + strings.ToLower("01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7") + `",
 	 "ts":"2026-10-26T10:00:00.123Z","from":"recado://local/a","to":"b","kind":"",
@@ -131,6 +200,34 @@ func TestRender(t *testing.T) {
 		"reply with: recado reply 4y5v6t7 \"…\""
 	if got := Render(env, "4y5v6t7"); got != want {
 		t.Errorf("Render =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRenderAttachments(t *testing.T) {
+	env, err := New(addr.Local("a"), addr.Local("b"), KindQuestion, "which files?", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Attachments = []Attachment{
+		{Name: "notes.md", Path: "/state/files/id/notes.md"},
+		{Name: "data.bin", Path: "/state/files/id/data.bin"},
+	}
+	want := "[recado] from a · question (id abcd)\n" +
+		"which files?\n" +
+		"attached: /state/files/id/notes.md\n" +
+		"attached: /state/files/id/data.bin\n" +
+		"reply with: recado reply abcd \"…\""
+	if got := Render(env, "abcd"); got != want {
+		t.Errorf("Render =\n%q\nwant\n%q", got, want)
+	}
+
+	env.Kind = KindMessage
+	env.Body = ""
+	want = "[recado] from a · message (id abcd)\n" +
+		"attached: /state/files/id/notes.md\n" +
+		"attached: /state/files/id/data.bin"
+	if got := Render(env, "abcd"); got != want {
+		t.Errorf("Render without body =\n%q\nwant\n%q", got, want)
 	}
 }
 

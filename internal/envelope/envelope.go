@@ -34,17 +34,27 @@ func FormatTime(t time.Time) string { return t.UTC().Format(TimeLayout) }
 // ParseTime parses a stored timestamp.
 func ParseTime(s string) (time.Time, error) { return time.Parse(time.RFC3339Nano, s) }
 
+// Attachment is a file sent with a message. A sender puts bytes in Data; the
+// receiving machine writes them and stores only Name and Path. On the same
+// machine the sender stores only Name and Path.
+type Attachment struct {
+	Name string `json:"name"`
+	Path string `json:"path,omitempty"`
+	Data []byte `json:"data,omitempty"`
+}
+
 // Envelope is one message.
 type Envelope struct {
-	V       int               `json:"v"`
-	ID      string            `json:"id"`
-	TS      time.Time         `json:"ts"`
-	From    addr.Address      `json:"from"`
-	To      addr.Address      `json:"to"`
-	Kind    string            `json:"kind"`
-	Body    string            `json:"body"`
-	ReplyTo string            `json:"reply_to"`
-	Meta    map[string]string `json:"meta"`
+	V           int               `json:"v"`
+	ID          string            `json:"id"`
+	TS          time.Time         `json:"ts"`
+	From        addr.Address      `json:"from"`
+	To          addr.Address      `json:"to"`
+	Kind        string            `json:"kind"`
+	Body        string            `json:"body"`
+	ReplyTo     string            `json:"reply_to"`
+	Meta        map[string]string `json:"meta"`
+	Attachments []Attachment      `json:"attachments,omitempty"`
 }
 
 // New builds an envelope with a fresh id and timestamp.
@@ -110,15 +120,16 @@ func Decode(line []byte) (Envelope, error) {
 		return Envelope{}, fmt.Errorf("envelope: to: %w", err)
 	}
 	env := Envelope{
-		V:       wire.V,
-		ID:      id.String(),
-		TS:      ts.UTC(),
-		From:    from,
-		To:      to,
-		Kind:    strings.TrimSpace(wire.Kind),
-		Body:    wire.Body,
-		ReplyTo: wire.ReplyTo,
-		Meta:    copyMeta(wire.Meta),
+		V:           wire.V,
+		ID:          id.String(),
+		TS:          ts.UTC(),
+		From:        from,
+		To:          to,
+		Kind:        strings.TrimSpace(wire.Kind),
+		Body:        wire.Body,
+		ReplyTo:     wire.ReplyTo,
+		Meta:        copyMeta(wire.Meta),
+		Attachments: copyAttachments(wire.Attachments),
 	}
 	if env.Kind == "" {
 		env.Kind = KindMessage
@@ -136,7 +147,23 @@ func Decode(line []byte) (Envelope, error) {
 	if err := validMeta(env.Meta); err != nil {
 		return Envelope{}, err
 	}
+	if err := validAttachments(env.Attachments); err != nil {
+		return Envelope{}, err
+	}
 	return env, nil
+}
+
+func validAttachments(attachments []Attachment) error {
+	for _, a := range attachments {
+		for _, s := range []string{a.Name, a.Path} {
+			for _, r := range s {
+				if r < ' ' || r == 0x7f {
+					return fmt.Errorf("attachment %q: control characters are not allowed", a.Name)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func validKind(kind string) error {
@@ -168,15 +195,16 @@ func validMeta(meta map[string]string) error {
 // timestamp in TimeLayout.
 func (e Envelope) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wireEnvelope{
-		V:       e.V,
-		ID:      e.ID,
-		TS:      FormatTime(e.TS),
-		From:    e.From.String(),
-		To:      e.To.String(),
-		Kind:    e.Kind,
-		Body:    e.Body,
-		ReplyTo: e.ReplyTo,
-		Meta:    copyMeta(e.Meta),
+		V:           e.V,
+		ID:          e.ID,
+		TS:          FormatTime(e.TS),
+		From:        e.From.String(),
+		To:          e.To.String(),
+		Kind:        e.Kind,
+		Body:        e.Body,
+		ReplyTo:     e.ReplyTo,
+		Meta:        copyMeta(e.Meta),
+		Attachments: copyAttachments(e.Attachments),
 	})
 }
 
@@ -191,15 +219,16 @@ func (e *Envelope) UnmarshalJSON(data []byte) error {
 }
 
 type wireEnvelope struct {
-	V       int               `json:"v"`
-	ID      string            `json:"id"`
-	TS      string            `json:"ts"`
-	From    string            `json:"from"`
-	To      string            `json:"to"`
-	Kind    string            `json:"kind"`
-	Body    string            `json:"body"`
-	ReplyTo string            `json:"reply_to"`
-	Meta    map[string]string `json:"meta"`
+	V           int               `json:"v"`
+	ID          string            `json:"id"`
+	TS          string            `json:"ts"`
+	From        string            `json:"from"`
+	To          string            `json:"to"`
+	Kind        string            `json:"kind"`
+	Body        string            `json:"body"`
+	ReplyTo     string            `json:"reply_to"`
+	Meta        map[string]string `json:"meta"`
+	Attachments []Attachment      `json:"attachments,omitempty"`
 }
 
 // Render is how a message appears in the recipient's timeline. short is the
@@ -223,6 +252,10 @@ func Render(e Envelope, short string) string {
 		b.WriteString("\n")
 		b.WriteString(e.Body)
 	}
+	for _, a := range e.Attachments {
+		b.WriteString("\nattached: ")
+		b.WriteString(a.Path)
+	}
 	if e.Kind == KindQuestion {
 		fmt.Fprintf(&b, "\nreply with: recado reply %s \"…\"", short)
 	}
@@ -233,6 +266,20 @@ func copyMeta(m map[string]string) map[string]string {
 	out := make(map[string]string, len(m))
 	for k, v := range m {
 		out[k] = v
+	}
+	return out
+}
+
+func copyAttachments(in []Attachment) []Attachment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Attachment, len(in))
+	for i, a := range in {
+		if a.Data != nil {
+			a.Data = append([]byte(nil), a.Data...)
+		}
+		out[i] = a
 	}
 	return out
 }

@@ -1,0 +1,297 @@
+package deliver
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/store"
+)
+
+func TestLocalDeliveryStoresPathsWithoutCopying(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, "")
+	env := f.env(t, "asker", "worker", envelope.KindQuestion, "which?", nil)
+	source := filepath.Join(t.TempDir(), "notes.txt")
+	env.Attachments = []envelope.Attachment{{Name: "notes.txt", Path: source, Data: []byte("payload")}}
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := f.st.Resolve("worker", env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msg.Envelope.Attachments) != 1 {
+		t.Fatalf("stored attachments = %+v", msg.Envelope.Attachments)
+	}
+	got := msg.Envelope.Attachments[0]
+	if got.Name != "notes.txt" || got.Path != source || got.Data != nil {
+		t.Fatalf("stored attachment = %+v, want path only", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.st.Root(), "files")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("same-machine delivery created files directory: err=%v", err)
+	}
+}
+
+func TestIncomingAttachmentsMaterializeBeforeStoring(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, "")
+	env := f.env(t, "remote", "worker", envelope.KindQuestion, "see files", nil)
+	env.Attachments = []envelope.Attachment{
+		{Name: "notes.txt", Data: []byte("hello\n")},
+		{Name: "empty.bin", Data: []byte{}},
+		{Name: "raw.bin", Data: []byte{0, 1, 2, 255}},
+	}
+
+	var synced []string
+	sawAttachedBeforeStore := false
+	f.st.Fsync = func(file *os.File) error {
+		rel, err := filepath.Rel(f.st.Root(), file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel = filepath.ToSlash(rel)
+		synced = append(synced, rel)
+		if rel == "mail/worker/inbox.jsonl" {
+			for _, a := range env.Attachments {
+				data, err := os.ReadFile(filepath.Join(f.st.Root(), "files", env.ID, a.Name))
+				if err != nil {
+					t.Errorf("message synced before %s: %v", a.Name, err)
+					continue
+				}
+				if !bytes.Equal(data, a.Data) {
+					t.Errorf("%s = %v when message synced, want %v", a.Name, data, a.Data)
+				}
+			}
+			sawAttachedBeforeStore = true
+		}
+		return file.Sync()
+	}
+
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatal(err)
+	}
+	if !sawAttachedBeforeStore {
+		t.Fatal("delivery never synced the message after writing attachments")
+	}
+	sawFileSync := false
+	for _, name := range synced {
+		if strings.HasPrefix(name, "files/") {
+			sawFileSync = true
+			break
+		}
+	}
+	if !sawFileSync {
+		t.Fatalf("attachments were not synced: %q", synced)
+	}
+
+	msg, err := f.st.Resolve("worker", env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msg.Envelope.Attachments) != 3 {
+		t.Fatalf("stored attachments = %+v, want 3", msg.Envelope.Attachments)
+	}
+	dir := filepath.Join(f.st.Root(), "files", env.ID)
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("message files dir = %v, err=%v, want mode 700", info, err)
+	}
+	for i, a := range msg.Envelope.Attachments {
+		if a.Name != env.Attachments[i].Name || a.Path != filepath.Join(dir, a.Name) || a.Data != nil {
+			t.Errorf("stored attachment %d = %+v, want path without bytes", i, a)
+		}
+		path := filepath.Join(dir, a.Name)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %o, want 600", a.Name, info.Mode().Perm())
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(data, env.Attachments[i].Data) {
+			t.Errorf("%s = %v, want %v", a.Name, data, env.Attachments[i].Data)
+		}
+	}
+	line, err := msg.Envelope.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(line), `"data"`) {
+		t.Errorf("stored envelope line = %s, want no bytes", line)
+	}
+}
+
+func TestIncomingAttachmentWriteFailureStoresNothingAndCleansPartialFiles(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, "")
+	env := f.env(t, "remote", "worker", envelope.KindMessage, "look", nil)
+	env.Attachments = []envelope.Attachment{
+		{Name: "first.txt", Data: []byte("written before failure")},
+		{Name: strings.Repeat("x", 300), Data: []byte("cannot be a file name")},
+	}
+	if _, err := f.svc.Deliver(env); err == nil {
+		t.Fatal("Deliver succeeded despite an unwritable attachment name")
+	}
+	if _, err := f.st.Resolve("worker", env.ID); !errors.Is(err, store.ErrUnknownID) {
+		t.Fatalf("failed delivery stored a message: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(f.st.Root(), "files"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("partial files remain: %v", entries)
+	}
+}
+
+func TestIncomingAttachmentNameValidation(t *testing.T) {
+	cases := map[string][]envelope.Attachment{
+		"empty name": {{Name: "", Data: []byte("x")}},
+		"dot name":   {{Name: ".", Data: []byte("x")}},
+		"dotdot":     {{Name: "..", Data: []byte("x")}},
+		"slash":      {{Name: "dir/file", Data: []byte("x")}},
+		"backslash":  {{Name: `dir\file`, Data: []byte("x")}},
+		"control":    {{Name: "bad\nname", Data: []byte("x")}},
+		"case clash": {{Name: "Report.md", Data: []byte("a")}, {Name: "report.md", Data: []byte("b")}},
+		"over limit": {{Name: "a.bin", Data: bytes.Repeat([]byte("a"), 3<<20)}, {Name: "b.bin", Data: bytes.Repeat([]byte("b"), (2<<20)+1)}},
+	}
+	for name, attachments := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := ValidateIncomingAttachments(attachments); err == nil {
+				t.Fatalf("ValidateIncomingAttachments accepted %+v", attachments)
+			}
+			f := setup(t, false)
+			f.register(t, "worker", deadPID, "")
+			env := f.env(t, "remote", "worker", envelope.KindMessage, "bad", nil)
+			env.Attachments = attachments
+			if _, err := f.svc.Deliver(env); err == nil {
+				t.Fatal("Deliver accepted invalid attachments")
+			}
+			if _, err := f.st.Resolve("worker", env.ID); !errors.Is(err, store.ErrUnknownID) {
+				t.Fatalf("invalid attachments stored a message: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(f.st.Root(), "files", env.ID)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid attachments wrote files: err=%v", err)
+			}
+		})
+	}
+}
+
+func TestIncomingAttachmentRejectsAPathInsteadOfBytes(t *testing.T) {
+	err := ValidateIncomingAttachments([]envelope.Attachment{{Name: "notes.txt", Path: "/tmp/other/notes.txt"}})
+	if err == nil || !strings.Contains(err.Error(), "only the receiving machine decides paths") {
+		t.Fatalf("ValidateIncomingAttachments = %v, want path rejection", err)
+	}
+}
+
+func TestIncomingAttachmentRefusesSymlinkEscape(t *testing.T) {
+	for _, existing := range []string{"directory", "file"} {
+		t.Run(existing, func(t *testing.T) {
+			f := setup(t, false)
+			f.register(t, "worker", deadPID, "")
+			env := f.env(t, "remote", "worker", envelope.KindMessage, "look", nil)
+			env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+			env.Attachments = []envelope.Attachment{{Name: "escape.txt", Data: []byte("outside")}}
+			filesRoot := filepath.Join(f.st.Root(), "files")
+			if err := os.MkdirAll(filesRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			outside := t.TempDir()
+			final := filepath.Join(filesRoot, env.ID)
+			if existing == "directory" {
+				if err := os.MkdirAll(final, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(outside, "escape.txt"), filepath.Join(final, "escape.txt")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Symlink(outside, final); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := f.svc.Deliver(env); err == nil {
+				t.Fatal("Deliver accepted existing message files path")
+			}
+			if _, err := os.Stat(filepath.Join(outside, "escape.txt")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("receiver followed symlink out of files/<message id>: err=%v", err)
+			}
+			if _, err := f.st.Resolve("worker", env.ID); !errors.Is(err, store.ErrUnknownID) {
+				t.Fatalf("symlink rejection still stored a message: %v", err)
+			}
+		})
+	}
+}
+
+func TestRepeatedMessageIDLeavesItsFilesIntact(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", deadPID, "")
+	env := f.env(t, "remote", "worker", envelope.KindMessage, "first", nil)
+	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+	env.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("first")}}
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatal(err)
+	}
+	repeat := env
+	repeat.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("second")}}
+	if _, err := f.svc.Deliver(repeat); err != nil {
+		t.Fatalf("repeat delivery failed: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(f.st.Root(), "files", env.ID, "note.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "first" {
+		t.Fatalf("repeat changed attachment to %q, want first", data)
+	}
+	if _, err := f.st.Resolve("worker", env.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAttachmentsToUpstreamAreRejectedBeforeOutbox(t *testing.T) {
+	f := setup(t, false)
+	to, err := addr.Parse("recado+upstream://host/agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := envelope.New(addr.Local("asker"), to, envelope.KindMessage, "hi", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Attachments = []envelope.Attachment{{Name: "x.txt", Path: "/tmp/x.txt", Data: []byte("x")}}
+	if _, err := f.svc.Deliver(env); err == nil || !strings.Contains(err.Error(), "Upstream") {
+		t.Fatalf("Deliver = %v, want clear Upstream rejection", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.st.Root(), "outbox.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected send wrote outbox: err=%v", err)
+	}
+
+	f.register(t, "worker", deadPID, "")
+	fromUpstream, err := addr.Parse("recado+upstream://host/asker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	question, err := envelope.New(fromUpstream, addr.Local("worker"), envelope.KindQuestion, "q", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Deliver(question); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Reply(addr.Local("worker"), question.ID, "answer", envelope.Attachment{Name: "x.txt", Path: "/tmp/x.txt", Data: []byte("x")}); err == nil || !strings.Contains(err.Error(), "Upstream") {
+		t.Fatalf("Reply = %v, want clear Upstream rejection", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.st.Root(), "outbox.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected reply wrote outbox: err=%v", err)
+	}
+}
