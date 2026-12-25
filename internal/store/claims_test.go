@@ -366,6 +366,78 @@ func TestFailedSettlementKeepsTheClaimForAnotherDelivery(t *testing.T) {
 	}
 }
 
+func TestMailboxHandOverClaimWritesPlainQueued(t *testing.T) {
+	s, _ := open(t)
+	if err := appendTo(s, "sub-1", message(ulidA, "inbox")); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true, HandOver: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].State != StateQueued || msgs[0].claimed {
+		t.Fatalf("handover claim = %+v, want plain queued", msgs)
+	}
+	receipts := readReceipts(t, s, "sub-1")
+	if len(receipts) != 1 || receipts[0]["state"] != string(StateQueued) {
+		t.Fatalf("receipts = %+v, want one queued receipt", receipts)
+	}
+	if _, ok := receipts[0]["claimed"]; ok {
+		t.Fatalf("handover receipt = %+v, want no claimed field", receipts[0])
+	}
+	claimable, err := s.Mailbox("sub-1", MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 0 {
+		t.Fatalf("claimable = %+v, want none after handover claim", claimable)
+	}
+	if err := s.MarkQueuedRead("sub-1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err = s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].State != StateRead {
+		t.Fatalf("after turn start = %+v, want read", msgs)
+	}
+}
+
+func TestMarkReadFailureKeepsClaimForLaterTurn(t *testing.T) {
+	s, _ := open(t)
+	if err := appendTo(s, "sub-1", message(ulidA, "held")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.write = func(f *os.File, data []byte) (int, error) {
+		return 0, errors.New("disk full")
+	}
+	if err := s.MarkRead("sub-1", []string{ulidA}); err == nil {
+		t.Fatal("MarkRead succeeded with receipt writes failing")
+	}
+	s.write = nil
+	claimable, err := s.Mailbox("sub-1", MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 1 || claimable[0].Envelope.ID != ulidA {
+		t.Fatalf("claimable after failed held read = %+v, want %s", claimable, ulidA)
+	}
+	if err := s.MarkQueuedRead("sub-1"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].State != StateStored {
+		t.Fatalf("after turn start = %+v, want stored for a later turn", msgs)
+	}
+}
+
 func failAfterFileWrites(t *testing.T, s *Store, n int) (restore func()) {
 	t.Helper()
 	written := 0

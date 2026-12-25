@@ -34,6 +34,102 @@ func workerReceipts(t *testing.T, f *fixture) []map[string]any {
 	return out
 }
 
+func TestAcceptedPushSettlementFailureStillPushesTheRest(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &gatedHarness{
+		Fake:    harness.Fake{Dir: t.TempDir()},
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	f := &fixture{svc: &Service{Store: st, Harnesses: harness.Set{h}}, st: st}
+	f.register(t, "worker", os.Getpid(), store.AgentIdle)
+	if _, err := st.Append("worker", f.env(t, "asker", "worker", envelope.KindMessage, "backlog", nil), false); err != nil {
+		t.Fatal(err)
+	}
+	receipts := filepath.Join(st.Root(), "mail", "worker", "receipts.jsonl")
+	saved := receipts + ".saved"
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
+		_ = os.RemoveAll(receipts)
+		_ = os.Rename(saved, receipts)
+	}
+	defer restore()
+
+	type delivered struct {
+		res Result
+		err error
+	}
+	done := make(chan delivered, 1)
+	go func() {
+		res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "wake", nil))
+		done <- delivered{res, err}
+	}()
+	select {
+	case <-h.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("push did not start")
+	}
+	if err := os.Rename(receipts, saved); err != nil {
+		close(h.release)
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(receipts, 0o700); err != nil {
+		close(h.release)
+		t.Fatal(err)
+	}
+	close(h.release)
+	got := <-done
+	restore()
+	if got.err != nil {
+		t.Fatalf("deliver = %v, want success even when settlement cannot be written", got.err)
+	}
+	if !got.res.Pushed || got.res.Message.State != store.StateQueued {
+		t.Fatalf("deliver result = %+v, want pushed and queued", got.res)
+	}
+	texts, err := h.Fake.Texts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(texts) != 2 || !strings.Contains(texts[0], "backlog") || !strings.Contains(texts[1], "wake") {
+		t.Fatalf("pushes = %q, want backlog and wake in order", texts)
+	}
+}
+
+func TestHeldTurnEndWritesReadInOneStep(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentBusy)
+	env := f.env(t, "asker", "worker", envelope.KindMessage, "held", nil)
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatal(err)
+	}
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+	plan := harness.DefaultHook(harness.HookRequest{Event: "turn-end", Hold: true})
+	var out bytes.Buffer
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	receipts := workerReceipts(t, f)
+	if len(receipts) != 2 {
+		t.Fatalf("receipts = %+v, want the claim then read only", receipts)
+	}
+	if receipts[0]["state"] != string(store.StateQueued) || receipts[0]["claimed"] != true {
+		t.Fatalf("claim receipt = %+v, want queued claimed", receipts[0])
+	}
+	if receipts[1]["state"] != string(store.StateRead) {
+		t.Fatalf("handover receipt = %+v, want read", receipts[1])
+	}
+	if _, ok := receipts[1]["claimed"]; ok {
+		t.Fatalf("handover receipt = %+v, want no claimed field", receipts[1])
+	}
+}
+
 func TestAcceptedPushSettlesToPlainQueued(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
@@ -211,6 +307,10 @@ func TestTurnStartWaitsForInFlightDrain(t *testing.T) {
 	}
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 type blockingHookWriter struct {
 	started chan struct{}
 	release chan struct{}
@@ -289,7 +389,7 @@ func TestTurnStartDuringHookOutputNeverLosesAMessage(t *testing.T) {
 	}
 }
 
-func TestTurnStartDuringHookOutputSuccessDoesNotRepeatDelivery(t *testing.T) {
+func TestTurnStartDuringHookOutputSuccessAllowsARareRepeat(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	env := f.env(t, "asker", "worker", envelope.KindMessage, "during output", nil)
@@ -324,17 +424,81 @@ func TestTurnStartDuringHookOutputSuccessDoesNotRepeatDelivery(t *testing.T) {
 	if err := <-hookDone; err != nil {
 		t.Fatal(err)
 	}
-	if got := f.state(t, "worker", env.ID); got != store.StateRead {
-		t.Fatalf("state after successful held output = %q, want %q", got, store.StateRead)
+	if got := f.state(t, "worker", env.ID); got != store.StateStored {
+		t.Fatalf("state after successful held output = %q, want %q: turn start had already returned the claim to stored", got, store.StateStored)
 	}
 	if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != 0 {
-		t.Fatalf("pushes = %+v, %v; want none", pushes, err)
+		t.Fatalf("pushes = %+v, %v; want none before the next drain", pushes, err)
 	}
 	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end"}, io.Discard, false, writeStored); err != nil {
 		t.Fatal(err)
 	}
-	if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != 0 {
-		t.Fatalf("later drain pushes = %+v, %v; want none", pushes, err)
+	texts, err := f.fake.Texts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(texts) != 1 || !strings.Contains(texts[0], "during output") {
+		t.Fatalf("later drain pushed %q, want the rare repeat of the message", texts)
+	}
+}
+
+func TestHeldTurnEndReceiptFailureLeavesMessageForLaterTurn(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentBusy)
+	env := f.env(t, "asker", "worker", envelope.KindMessage, "later turn", nil)
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatal(err)
+	}
+	receipts := filepath.Join(f.st.Root(), "mail", "worker", "receipts.jsonl")
+	saved := receipts + ".saved"
+	var out bytes.Buffer
+	write := writerFunc(func(p []byte) (int, error) {
+		out.Write(p)
+		if err := os.Rename(receipts, saved); err != nil {
+			return 0, err
+		}
+		if err := os.Mkdir(receipts, 0o700); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	})
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+	plan := harness.DefaultHook(harness.HookRequest{Event: "turn-end", Hold: true})
+	err := f.svc.Hook(agent, plan, write, false, writeStored)
+	if rmErr := os.RemoveAll(receipts); rmErr != nil {
+		t.Fatal(rmErr)
+	}
+	if rnErr := os.Rename(saved, receipts); rnErr != nil {
+		t.Fatal(rnErr)
+	}
+	if err == nil {
+		t.Fatal("hold succeeded with receipts unwritable after the response")
+	}
+	if out.Len() == 0 {
+		t.Fatal("hold wrote no response before the receipt failed")
+	}
+	claimable, err := f.st.Mailbox("worker", store.MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 1 || claimable[0].Envelope.ID != env.ID {
+		t.Fatalf("claimable after failed held read = %+v, want the message still claimed", claimable)
+	}
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-start"}, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(t, "worker", env.ID); got != store.StateStored {
+		t.Fatalf("state after turn start = %q, want %q", got, store.StateStored)
+	}
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "turn-end"}, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	texts, err := f.fake.Texts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(texts) != 1 || !strings.Contains(texts[0], "later turn") {
+		t.Fatalf("later turn pushed %q, want the message whose held read failed", texts)
 	}
 }
 
