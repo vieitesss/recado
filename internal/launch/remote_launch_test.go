@@ -65,6 +65,18 @@ func (rf *remoteFixture) remoteWorktree(subagentName string) string {
 	return filepath.Join(rf.remoteHome, "personal", filepath.Base(rf.workRepo)+"-"+subagentName)
 }
 
+const remoteSubagentNameShell = `name=$(printf '%s\n' "$*" | sed -n 's/.*\(subagent-build-[a-z0-9][a-z0-9]*\).*/\1/p')`
+
+func wrapSSH(t *testing.T, rf *remoteFixture, body string) {
+	t.Helper()
+	path := filepath.Join(rf.binDir, "ssh")
+	orig := path + ".orig"
+	if err := os.Rename(path, orig); err != nil {
+		t.Fatalf("rename ssh stub: %v", err)
+	}
+	writeExe(t, path, "#!/bin/sh\nset -eu\n"+body+"\nexec \""+orig+"\" \"$@\"\n")
+}
+
 func (rf *remoteFixture) assertNoBranchesOrWorktrees(t *testing.T) {
 	t.Helper()
 	personalDir := filepath.Join(rf.remoteHome, "personal")
@@ -626,14 +638,16 @@ func TestRemoteLaunchRefusalsNeverOverwriteOrPush(t *testing.T) {
 
 	t.Run("never overwrites existing remote worktree path", func(t *testing.T) {
 		rf := newRemoteFixture(t)
-		// Wrap recado stub so when recado whoami runs as a direct child of subagent,
-		// it pre-creates the exact worktree path for $PPID with a sentinel file.
-		preHook := fmt.Sprintf(`if [ "${1:-}" = "whoami" ]; then
-    wt="%s/personal/work-subagent-build-$PPID"
+		// Wrap ssh so the first remote check sees the exact worktree path it asked about,
+		// created with a sentinel file for the Subagent's generated name.
+		wrapSSH(t, rf, fmt.Sprintf(`case "$*" in
+  *wt-exists*)
+    %s
+    wt=%q/personal/work-"$name"
     mkdir -p "$wt"
     printf 'keep me\n' > "$wt/sentinel"
-fi`, rf.remoteHome)
-		wrapRecado(t, rf.fixture, preHook)
+    ;;
+esac`, remoteSubagentNameShell, rf.remoteHome))
 
 		_, stderr, code := rf.runInDir(rf.workRepo, "Existing wt.\n",
 			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
@@ -668,11 +682,14 @@ fi`, rf.remoteHome)
 		gitOutput(t, rf.workRepo, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "newer-local")
 		sentinelCommit := gitOutput(t, remoteRepo, "rev-parse", "refs/heads/base")
 
-		preHook := fmt.Sprintf(`if [ "$*" = "whoami" ]; then
-    printf '%%s\n' "$PPID" > %q
-    git -C %q branch "subagent-build-$PPID" %q
-fi`, filepath.Join(rf.root, "subagent.pid"), remoteRepo, sentinelCommit)
-		wrapRecado(t, rf.fixture, preHook)
+		nameFile := filepath.Join(rf.root, "subagent.name")
+		wrapSSH(t, rf, fmt.Sprintf(`case "$*" in
+  *branch-exists*)
+    %s
+    git -C %q branch "$name" %q
+    printf '%%s\n' "$name" > %q
+    ;;
+esac`, remoteSubagentNameShell, remoteRepo, sentinelCommit, nameFile))
 
 		_, stderr, code := rf.runInDir(rf.workRepo, "Existing branch.\n",
 			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
@@ -686,11 +703,7 @@ fi`, filepath.Join(rf.root, "subagent.pid"), remoteRepo, sentinelCommit)
 			t.Fatalf("rex ran:\n%s", rf.readLog("rex.log"))
 		}
 
-		pidBytes, err := os.ReadFile(filepath.Join(rf.root, "subagent.pid"))
-		if err != nil {
-			t.Fatalf("read pid: %v", err)
-		}
-		branch := "subagent-build-" + strings.TrimSpace(string(pidBytes))
+		branch := strings.TrimSpace(readFileString(t, nameFile))
 		gotCommit := gitOutput(t, remoteRepo, "rev-parse", "refs/heads/"+branch)
 		if gotCommit != sentinelCommit {
 			t.Fatalf("existing branch %s modified: got %s, want %s", branch, gotCommit, sentinelCommit)
@@ -966,8 +979,9 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 
 	t.Run("SIGTERM during push cleans up branch", func(t *testing.T) {
 		rf := newRemoteFixture(t)
-		pidFile := filepath.Join(rf.root, "push-subagent.pid")
-		wrapRecado(t, rf.fixture, fmt.Sprintf(`if [ "${1:-}" = "whoami" ]; then printf '%%s\n' "$PPID" > %q; fi`, pidFile))
+		nameFile := filepath.Join(rf.root, "push-subagent.name")
+		wrapSSH(t, rf, fmt.Sprintf(`%s
+if [ -n "$name" ]; then printf '%%s\n' "$name" > %q; fi`, remoteSubagentNameShell, nameFile))
 
 		localHead := gitOutput(t, rf.workRepo, "rev-parse", "HEAD")
 		// Create a fake empty commit in remoteRepo and attach the branch before blocking push,
@@ -981,12 +995,12 @@ func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 		writeExe(t, filepath.Join(rf.remoteBinDir, "git-receive-pack"), fmt.Sprintf(`#!/bin/sh
 set -eu
 echo $$ > %q
-pid=$(cat %q)
+branch=$(cat %q)
 git -C %q fetch -q %q HEAD
-git -C %q branch "subagent-build-$pid" %q
+git -C %q branch "$branch" %q
 : > %q
 read _ < %q || true
-`, pushStubPIDFile, pidFile, remoteRepo, rf.workRepo, remoteRepo, localHead, pushMarker, pushGate))
+`, pushStubPIDFile, nameFile, remoteRepo, rf.workRepo, remoteRepo, localHead, pushMarker, pushGate))
 
 		cmd := exec.Command(binaryPath, "subagent", "launch", "--host", "rpi", "--stage", "build", "--item", "widget")
 		cmd.Dir = rf.workRepo

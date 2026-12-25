@@ -582,12 +582,13 @@ fi`, marker, marker, gatePath))
 		rf := newRemoteFixture(t)
 		file := writeAttachment(t, t.TempDir(), "new.md", "new\n")
 		filesRoot := filepath.Join(remoteStateRoot(rf), "files")
-		wrapRecado(t, rf.fixture, fmt.Sprintf(`
-if [ "${1:-}" = "whoami" ]; then
-    n="subagent-build-$PPID"
-    mkdir -p %q/"$n"
-    printf 'old\n' > %q/"$n"/old.txt
-fi`, filesRoot, filesRoot))
+		wrapSSH(t, rf, fmt.Sprintf(`case "$*" in
+  *'chmod 700 "$files"'*)
+    %s
+    mkdir -p %q/"$name"
+    printf 'old\n' > %q/"$name"/old.txt
+    ;;
+esac`, remoteSubagentNameShell, filesRoot, filesRoot))
 		_, stderr, code := rf.runInDir(rf.workRepo, "Replace leftover.\n",
 			"launch", "--host", "rpi", "--stage", "build", "--item", "widget", "--file", file)
 		if code != 0 {
@@ -612,14 +613,15 @@ fi`, filesRoot, filesRoot))
 		file := writeAttachment(t, t.TempDir(), "new.md", "new\n")
 		filesRoot := filepath.Join(remoteStateRoot(rf), "files")
 		personal := filepath.Join(rf.remoteHome, "personal")
-		wrapRecado(t, rf.fixture, fmt.Sprintf(`
-if [ "${1:-}" = "whoami" ]; then
-    n="subagent-build-$PPID"
-    mkdir -p %q/"$n"
-    printf 'old\n' > %q/"$n"/old.txt
-    mkdir -p %q/"work-$n"
-    printf 'occupied\n' > %q/"work-$n"/placeholder
-fi`, filesRoot, filesRoot, personal, personal))
+		wrapSSH(t, rf, fmt.Sprintf(`case "$*" in
+  *wt-exists*)
+    %s
+    mkdir -p %q/"$name"
+    printf 'old\n' > %q/"$name"/old.txt
+    mkdir -p %q/"work-$name"
+    printf 'occupied\n' > %q/"work-$name"/placeholder
+    ;;
+esac`, remoteSubagentNameShell, filesRoot, filesRoot, personal, personal))
 		_, stderr, code := rf.runInDir(rf.workRepo, "Refuse leftover.\n",
 			"launch", "--host", "rpi", "--stage", "build", "--item", "widget", "--file", file)
 		if code == 0 {
