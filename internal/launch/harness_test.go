@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -133,10 +135,88 @@ func waitForCondition(t *testing.T, desc string, cond func() bool) {
 
 // newFIFOGate creates a FIFO kept open read-write by the test so a stub can
 // block on a read and the test can release it later. Releasing removes the
-// path first: a stub that already opened the FIFO receives the newline, while
-// one that has not reached the read yet fails its redirection instead of
-// blocking forever.
+// path first: a stub that has not opened it yet fails its redirection as
+// before, while the open file description keeps the inode alive and feeds
+// newlines to every reader that opened it before or while it was released,
+// so none of them can block waiting for a writer that never comes.
 func newFIFOGate(t *testing.T, path string) func() {
+	t.Helper()
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatalf("mkfifo %s: %v", path, err)
+	}
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open fifo %s: %v", path, err)
+	}
+	var stopPipe [2]int
+	if err := unix.Pipe(stopPipe[:]); err != nil {
+		_ = unix.Close(fd)
+		t.Fatalf("pipe for %s: %v", path, err)
+	}
+	unix.CloseOnExec(stopPipe[0])
+	unix.CloseOnExec(stopPipe[1])
+
+	released := make(chan struct{})
+	stop := make(chan struct{})
+	writerDone := make(chan struct{})
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			_ = unix.Unlink(path)
+			close(released)
+		})
+	}
+	go func() {
+		defer close(writerDone)
+		<-released
+		newlines := bytes.Repeat([]byte("\n"), 4096)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			n, err := unix.Write(fd, newlines)
+			if err == nil && n > 0 {
+				continue
+			}
+			if err != nil && err != unix.EAGAIN && err != unix.EWOULDBLOCK && err != unix.EINTR {
+				return
+			}
+			fds := []unix.PollFd{
+				{Fd: int32(fd), Events: unix.POLLOUT},
+				{Fd: int32(stopPipe[0]), Events: unix.POLLIN},
+			}
+			if _, err := unix.Poll(fds, -1); err != nil {
+				if err == unix.EINTR {
+					continue
+				}
+				return
+			}
+			if fds[1].Revents != 0 {
+				return
+			}
+			if fds[0].Revents&unix.POLLOUT == 0 && fds[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		release()
+		close(stop)
+		_, _ = unix.Write(stopPipe[1], []byte{0})
+		<-writerDone
+		_ = unix.Close(stopPipe[0])
+		_ = unix.Close(stopPipe[1])
+		_ = unix.Close(fd)
+	})
+	return release
+}
+
+// newFIFOHold creates a FIFO whose release closes the write end so a reader
+// already blocked on it sees EOF, as when a test holds a child's stdin open
+// and releases it. It is not a gate for readers racing open.
+func newFIFOHold(t *testing.T, path string) func() {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Fatalf("mkfifo %s: %v", path, err)

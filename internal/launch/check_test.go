@@ -1228,7 +1228,7 @@ func TestCheckRemoteGateExit255IsGateFailureNotSSHError(t *testing.T) {
 func TestCheckRemoteStopTimeoutSaysGateMayStillBeRunning(t *testing.T) {
 	rf := newRemoteFixture(t)
 	hold := filepath.Join(rf.root, "hold-stdin.fifo")
-	release := newFIFOGate(t, hold)
+	release := newFIFOHold(t, hold)
 	patchSSHStub(t, rf, `exec /bin/sh -c "$*"`, fmt.Sprintf(`case "$*" in
   *__RECADO_GATE_EXIT__*)
     exec /bin/sh -c "$*" < %q ;;
