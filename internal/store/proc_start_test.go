@@ -82,6 +82,8 @@ func TestProcessStartSurvivesExec(t *testing.T) {
 	}
 }
 
+const clockStepLayout = "010215042006.05"
+
 func TestProcessStartSurvivesAClockStep(t *testing.T) {
 	if os.Getenv("RECADO_TEST_CLOCK_STEP") != "1" {
 		t.Skip("set RECADO_TEST_CLOCK_STEP=1 to step the clock; it needs sudo -n date")
@@ -91,21 +93,23 @@ func TestProcessStartSurvivesAClockStep(t *testing.T) {
 	if before == "" {
 		t.Fatal("no process start identifier")
 	}
-	out, err := exec.Command("date", "-u", "+%Y%m%d%H%M.%S").Output()
+	out, err := exec.Command("date", "-u", "+%m%d%H%M%Y.%S").Output()
 	if err != nil {
 		t.Fatalf("read the clock: %v", err)
 	}
 	now := strings.TrimSpace(string(out))
-	defer func() {
-		if out, err := exec.Command("sudo", "-n", "date", "-u", now).CombinedOutput(); err != nil {
-			t.Errorf("restore the clock to %s: %v: %s", now, err, out)
-		}
-	}()
-	parsed, err := time.Parse("200601021504.05", now)
+	parsed, err := time.Parse(clockStepLayout, now)
 	if err != nil {
 		t.Fatalf("parse the clock %q: %v", now, err)
 	}
-	ahead := parsed.Add(time.Hour).Format("200601021504.05")
+	start := time.Now()
+	defer func() {
+		restore := parsed.Add(time.Since(start)).Format(clockStepLayout)
+		if out, err := exec.Command("sudo", "-n", "date", "-u", restore).CombinedOutput(); err != nil {
+			t.Errorf("restore the clock to %s: %v: %s", restore, err, out)
+		}
+	}()
+	ahead := parsed.Add(time.Hour).Format(clockStepLayout)
 	if out, err := exec.Command("sudo", "-n", "date", "-u", ahead).CombinedOutput(); err != nil {
 		t.Fatalf("step the clock forward to %s: %v: %s", ahead, err, out)
 	}
