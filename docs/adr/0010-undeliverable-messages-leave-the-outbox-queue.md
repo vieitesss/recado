@@ -11,8 +11,11 @@ the original sender through the normal send path, and advances the Outbox
 cursor. The notice names the recipient address, the message id and the reason,
 so the sender knows to stop writing to that address.
 
-Only an unregistered address and an ambiguous recipient (ADR 0009) qualify. One
-that stops being ambiguous within the grace period is delivered to normally. A
+Three recipients qualify: an address that isn't registered, an ambiguous one
+(ADR 0009), and one whose registry entry is damaged. A recipient that can be
+resolved again within the grace period, for example because its session start
+replaced the damaged entry, is delivered to normally. The notice says that an
+entry is damaged but not which file, since that is this machine's business. A
 gone agent keeps its address and mailbox, so delivery to it succeeds and its
 messages wait; that does not change. Any other delivery error, such as an
 unreachable machine, still blocks the cursor and retries.
@@ -43,7 +46,7 @@ a remote machine from the side that configured it already fails at once.
   resolved or its machine is unreachable, it is dropped without a record of its
   own, so two dead addresses cannot bounce between machines. The message it was
   about stays in the file.
-- For an unknown or ambiguous recipient, this replaces the retry-forever rule
+- For an unknown, ambiguous or damaged recipient, this replaces the retry-forever rule
   that `TestRelayRetriesUndeliverableMessageWithoutAdvancing` pins; that test
   keeps its meaning for every other error.
 - A relay can read a message again: its cursor is behind after a crash, or
@@ -53,3 +56,6 @@ a remote machine from the side that configured it already fails at once.
   so it is not delivered, recorded or announced twice, does not go to another
   agent that now has the same name, and gets no second grace period. The relay
   learns which messages those are from the files that already exist.
+- An Outbox line that can't be read never blocks the queue either: it is skipped
+  where the Outbox is read, with a warning that names its line. No message can be
+  told from it, so it gets no notice.
