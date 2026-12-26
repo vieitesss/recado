@@ -17,28 +17,65 @@ import (
 // HarnessErrorLines is the number of trailing screen lines inspected for harness errors.
 const HarnessErrorLines = 20
 
+// quotaDialogOptionLines is how many lines after the quota title may hold the upgrade option.
+const quotaDialogOptionLines = 5
+
 var harnessErrorPattern = regexp.MustCompile(
 	`(?i)^[[:space:]]*(quota (has been exceeded|exceeded|exhausted)|do you trust (this folder|the files in this folder)|error: no api key found for (the selected model|[a-z0-9][a-z0-9._-]*)\.\s*$|(error|api error)[: ].*(quota|rate.?limit|usage limit|insufficient_quota|overloaded|network error|fetch failed|econnreset|etimedout|server error|service unavailable|invalid api key|unauthori[sz]ed|forbidden))`,
 )
 
-// HarnessErrorLine returns the first matching harness error line within the last
+var quotaDialogPattern = regexp.MustCompile(`(?i)^[[:space:]]*quota limit reached([[:space:]]|$)`)
+var quotaUpgradePattern = regexp.MustCompile(`(?i)^[[:space:]]*>[[:space:]]*upgrade to([[:space:]]|$)`)
+
+// HarnessError returns the matching harness error line within the last
 // HarnessErrorLines lines of screenText, or empty string when none matches.
-func HarnessErrorLine(screenText string) string {
+// immediate is true when the line is an open Antigravity quota dialog, which
+// ends the wait at once regardless of agent state. An open quota dialog wins
+// over any other error line on screen.
+func HarnessError(screenText string) (line string, immediate bool) {
+	lines := lastHarnessLines(screenText)
+	for i, line := range lines {
+		if quotaDialogAt(lines, i) {
+			return line, true
+		}
+	}
+	for _, line := range lines {
+		if harnessErrorPattern.MatchString(line) {
+			return line, false
+		}
+	}
+	return "", false
+}
+
+func quotaDialogAt(lines []string, i int) bool {
+	if !quotaDialogPattern.MatchString(lines[i]) {
+		return false
+	}
+	end := i + 1 + quotaDialogOptionLines
+	if end > len(lines) {
+		end = len(lines)
+	}
+	for j := i + 1; j < end; j++ {
+		if quotaUpgradePattern.MatchString(lines[j]) {
+			return true
+		}
+	}
+	return false
+}
+
+func lastHarnessLines(screenText string) []string {
 	trimmed := strings.TrimRight(screenText, "\n")
 	if trimmed == "" {
-		return ""
+		return nil
 	}
 	lines := strings.Split(trimmed, "\n")
 	if len(lines) > HarnessErrorLines {
 		lines = lines[len(lines)-HarnessErrorLines:]
 	}
-	for _, line := range lines {
-		line = strings.TrimRight(line, "\r")
-		if harnessErrorPattern.MatchString(line) {
-			return line
-		}
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], "\r")
 	}
-	return ""
+	return lines
 }
 
 // EnvProblems counts non-empty problem lines under the "## Environment problems"

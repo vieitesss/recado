@@ -120,6 +120,185 @@ if [ "$calls" -ge 4 ]; then
 fi`, calls, calls, calls, editPath, report, procFile))
 }
 
+func TestWaitAfterCompletion(t *testing.T) {
+	t.Parallel()
+
+	t.Run("--after ignores completions up to the id and completes on a later one", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "afterlater")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		from := "recado://local/" + name
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"old1","state":"read","envelope":{"id":"01MA00000000000000000000OLD1","from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"old2","state":"read","envelope":{"id":"01MA00000000000000000000OLD2","from":%q,"kind":"complete","meta":{"report":%q}}}
+		]}`, from, report, from, report))
+
+		done := f.runAsync("wait", window, "--after", "old2", "--idle-seconds", "60")
+		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "inbox --peek --all", 3)
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited at the anchor or an earlier completion: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"old1","state":"read","envelope":{"id":"01MA00000000000000000000OLD1","from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"old2","state":"read","envelope":{"id":"01MA00000000000000000000OLD2","from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"other3","state":"stored","envelope":{"id":"01MA0000000000000000000OTHER3","from":"recado://local/other","kind":"complete","meta":{"report":%q}}},
+			{"short":"later3","state":"stored","envelope":{"id":"01MA000000000000000000LATER3","from":%q,"kind":"complete","meta":{"report":%q}}}
+		]}`, from, report, from, report, report, from, report))
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "complete" || resp.Message != "later3" {
+				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
+			}
+		case <-time.After(testWaitTimeout):
+			t.Fatal("wait did not complete on the later completion")
+		}
+	})
+
+	t.Run("--after keeps idle waiting for idle-seconds", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "afteridle")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		from := "recado://local/" + name
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, from, "complete", report))
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"idle"}]}`, name))
+
+		done := f.runAsync("wait", window, "--after", "0001", "--idle-seconds", "30")
+		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "agents --json", 2)
+		select {
+		case res := <-done:
+			t.Fatalf("wait returned before idle-seconds elapsed: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+	})
+
+	t.Run("--after id matching no completion is an error", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "afterunknown")
+		from := "recado://local/" + name
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, from, "complete", report))
+		_, stderr, code := f.run("wait", window, "--after", "missing")
+		if code == 0 {
+			t.Fatal("expected non-zero exit for unknown --after id")
+		}
+		assertContains(t, stderr, "--after missing")
+		assertContains(t, stderr, "matches no completion")
+
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/other", "complete", report))
+		_, stderr, code = f.run("wait", window, "--after", "0001")
+		if code == 0 {
+			t.Fatal("expected non-zero exit for --after id from another Subagent")
+		}
+		assertContains(t, stderr, "--after 0001")
+		assertContains(t, stderr, "matches no completion")
+	})
+
+	t.Run("--after survives the anchor short id growing", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "aftergrowth")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		from := "recado://local/" + name
+		anchorID := "01MA00000000000000000000OLD2"
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"old2","state":"read","envelope":{"id":%q,"from":%q,"kind":"complete","meta":{"report":%q}}}
+		]}`, anchorID, from, report))
+
+		done := f.runAsync("wait", window, "--after", "old2", "--idle-seconds", "60")
+		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "inbox --peek --all", 3)
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited before a later completion: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"dold2","state":"read","envelope":{"id":%q,"from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"xold2","state":"stored","envelope":{"id":"01MA000000000000000000XOLD2","from":"recado://local/other","kind":"complete","meta":{"report":%q}}},
+			{"short":"later3","state":"stored","envelope":{"id":"01MA000000000000000000LATER3","from":%q,"kind":"complete","meta":{"report":%q}}}
+		]}`, anchorID, from, report, report, from, report))
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "complete" || resp.Message != "later3" {
+				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
+			}
+		case <-time.After(testWaitTimeout):
+			t.Fatal("wait did not complete after the anchor short id grew")
+		}
+	})
+
+	t.Run("--after accepts a unique suffix of the envelope id", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "aftersuffix")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		from := "recado://local/" + name
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"old2","state":"read","envelope":{"id":"01MA00000000000000000000OLD2","from":%q,"kind":"complete","meta":{"report":%q}}}
+		]}`, from, report))
+
+		done := f.runAsync("wait", window, "--after", "0000OLD2", "--idle-seconds", "60")
+		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "inbox --peek --all", 3)
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited before a later completion: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"old2","state":"read","envelope":{"id":"01MA00000000000000000000OLD2","from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"later3","state":"stored","envelope":{"id":"01MA000000000000000000LATER3","from":%q,"kind":"complete","meta":{"report":%q}}}
+		]}`, from, report, from, report))
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "complete" || resp.Message != "later3" {
+				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
+			}
+		case <-time.After(testWaitTimeout):
+			t.Fatal("wait did not complete after a unique suffix")
+		}
+	})
+}
+
+func waitForLogCountOrEarlyExit(t *testing.T, done <-chan runResult, log func() string, needle string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(testWaitTimeout)
+	for {
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited before %d %q lines: exit %d; stdout:\n%s stderr:\n%s", n, needle, res.code, res.stdout, res.stderr)
+		default:
+		}
+		if strings.Count(log(), needle) >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("wait did not log %d %q lines", n, needle)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 	t.Parallel()
 
@@ -486,6 +665,282 @@ func TestWaitHarnessErrors(t *testing.T) {
 		}
 		resp := parseWaitJSON(t, stdout)
 		if resp.Reason != "harness-error" || resp.Line != "Error: No API key found for opencode-go." {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
+	t.Run("busy agent holds error line until it is not busy for the grace", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "60")
+		window, _, name, _ := seedWaitRecord(t, f, "busyretry")
+		line := "API Error: 429 rate limit exceeded"
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
+		calls := filepath.Join(f.root, "agent-calls")
+		idleMarker := filepath.Join(f.root, "agent-idle")
+		wrapRecado(t, f, fmt.Sprintf(`
+if [ "${1:-}" = agents ]; then
+    printf 'call\n' >> %q
+    if [ -f %q ]; then
+        printf '{"agents":[{"name":%q,"state":"idle"}]}\n'
+    else
+        printf '{"agents":[{"name":%q,"state":"busy"}]}\n'
+    fi
+    exit 0
+fi`, calls, idleMarker, name, name))
+
+		done := f.runAsync("wait", window)
+		deadline := time.Now().Add(testWaitTimeout)
+		for {
+			data, _ := os.ReadFile(calls)
+			if strings.Count(string(data), "call") >= 5 {
+				break
+			}
+			select {
+			case res := <-done:
+				t.Fatalf("wait exited while agent was busy: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("wait did not query recado agents while the agent was busy")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited after busy polls with a busy agent: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+
+		if err := os.WriteFile(idleMarker, []byte("1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "harness-error" || resp.Line != line {
+				t.Fatalf("unexpected resp: %+v", resp)
+			}
+		case <-time.After(testWaitTimeout):
+			t.Fatal("wait did not end after the agent stopped being busy for the grace")
+		}
+	})
+
+	t.Run("unregistered agent ends error line at once despite grace", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
+		window, block, _, _ := seedWaitRecord(t, f, "unregisteredretry")
+		f.setRexProcessBlock(block, `{"last_exit":null}`)
+		done := f.runAsync("wait", window)
+		waitForCondition(t, "wait to poll before the error appears", func() bool {
+			return strings.Contains(f.readLog("rex.log"), "block call")
+		})
+		line := "API Error: 429 rate limit exceeded"
+		f.writeFixtureFile("recado-agents.json", `{"agents":[{"name":"someone-else","state":"busy"}]}`)
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "harness-error" || resp.Line != line {
+				t.Fatalf("unexpected resp: %+v", resp)
+			}
+		case <-time.After(testWaitTimeout):
+			t.Fatal("wait did not end at once for an unregistered agent")
+		}
+	})
+
+	t.Run("agents query failure gets the grace instead of ending wait at once", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
+		window, block, _, _ := seedWaitRecord(t, f, "agentsfailretry")
+		line := "API Error: 429 rate limit exceeded"
+		f.writeFixtureFile("recado-agents-fail", "1")
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
+		f.setRexProcessBlock(block, `{"last_exit":null}`)
+		done := f.runAsync("wait", window)
+		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "agents --json", 3)
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited at once when recado agents failed: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+		if err := os.Remove(filepath.Join(f.root, "recado-agents-fail")); err != nil {
+			t.Fatal(err)
+		}
+		f.writeFixtureFile("recado-agents.json", `{"agents":[{"name":"someone-else","state":"busy"}]}`)
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "harness-error" || resp.Line != line {
+				t.Fatalf("unexpected resp: %+v", resp)
+			}
+		case <-time.After(testWaitTimeout):
+			t.Fatal("wait did not end once recado agents answered with an unregistered agent")
+		}
+	})
+
+	t.Run("agents query failure still ends after the grace", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "1")
+		window, block, _, _ := seedWaitRecord(t, f, "agentsfailgrace")
+		line := "API Error: 429 rate limit exceeded"
+		f.writeFixtureFile("recado-agents-fail", "1")
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
+		f.setRexProcessBlock(block, `{"last_exit":null}`)
+		done := f.runAsync("wait", window)
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "harness-error" || resp.Line != line {
+				t.Fatalf("unexpected resp: %+v", resp)
+			}
+		case <-time.After(testWaitTimeout):
+			t.Fatal("wait did not end after the error grace when recado agents kept failing")
+		}
+	})
+
+	t.Run("lone quota title before report is not a harness error", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, _, _ := seedWaitRecord(t, f, "lonequotabefore")
+		f.writeFixtureFile("rex-capture", "Quota limit reached  (Google AI Pro)\n")
+		f.writeFixtureFile("rex-alive-polls", "2\n")
+		stdout, stderr, code := f.run("wait", window)
+		if code == 0 {
+			t.Fatalf("expected non-zero exit when the process exits; stdout:\n%s", stdout)
+		}
+		assertNotContains(t, stdout, "harness-error")
+		assertContains(t, stderr, "exited without writing report")
+	})
+
+	t.Run("Antigravity quota dialog before report returns harness-error while agent busy", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
+		window, block, name, _ := seedWaitRecord(t, f, "agyquota")
+		line := "Quota limit reached  (Google AI Pro)"
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"busy"}]}`, name))
+		f.writeFixtureFile("rex-capture", line+"\n> Upgrade to AI Ultra\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "harness-error" || resp.Line != line {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
+	t.Run("Antigravity quota dialog below an older error line returns harness-error while agent busy", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
+		window, _, name, _ := seedWaitRecord(t, f, "agyquotaolder")
+		line := "Quota limit reached  (Google AI Pro)"
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"busy"}]}`, name))
+		f.writeFixtureFile("rex-capture", "API error: rate limit exceeded\nWorking...\n"+line+"\n> Upgrade to AI Ultra\n")
+		done := f.runAsync("wait", window)
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "harness-error" || resp.Line != line {
+				t.Fatalf("unexpected resp: %+v", resp)
+			}
+		case <-time.After(testWaitTimeout):
+			t.Fatal("wait did not end at once for an open quota dialog below an older error line")
+		}
+	})
+
+	t.Run("Antigravity quota dialog after report returns harness-error", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		window, block, _, report := seedWaitRecord(t, f, "agyquotaafter")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		line := "Quota limit reached  (Google AI Pro)"
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n> Upgrade to AI Ultra\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "harness-error" || resp.Line != line {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
+	t.Run("completion after report wins over the quota dialog", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		window, block, name, report := seedWaitRecord(t, f, "quotacomplete")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		line := "Quota limit reached  (Google AI Pro)"
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n> Upgrade to AI Ultra\n")
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+name, "complete", report))
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "complete" || resp.Message != "0001" {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
+	t.Run("lone quota title after report is not a quota error", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, _, report := seedWaitRecord(t, f, "lonequotaafter")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.writeFixtureFile("rex-capture", "Working...\nQuota limit reached  (Google AI Pro)\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "exited" {
+			t.Fatalf("reason = %q, want exited", resp.Reason)
+		}
+	})
+
+	t.Run("other harness error line after report keeps exited reason", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, _, report := seedWaitRecord(t, f, "othererrorafter")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.writeFixtureFile("rex-capture", "Error: No API key found for opencode-go.\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "exited" || resp.Line != "" {
 			t.Fatalf("unexpected resp: %+v", resp)
 		}
 	})
@@ -1012,6 +1467,7 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 		if code != 0 || !strings.Contains(stdout, "subagent wait") {
 			t.Fatalf("wait --help failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
+		assertContains(t, stdout, "--after ID")
 
 		cases := []struct {
 			args []string
@@ -1019,6 +1475,8 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 		}{
 			{[]string{"wait"}, "wait needs a WINDOW"},
 			{[]string{"wait", "--idle-seconds"}, "wait: --idle-seconds needs a value"},
+			{[]string{"wait", "--after"}, "wait: --after needs a value"},
+			{[]string{"wait", "--after="}, "wait: --after needs a value"},
 			{[]string{"wait", "--idle-seconds", "-1", "win-1"}, "wait: --idle-seconds takes a non-negative integer, not -1"},
 			{[]string{"wait", "--stall-seconds", "abc", "win-1"}, "wait: --stall-seconds takes a non-negative integer, not abc"},
 			{[]string{"wait", "--idle-seconds", "9223372037", "win-1"}, "wait: --idle-seconds must be at most 9223372036 seconds, not 9223372037"},

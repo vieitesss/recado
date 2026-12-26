@@ -25,6 +25,7 @@ type waitOptions struct {
 	target       string
 	idleSeconds  int
 	stallSeconds int
+	after        string
 }
 
 type waitResult struct {
@@ -70,6 +71,18 @@ func parseWaitArgs(args []string) (waitOptions, bool, error) {
 				} else {
 					opts.stallSeconds = n
 				}
+			case "--after":
+				if !hasEq {
+					if i+1 >= len(args) {
+						return opts, false, fmt.Errorf("wait: --after needs a value")
+					}
+					val = args[i+1]
+					i++
+				}
+				if val == "" {
+					return opts, false, fmt.Errorf("wait: --after needs a value")
+				}
+				opts.after = val
 			default:
 				return opts, false, fmt.Errorf("wait: unexpected option: %s", arg)
 			}
@@ -134,9 +147,24 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {
 		return fmt.Errorf("incomplete window state for %s", rec.Window)
 	}
+	if opts.after != "" {
+		resolvedAfter, err := recado.ResolveCompletion(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
+		if err != nil {
+			switch {
+			case errors.Is(err, recado.ErrNoMatchingCompletion):
+				return fmt.Errorf("wait: --after %s matches no completion from %s", opts.after, rec.Name)
+			case errors.Is(err, recado.ErrAmbiguousCompletion):
+				return fmt.Errorf("wait: --after %s matches more than one message", opts.after)
+			default:
+				return fmt.Errorf("wait: cannot check --after %s: %v", opts.after, err)
+			}
+		}
+		opts.after = resolvedAfter
+	}
 
 	pollInterval := time.Duration(util.EnvInt("SUBAGENT_WAIT_POLL_MS", 2000, 0)) * time.Millisecond
 	stallCheckInterval := time.Duration(util.EnvInt("SUBAGENT_STALL_CHECK_MS", 30000, 0)) * time.Millisecond
+	errorGraceTimeout := time.Duration(util.EnvInt("SUBAGENT_WAIT_ERROR_GRACE_MS", 30000, 0)) * time.Millisecond
 	rexUnreachableTimeout := time.Duration(util.EnvInt("SUBAGENT_REX_TIMEOUT_MS", 60000, 0)) * time.Millisecond
 	remoteReportPoll := time.Duration(util.EnvInt("SUBAGENT_REMOTE_REPORT_POLL_MS", 5000, 0)) * time.Millisecond
 
@@ -153,6 +181,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		Report:                rec.Report,
 		IdleTimeout:           time.Duration(opts.idleSeconds) * time.Second,
 		StallTimeout:          time.Duration(opts.stallSeconds) * time.Second,
+		ErrorGraceTimeout:     errorGraceTimeout,
 		RexUnreachableTimeout: rexUnreachableTimeout,
 	}
 
@@ -195,16 +224,34 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			ReportPresent: reportNonEmpty(rec.Report),
 		}
 		if !obs.ReportPresent {
-			obs.ErrorLine = wait.HarnessErrorLine(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines))
+			obs.ErrorLine, obs.ErrorImmediate = wait.HarnessError(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines))
+			if obs.ErrorLine != "" && !obs.ErrorImmediate {
+				agentState, registered, stateErr := recado.AgentStateChecked(ctx, rec.Name, rec.Host)
+				if stateErr != nil {
+					obs.ErrorAgentQueryFailed = true
+				} else if registered {
+					obs.ErrorAgentRegistered = true
+					obs.ErrorAgentBusy = agentState == "busy"
+				}
+			}
 			if watchWorktree && now.Sub(lastStallWalk) >= stallCheckInterval {
 				lastStallWalk = now
 				obs.WorktreeChecked = true
 				obs.LastWorktreeFingerprint = wait.WorktreeFingerprint(ctx, rec.CWD)
 			}
 		} else {
-			obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
-			if !obs.Complete && obs.Process != rex.StatusExited {
-				obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
+			if opts.after != "" {
+				obs.Message, obs.Complete = recado.CompletedAfter(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
+			} else {
+				obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
+			}
+			if !obs.Complete {
+				if line, immediate := wait.HarnessError(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines)); immediate {
+					obs.ErrorLine = line
+					obs.ErrorImmediate = true
+				} else if obs.Process != rex.StatusExited {
+					obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
+				}
 			}
 		}
 

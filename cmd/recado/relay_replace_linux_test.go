@@ -340,13 +340,31 @@ func TestEnrollDoesNotThawRelayALivingSetupHolds(t *testing.T) {
 	if !processStopped(old.Process.Pid) {
 		t.Fatal("Enroll thawed a relay a living setup holds")
 	}
+	// A child another test just forked can hold the freeze lock through an
+	// inherited duplicate of the descriptor until it execs. A duplicate models
+	// that window, and retrying Enroll in the wait models the next real use.
+	dup, err := syscall.Dup(int(other.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := other.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Enroll("rpi", "manager"); err != nil {
 		t.Fatal(err)
 	}
-	b.waitFor("the relay to go on", func() bool { return !processStopped(old.Process.Pid) })
+	if !processStopped(old.Process.Pid) {
+		t.Fatal("Enroll thawed a relay while a duplicate of the freeze lock was open")
+	}
+	if err := syscall.Close(dup); err != nil {
+		t.Fatal(err)
+	}
+	b.waitFor("the relay to go on", func() bool {
+		if err := r.Enroll("rpi", "manager"); err != nil {
+			t.Fatal(err)
+		}
+		return !processStopped(old.Process.Pid)
+	})
 }
 
 // A living setup's freeze lock keeps another setup from thawing its Relay.
