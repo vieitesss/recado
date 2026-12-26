@@ -9,9 +9,9 @@ import (
 	"strings"
 )
 
-// A temporary name is longer than the name of the file it replaces, which may
-// already be nearly as long as a name can be, so it carries only its start.
-const maxTempBase = 100
+// MaxTempBase is how many bytes of the target's base name a temporary name
+// carries, so that the name stays within file name limits.
+const MaxTempBase = 100
 
 // Write replaces the file at path, or creates it, with data and exactly mode.
 // Its directory must exist. A symlink at path is replaced: see FollowLinks.
@@ -33,7 +33,7 @@ type Pending struct{ tmp, path string }
 func Prepare(path string, data []byte, mode os.FileMode) (Pending, error) {
 	_, base := filepath.Split(path)
 	// macOS refuses a name that is not UTF-8, so drop a rune cut in two.
-	base = strings.ToValidUTF8(base[:min(len(base), maxTempBase)], "")
+	base = strings.ToValidUTF8(base[:min(len(base), MaxTempBase)], "")
 	// The file starts private, so it is never more open than mode.
 	f, err := os.CreateTemp(Dir(path), "."+base+".*")
 	if err != nil {
