@@ -17,7 +17,7 @@ import (
 
 // pullWithHooks runs one pull with the given clock, caught-up decision and
 // cursor writer.
-func (rig *pullRig) pullWithHooks(t testing.TB, now func() time.Time, mayExit func() (bool, error), save func(base string, n int64) error) (bool, error) {
+func (rig *pullRig) pullWithHooks(t testing.TB, now func() time.Time, mayExit func() (bool, error), save func(base string, n int64) error) (bool, bool, error) {
 	t.Helper()
 	var wire bytes.Buffer
 	_, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, []string{"host"}, true, true, true, true)
@@ -37,9 +37,9 @@ func (rig *pullRig) pullWithHooks(t testing.TB, now func() time.Time, mayExit fu
 		cursor: rig.cursor, dealt: &rig.dealt, log: rig.log,
 		now: now, saveCursor: save,
 	}
-	done, _, err := p.pull(context.Background(), rig.log, mayExit)
+	done, progressed, err := p.pull(context.Background(), rig.log, mayExit)
 	rig.cursor = p.cursor
-	return done, err
+	return done, progressed, err
 }
 
 // deliveredReplay leaves messages delivered in the local mailbox and a fresh
@@ -75,7 +75,7 @@ func TestPullSavesSkippedCursorPeriodically(t *testing.T) {
 		}{clock, n})
 		return writeCursor(base, n)
 	}
-	done, err := rig.pullWithHooks(t, now, nil, save)
+	done, _, err := rig.pullWithHooks(t, now, nil, save)
 	if err != nil || !done {
 		t.Fatalf("pull done=%v err=%v, want caught up", done, err)
 	}
@@ -110,9 +110,9 @@ func TestPullSavesSkippedCursorWhenTheStreamIsCaughtUp(t *testing.T) {
 		savedAtCatchUp = n
 		return true, nil
 	}
-	done, err := rig.pullWithHooks(t, func() time.Time { return t0 }, mayExit, nil)
+	done, progressed, err := rig.pullWithHooks(t, func() time.Time { return t0 }, mayExit, nil)
 	if err != nil || !done {
-		t.Fatalf("pull done=%v err=%v, want caught up", done, err)
+		t.Fatalf("pull done=%v progressed=%v err=%v, want caught up", done, progressed, err)
 	}
 	if savedAtCatchUp != end {
 		t.Fatalf("cursor at catch-up = %d, want %d", savedAtCatchUp, end)
@@ -138,7 +138,7 @@ func TestPullSavesSkippedCursorWhenItReturnsAnError(t *testing.T) {
 	}
 	rig.forgetCursor(t)
 
-	_, err = rig.pullWithHooks(t, func() time.Time { return t0 }, nil, nil)
+	_, _, err = rig.pullWithHooks(t, func() time.Time { return t0 }, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "invalid remote sender") {
 		t.Fatalf("pull = %v, want the invalid remote sender error", err)
 	}
@@ -146,4 +146,33 @@ func TestPullSavesSkippedCursorWhenItReturnsAnError(t *testing.T) {
 	if readErr != nil || saved != firstEnd {
 		t.Fatalf("saved cursor = %d, %v; want %d", saved, readErr, firstEnd)
 	}
+}
+
+func TestPullReportsProgressOnlyWhenACursorSaveWorked(t *testing.T) {
+	t.Run("every save fails", func(t *testing.T) {
+		rig, _ := bossRig(t)
+		deliveredReplay(t, rig, 3)
+		saveErr := errors.New("save failed")
+		done, progressed, err := rig.pullWithHooks(t, func() time.Time { return t0 }, nil, func(string, int64) error {
+			return saveErr
+		})
+		if !errors.Is(err, saveErr) {
+			t.Fatalf("pull done=%v progressed=%v err=%v, want the save error", done, progressed, err)
+		}
+		if progressed {
+			t.Error("pull reported progress with no saved cursor")
+		}
+	})
+
+	t.Run("one save works", func(t *testing.T) {
+		rig, _ := bossRig(t)
+		deliveredReplay(t, rig, 3)
+		done, progressed, err := rig.pullWithHooks(t, func() time.Time { return t0 }, nil, nil)
+		if err != nil || !done {
+			t.Fatalf("pull done=%v progressed=%v err=%v, want caught up", done, progressed, err)
+		}
+		if !progressed {
+			t.Error("pull reported no progress after a saved cursor")
+		}
+	})
 }
