@@ -136,7 +136,7 @@ func (r *Registry) read() (contents, error) {
 	top, inMachines, inMachine := true, false, false
 	for _, st := range stmts {
 		line = st.line
-		s := strings.TrimSpace(st.text)
+		s := st.trimmed()
 		if s == "" || strings.HasPrefix(s, "#") {
 			continue
 		}
@@ -351,7 +351,7 @@ func (r *Registry) Remove(name string) error {
 	var out strings.Builder
 	skip := false
 	for _, st := range stmts {
-		s := strings.TrimSpace(st.text)
+		s := st.trimmed()
 		if strings.HasPrefix(s, "[") {
 			path, _, err := header(s)
 			if err != nil {
@@ -364,7 +364,11 @@ func (r *Registry) Remove(name string) error {
 			out.WriteString(st.text)
 		}
 	}
-	return r.write([]byte(out.String()))
+	text := out.String()
+	if strings.HasPrefix(string(data), "\ufeff") && !strings.HasPrefix(text, "\ufeff") {
+		text = "\ufeff" + text
+	}
+	return r.write([]byte(text))
 }
 
 // lock uses a stable file because writing the registry replaces the TOML inode.

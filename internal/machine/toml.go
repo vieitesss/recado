@@ -17,6 +17,16 @@ type statement struct {
 	text string
 }
 
+// trimmed is the statement without its indentation, and on the first line
+// without a UTF-8 byte order mark.
+func (st statement) trimmed() string {
+	s := st.text
+	if st.line == 1 {
+		s = strings.TrimPrefix(s, "\ufeff")
+	}
+	return strings.TrimSpace(s)
+}
+
 // statements splits data without dropping a byte. On error the last statement
 // is the one at fault.
 func statements(data string) ([]statement, error) {
@@ -35,7 +45,7 @@ func statements(data string) ([]statement, error) {
 		end += len(line)
 		st := &out[len(out)-1]
 		st.text = data[start:end]
-		if !open && strings.HasPrefix(strings.TrimSpace(line), "[") {
+		if !open && strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(line, "\ufeff")), "[") {
 			continue
 		}
 		quote, depth = scanValue(line, quote, depth)
