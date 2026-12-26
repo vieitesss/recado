@@ -256,8 +256,16 @@ func (s *Service) hold(id, harnessName, thread string) (drainResult, error) {
 	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
 		return drainResult{}, err
 	}
-	if _, err := s.Store.Lookup(id); err != nil {
+	agent, err := s.Store.Lookup(id)
+	if err != nil {
 		return drainResult{}, err
+	}
+	if agent.State == store.AgentAsking {
+		// The held turn runs next, so the prompt that stopped the last one is
+		// over before its waiting messages are claimed.
+		if err := s.Store.SetState(id, store.AgentBusy); err != nil {
+			return drainResult{}, err
+		}
 	}
 	msgs, err := s.Store.Mailbox(id, store.MailboxOptions{ExcludeRead: true, Claim: true})
 	if err != nil {
