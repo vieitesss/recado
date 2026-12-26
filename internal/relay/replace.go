@@ -339,6 +339,37 @@ func (r Relay) thawRelay(machine, base string) {
 	})
 }
 
+// thawRelayForEnroll resumes a stopped Relay named by the lock's record without
+// searching for it, so a send beside a running Relay identifies nothing. A
+// Relay without a usable record is left to Replace. A living setup holding the
+// freeze lock keeps its Relay stopped.
+func (r Relay) thawRelayForEnroll(machine, base string) {
+	lockPath := base + ".lock"
+	pid, start := readRecord(lockPath)
+	if pid <= 1 || start == "" || store.ProcessStartID(pid) != start {
+		return
+	}
+	stopped, err := threadsStopped(pid)
+	if err != nil || !stopped {
+		return
+	}
+	unlock, _ := lockFreeze(filepath.Dir(base))
+	if unlock == nil {
+		return
+	}
+	defer unlock()
+	if !checkRelay(pid, machine, lockPath) {
+		return
+	}
+	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
+		return
+	}
+	_ = waitFor(freezeWait, func() (bool, error) {
+		stopped, err := threadsStopped(pid)
+		return !stopped, err
+	})
+}
+
 // freezeAndKill freezes the Relay, so that what it is seen doing is what it dies
 // doing, and kills it unless it is busy.
 func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
