@@ -95,7 +95,8 @@ type app struct {
 	execCmd    func(*osexec.Cmd) error
 	executable func() (string, error)
 	rex        agents.Rex
-	stopWait   time.Duration // relay.Relay.StopWait
+	stopWait   time.Duration        // relay.Relay.StopWait
+	fsync      func(*os.File) error // tests inject Store.Fsync
 }
 
 func newApp() *app { return &app{Harnesses: harness.Default()} }
@@ -155,7 +156,12 @@ func (a *app) store() (*store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return store.Open(root)
+	st, err := store.Open(root)
+	if err != nil {
+		return nil, err
+	}
+	st.Fsync = a.fsync
+	return st, nil
 }
 
 func skipEndpointCapture(cmd *cobra.Command) bool {
@@ -274,6 +280,14 @@ func (a *app) whoami() (addr.Address, error) {
 	return self, nil
 }
 
+func (a *app) storeForLookup() (*store.Store, error) {
+	root, err := a.storeRoot()
+	if err != nil {
+		return nil, err
+	}
+	return store.At(root), nil
+}
+
 func (a *app) target(as string) (addr.Address, error) {
 	if as == "" {
 		return a.whoami()
@@ -285,35 +299,41 @@ func (a *app) target(as string) (addr.Address, error) {
 	if !t.IsLocal() {
 		return addr.Address{}, usagef("%s: machines not supported yet", t)
 	}
-	st, err := a.store()
+	st, err := a.storeForLookup()
 	if err != nil {
 		return addr.Address{}, err
 	}
 	ag, err := st.ResolveRecipient(t.Agent)
-	if err == nil {
+	if err == nil && ag.ID == t.Agent {
 		return addr.Local(ag.ID), nil
 	}
-	if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
+	if err != nil && !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	// The caller's own mailbox is always readable. Otherwise an ambiguous name
-	// stays an error, and an unknown id is read only if its mailbox exists: a
-	// mistyped one creates nothing.
-	if self, selfErr := a.whoami(); selfErr == nil && self == t {
+	// The caller's own mailbox is always readable. An exact mailbox id wins over
+	// a name that resolves to another agent. Otherwise an ambiguous name stays
+	// an error, and an unknown id is read only if its mailbox exists: a mistyped
+	// one creates nothing.
+	if err != nil {
+		if self, selfErr := a.whoami(); selfErr == nil && self == t {
+			return t, nil
+		}
+	}
+	found, statErr := st.HasMailbox(t.Agent)
+	if found && statErr == nil {
 		return t, nil
+	}
+	if err == nil {
+		return addr.Local(ag.ID), nil
 	}
 	if errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	found, statErr := st.HasMailbox(t.Agent)
 	if errors.Is(statErr, syscall.ENAMETOOLONG) {
 		return addr.Address{}, err
 	}
 	if statErr != nil {
 		return addr.Address{}, statErr
-	}
-	if found {
-		return t, nil
 	}
 	return addr.Address{}, err
 }

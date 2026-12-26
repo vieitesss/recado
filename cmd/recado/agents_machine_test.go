@@ -84,6 +84,25 @@ func TestRemoteAgentsListsTheRemoteRegistry(t *testing.T) {
 	}
 }
 
+func TestRemoteAgentsPassesOnDamagedEntryWarnings(t *testing.T) {
+	local, remote := remotePair(t)
+	registerNamed(t, remote, "sub-4123", "sb", "/work/recado")
+	writeAgent(t, remote, "broken-77", "{not json")
+
+	stdout, stderr, err := execStreams(t, local, "", "agents", "--machine", "rpi", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list := listAgents(t, stdout).Agents; len(list) != 1 || list[0].ID != "sub-4123" {
+		t.Errorf("agents = %+v, want sub-4123 only", list)
+	}
+	for _, want := range []string{"warning:", "agents/broken-77.json", "invalid character"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+	}
+}
+
 func TestRemoteAgentsForwardsAllForGoneAgents(t *testing.T) {
 	local, remote := remotePair(t)
 	registerNamed(t, remote, "sub-4123", "sb", "/work/recado")

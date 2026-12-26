@@ -38,7 +38,7 @@ func (r Relay) Reply(from addr.Address, query, body string, attachments ...envel
 
 func (r Relay) enroll(res deliver.Result, err error) (deliver.Result, error) {
 	if err != nil {
-		return deliver.Result{}, err
+		return res, err
 	}
 	to := res.Message.Envelope.To
 	if !to.IsLocal() && !to.Upstream {

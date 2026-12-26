@@ -189,8 +189,12 @@ func TestSendOfAStoredIDSyncsItBeforeSucceeding(t *testing.T) {
 	}
 
 	f.watchSyncs(t, func(string) error { return errSync })
-	if _, err := f.svc.Deliver(env); !errors.Is(err, errSync) {
+	res, err := f.svc.Deliver(env)
+	if !errors.Is(err, errSync) {
 		t.Fatalf("Deliver = %v, want the sync's error", err)
+	}
+	if res.Message.Envelope.ID != "" {
+		t.Fatalf("Deliver returned stored message %+v after failed sync, want none", res.Message)
 	}
 	if got := f.read(t, send.file); !bytes.Equal(got, stored) {
 		t.Fatalf("the failed repeat left %q, want %q", got, stored)

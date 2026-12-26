@@ -151,10 +151,13 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 // would invite a retry that stores a second copy.
 func printDelivered(cmd *cobra.Command, res deliver.Result, err error) error {
 	var enrollment *relay.EnrollError
-	if errors.As(err, &enrollment) {
+	switch {
+	case errors.As(err, &enrollment):
 		remark(cmd, "warning: %v\n", enrollment)
-	} else if err != nil {
+	case err != nil && res.Message.Envelope.ID == "":
 		return err
+	case err != nil:
+		remark(cmd, "warning: message stored, but %v\n", err)
 	}
 	return printSent(cmd, view(res))
 }
@@ -197,8 +200,11 @@ This is the one entry point for remote sends, the relay and other software.`,
 						return usage(err)
 					}
 					res, err := svc.Deliver(env)
-					if err != nil {
+					if err != nil && res.Message.Envelope.ID == "" {
 						return err
+					}
+					if err != nil {
+						remark(cmd, "warning: message stored, but %v\n", err)
 					}
 					delivered = append(delivered, view(res))
 				}
