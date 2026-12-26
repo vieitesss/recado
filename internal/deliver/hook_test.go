@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/store"
@@ -266,6 +267,172 @@ func TestHookHoldHandsOverBacklogWithoutPushing(t *testing.T) {
 	}
 	registered, err = f.st.Lookup("worker")
 	if err != nil || registered.State != store.AgentIdle || out.Len() != 0 {
+		t.Fatalf("empty hold = %q, agent %+v, %v; want silent and idle", out.String(), registered, err)
+	}
+}
+
+func TestHookHoldEndsAskingAsBusyForCodexAndClaudeCode(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		h        harness.Harness
+		id       string
+		session  string
+		endpoint string
+	}{
+		{"codex", &harness.Codex{Home: t.TempDir()}, "76713fa4", "01a22336-0000-7000-8000-969a76713fa4", "01a22336-0000-7000-8000-969a76713fa4"},
+		{"claude", &harness.Claude{Home: t.TempDir()}, "aaaa1111", "aaaa1111-0000-7000-8000-000000000000", "aaaa1111-0000-7000-8000-000000000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "state"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc := &Service{Store: st, Harnesses: harness.Set{tc.h}}
+			if err := st.Register(store.Agent{
+				ID:       tc.id,
+				Harness:  tc.h.Name(),
+				Endpoint: tc.endpoint,
+				PID:      os.Getpid(),
+				Started:  time.Now().UTC(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SetState(tc.id, store.AgentAsking); err != nil {
+				t.Fatal(err)
+			}
+			env, err := envelope.New(addr.Local("asker"), addr.Local(tc.id), envelope.KindMessage, "waiting", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Append(tc.id, env, false); err != nil {
+				t.Fatal(err)
+			}
+			hooks, ok := tc.h.(harness.Hooks)
+			if !ok {
+				t.Fatalf("%s does not prepare hooks", tc.name)
+			}
+			plan, err := hooks.PrepareHook(harness.HookRequest{
+				Event: "turn-end",
+				Hold:  true,
+				Input: strings.NewReader(`{"session_id":"` + tc.session + `"}`),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Keep the hook in this process so the test never treats itself as a
+			// replaced session.
+			plan.Process = os.Getpid()
+			agent := store.Agent{ID: tc.id, Harness: tc.h.Name(), PID: os.Getpid()}
+			var out bytes.Buffer
+			if err := svc.Hook(agent, plan, &out, false, writeStored); err != nil {
+				t.Fatal(err)
+			}
+			registered, err := st.Lookup(tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if registered.State != store.AgentBusy {
+				t.Fatalf("state after hold = %q, want busy", registered.State)
+			}
+			msg, err := st.Resolve(tc.id, env.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if msg.State != store.StateRead {
+				t.Fatalf("message state after hold = %q, want read", msg.State)
+			}
+			if !strings.Contains(out.String(), "waiting") {
+				t.Fatalf("hold output = %q, want the waiting message", out.String())
+			}
+		})
+	}
+}
+
+func TestHookHoldLeavesWaitingMessageWhenTheStateWriteFails(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentAsking)
+	env := f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)
+	if _, err := f.st.Append("worker", env, false); err != nil {
+		t.Fatal(err)
+	}
+	f.st.Fsync = func(*os.File) error { return errors.New("sync failed") }
+	t.Cleanup(func() { f.st.Fsync = nil })
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+	plan := harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndHold}
+	var out bytes.Buffer
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err == nil {
+		t.Fatal("hold succeeded with the state write failing")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("failed hold wrote %q, want nothing", out.String())
+	}
+	if got := f.state(t, "worker", env.ID); got != store.StateStored {
+		t.Fatalf("message state after failed hold = %q, want stored", got)
+	}
+	claimable, err := f.st.Mailbox("worker", store.MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimable) != 1 || claimable[0].Envelope.ID != env.ID {
+		t.Fatalf("claimable after failed hold = %+v, want the waiting message", claimable)
+	}
+	registered, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registered.State != store.AgentAsking {
+		t.Fatalf("state after failed hold = %q, want asking", registered.State)
+	}
+}
+
+func TestHookHoldDoesNotRewriteABusyAgent(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentBusy)
+	before, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)
+	if _, err := f.st.Append("worker", env, false); err != nil {
+		t.Fatal(err)
+	}
+	f.st.Fsync = func(*os.File) error { return errors.New("unexpected state write") }
+	t.Cleanup(func() { f.st.Fsync = nil })
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+	plan := harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndHold}
+	var out bytes.Buffer
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	after, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != store.AgentBusy || after.StateTS != before.StateTS {
+		t.Fatalf("busy agent after hold = %s at %s, want busy at %s", after.State, after.StateTS, before.StateTS)
+	}
+	if got := f.state(t, "worker", env.ID); got != store.StateRead {
+		t.Fatalf("message state after hold = %q, want read", got)
+	}
+	if !strings.Contains(out.String(), "waiting") {
+		t.Fatalf("hold output = %q, want the waiting message", out.String())
+	}
+}
+
+func TestHookHoldWithoutWaitingStillEndsIdle(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentAsking)
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+	plan := harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndHold}
+	var out bytes.Buffer
+	if err := f.svc.Hook(agent, plan, &out, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	registered, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registered.State != store.AgentIdle || out.Len() != 0 {
 		t.Fatalf("empty hold = %q, agent %+v, %v; want silent and idle", out.String(), registered, err)
 	}
 }
