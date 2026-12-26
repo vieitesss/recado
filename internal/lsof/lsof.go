@@ -8,43 +8,69 @@ import (
 	"strings"
 )
 
-// Decode returns a path field printed by lsof with its escapes undone: the
-// backslash escapes \\, \n, \r, \t, \b, \f and \xNN, and the caret notation ^X
-// for control characters. Anything it does not recognize is left as printed.
-func Decode(field string) string {
-	if !strings.ContainsAny(field, `\^`) {
-		return field
+// matchPrintedPrefix returns the index in printed just after matching want, or
+// -1 when printed cannot be lsof's printing of a path starting with want. lsof
+// always prints a backslash as \\, so a backslash escape has one meaning. A
+// caret is ambiguous: ^A is either byte 0x01 or a plain ^ followed by A, and
+// the wanted byte decides which.
+func matchPrintedPrefix(printed, want string) int {
+	i := 0
+	for j := 0; j < len(want); j++ {
+		if i >= len(printed) {
+			return -1
+		}
+		next, ok := matchPrintedByte(printed, i, want[j])
+		if !ok {
+			return -1
+		}
+		i = next
 	}
-	var b strings.Builder
-	b.Grow(len(field))
-	for i := 0; i < len(field); i++ {
-		c := field[i]
-		if c == '\\' && i+1 < len(field) {
-			if decoded, ok := decodeBackslash(field[i+1]); ok {
-				b.WriteByte(decoded)
-				i++
-				continue
-			}
-			if field[i+1] == 'x' && i+3 < len(field) {
-				hi, hiOK := unhex(field[i+2])
-				lo, loOK := unhex(field[i+3])
-				if hiOK && loOK {
-					b.WriteByte(hi<<4 | lo)
-					i += 3
-					continue
-				}
+	return i
+}
+
+func matchPrintedByte(printed string, i int, want byte) (int, bool) {
+	switch printed[i] {
+	case '\\':
+		b, n, ok := backslashEscape(printed, i)
+		if !ok || b != want {
+			return 0, false
+		}
+		return i + n, true
+	case '^':
+		if want == '^' {
+			return i + 1, true
+		}
+		if i+1 < len(printed) {
+			if b, ok := decodeCaret(printed[i+1]); ok && b == want {
+				return i + 2, true
 			}
 		}
-		if c == '^' && i+1 < len(field) {
-			if decoded, ok := decodeCaret(field[i+1]); ok {
-				b.WriteByte(decoded)
-				i++
-				continue
-			}
+		return 0, false
+	default:
+		if printed[i] != want {
+			return 0, false
 		}
-		b.WriteByte(c)
+		return i + 1, true
 	}
-	return b.String()
+}
+
+// backslashEscape returns the byte and length of the lsof escape at s[i],
+// which is a backslash.
+func backslashEscape(s string, i int) (byte, int, bool) {
+	if i+1 >= len(s) {
+		return 0, 0, false
+	}
+	if decoded, ok := decodeBackslash(s[i+1]); ok {
+		return decoded, 2, true
+	}
+	if s[i+1] == 'x' && i+3 < len(s) {
+		hi, hiOK := unhex(s[i+2])
+		lo, loOK := unhex(s[i+3])
+		if hiOK && loOK {
+			return hi<<4 | lo, 4, true
+		}
+	}
+	return 0, 0, false
 }
 
 func decodeBackslash(c byte) (byte, bool) {
@@ -90,15 +116,43 @@ func decodeCaret(c byte) (byte, bool) {
 	}
 }
 
-// Forms returns the forms under which a field printed by lsof may name a
-// real path: the field as printed and its decoding. A caret is also a plain
-// path character, so the printed form is kept as well as the control byte.
-func Forms(field string) []string {
-	decoded := Decode(field)
-	if decoded == field {
-		return []string{field}
+// undoBackslashes decodes only the backslash escapes in a name printed by
+// lsof, leaving carets as printed. It reports false for a backslash that is
+// not a complete lsof escape.
+func undoBackslashes(field string) (string, bool) {
+	if !strings.Contains(field, `\`) {
+		return field, true
 	}
-	return []string{field, decoded}
+	var b strings.Builder
+	b.Grow(len(field))
+	for i := 0; i < len(field); {
+		if field[i] != '\\' {
+			b.WriteByte(field[i])
+			i++
+			continue
+		}
+		decoded, n, ok := backslashEscape(field, i)
+		if !ok {
+			return "", false
+		}
+		b.WriteByte(decoded)
+		i += n
+	}
+	return b.String(), true
+}
+
+func printedMatches(printed, wanted string) bool {
+	i := matchPrintedPrefix(printed, wanted)
+	return i >= 0 && i == len(printed)
+}
+
+// printedInside reports whether printed names dir or a path below it.
+func printedInside(printed, dir string) bool {
+	i := matchPrintedPrefix(printed, dir)
+	if i < 0 {
+		return false
+	}
+	return i == len(printed) || printed[i] == '/' || strings.HasSuffix(dir, "/")
 }
 
 // PathInside reports whether path is dir or below it.
@@ -114,15 +168,13 @@ func PathInside(path, dir string) bool {
 }
 
 // InsideDir reports whether a path field printed by lsof names dir or a path
-// below it, in either printed or decoded form, and resolving symlinks such as
-// /var for /private/var.
+// below it, matching the directory as given and with symlinks resolved.
 func InsideDir(field, dir string) bool {
-	dirs := dirsToMatch(dir)
-	for _, name := range Forms(field) {
-		if insideAny(name, dirs) {
-			return true
-		}
-		if resolved, err := filepath.EvalSymlinks(name); err == nil && insideAny(resolved, dirs) {
+	if dir == "" {
+		return false
+	}
+	for _, d := range dirsToMatch(dir) {
+		if printedInside(field, d) {
 			return true
 		}
 	}
@@ -130,32 +182,38 @@ func InsideDir(field, dir string) bool {
 }
 
 func dirsToMatch(dir string) []string {
-	if dir == "" {
-		return nil
-	}
-	dirs := []string{dir}
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != dir {
-		dirs = append(dirs, resolved)
+	dirs := []string{trimDir(dir)}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		resolved = trimDir(resolved)
+		if resolved != dirs[0] {
+			dirs = append(dirs, resolved)
+		}
 	}
 	return dirs
 }
 
-func insideAny(path string, dirs []string) bool {
-	for _, dir := range dirs {
-		if PathInside(path, dir) {
-			return true
-		}
+func trimDir(dir string) string {
+	dir = strings.TrimRight(dir, "/")
+	if dir == "" {
+		return "/"
 	}
-	return false
+	return dir
 }
 
-// SameFile reports whether a path field printed by lsof names the file want,
-// in either printed or decoded form and after resolving symlinks.
-func SameFile(field string, want fs.FileInfo) bool {
-	for _, name := range Forms(field) {
-		if info, err := os.Stat(name); err == nil && os.SameFile(info, want) {
-			return true
-		}
+// SameFile reports whether a path field printed by lsof names the file want
+// at path, comparing path as given and with symlinks resolved, and falling
+// back to os.Stat for paths that differ in letter case on macOS.
+func SameFile(field, path string, want fs.FileInfo) bool {
+	if printedMatches(field, path) {
+		return true
 	}
-	return false
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != path && printedMatches(field, resolved) {
+		return true
+	}
+	name, ok := undoBackslashes(field)
+	if !ok {
+		return false
+	}
+	info, err := os.Stat(name)
+	return err == nil && os.SameFile(info, want)
 }

@@ -3,52 +3,8 @@ package lsof
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 )
-
-func TestDecodeUndoesLsofEscapes(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		field string
-		want  string
-	}{
-		{name: "plain", field: "/tmp/x", want: "/tmp/x"},
-		{name: "backslash", field: `/tmp/a\\b`, want: `/tmp/a\b`},
-		{name: "newline", field: `/tmp/a\nb`, want: "/tmp/a\nb"},
-		{name: "carriage return", field: `/tmp/a\rb`, want: "/tmp/a\rb"},
-		{name: "tab", field: `/tmp/a\tb`, want: "/tmp/a\tb"},
-		{name: "backspace", field: `/tmp/a\bb`, want: "/tmp/a\bb"},
-		{name: "form feed", field: `/tmp/a\fb`, want: "/tmp/a\fb"},
-		{name: "utf8 bytes", field: `/tmp/\xc3\xa9`, want: "/tmp/é"},
-		{name: "uppercase hex", field: `/tmp/\x41`, want: "/tmp/A"},
-		{name: "caret control", field: `/tmp/^A`, want: "/tmp/\x01"},
-		{name: "caret delete", field: `/tmp/^?`, want: "/tmp/\x7f"},
-		{name: "literal trailing caret", field: `/tmp/^`, want: `/tmp/^`},
-		{name: "literal lowercase caret", field: `/tmp/^a`, want: `/tmp/^a`},
-		{name: "escaped backslash hex", field: `\\x41`, want: `\x41`},
-		{name: "unknown hex", field: `\xZZ`, want: `\xZZ`},
-		{name: "trailing backslash", field: `abc\`, want: `abc\`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := Decode(tc.field); got != tc.want {
-				t.Errorf("Decode(%q) = %q, want %q", tc.field, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestFormsKeepsPrintedAndDecodedNames(t *testing.T) {
-	forms := Forms(`/tmp/^A/x`)
-	for _, want := range []string{"/tmp/^A/x", "/tmp/\x01/x"} {
-		if !slices.Contains(forms, want) {
-			t.Errorf("Forms = %q, want it to include %q", forms, want)
-		}
-	}
-	if got := Forms("/tmp/plain"); !slices.Equal(got, []string{"/tmp/plain"}) {
-		t.Errorf("Forms of a plain name = %q, want only the name", got)
-	}
-}
 
 func TestSameFileMatchesEscapedAndPrintedNames(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "José 状態")
@@ -64,7 +20,7 @@ func TestSameFileMatchesEscapedAndPrintedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	escaped := filepath.Join(filepath.Dir(dir), `Jos\xc3\xa9 \xe7\x8a\xb6\xe6\x85\x8b`, "x.lock")
-	if !SameFile(escaped, info) {
+	if !SameFile(escaped, path, info) {
 		t.Errorf("SameFile(%q) = false, want true", escaped)
 	}
 
@@ -77,7 +33,7 @@ func TestSameFileMatchesEscapedAndPrintedNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !SameFile(caretPath, caretInfo) {
+	if !SameFile(caretPath, caretPath, caretInfo) {
 		t.Error("SameFile of a literal caret name = false, want true")
 	}
 	controlPath := filepath.Join(caretDir, "\x01.lock")
@@ -88,7 +44,7 @@ func TestSameFileMatchesEscapedAndPrintedNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !SameFile(filepath.Join(caretDir, "^A.lock"), controlInfo) {
+	if !SameFile(filepath.Join(caretDir, "^A.lock"), controlPath, controlInfo) {
 		t.Error("SameFile of a caret-escaped control name = false, want true")
 	}
 
@@ -97,16 +53,24 @@ func TestSameFileMatchesEscapedAndPrintedNames(t *testing.T) {
 	if err := os.WriteFile(realPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	realInfo, err := os.Stat(realPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(realDir, link); err != nil {
 		t.Skipf("symlink: %v", err)
 	}
-	linkedInfo, err := os.Stat(filepath.Join(link, "x.lock"))
+	linkPath := filepath.Join(link, "x.lock")
+	linkedInfo, err := os.Stat(linkPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !SameFile(realPath, linkedInfo) {
-		t.Error("SameFile through a symlinked path = false, want true")
+	if !SameFile(realPath, linkPath, linkedInfo) {
+		t.Error("SameFile matching a resolved wanted path = false, want true")
+	}
+	if !SameFile(linkPath, realPath, realInfo) {
+		t.Error("SameFile through a symlinked printed name = false, want true")
 	}
 }
 
@@ -193,6 +157,21 @@ func TestInsideDirMatchesPrintedPaths(t *testing.T) {
 		name, field, dir string
 		want             bool
 	}{
+		{name: "plain", field: "/tmp/x", dir: "/tmp/x", want: true},
+		{name: "backslash", field: `/tmp/a\\b`, dir: `/tmp/a\b`, want: true},
+		{name: "newline", field: `/tmp/a\nb`, dir: "/tmp/a\nb", want: true},
+		{name: "carriage return", field: `/tmp/a\rb`, dir: "/tmp/a\rb", want: true},
+		{name: "tab", field: `/tmp/a\tb`, dir: "/tmp/a\tb", want: true},
+		{name: "backspace", field: `/tmp/a\bb`, dir: "/tmp/a\bb", want: true},
+		{name: "form feed", field: `/tmp/a\fb`, dir: "/tmp/a\fb", want: true},
+		{name: "uppercase hex", field: `/tmp/\x41`, dir: "/tmp/A", want: true},
+		{name: "caret control", field: `/tmp/^A`, dir: "/tmp/\x01", want: true},
+		{name: "caret delete", field: `/tmp/^?`, dir: "/tmp/\x7f", want: true},
+		{name: "caret delete literal", field: `/tmp/^?`, dir: `/tmp/^?`, want: true},
+		{name: "caret literal", field: `/tmp/^A`, dir: "/tmp/^A", want: true},
+		{name: "literal lowercase caret", field: `/tmp/^a`, dir: `/tmp/^a`, want: true},
+		{name: "literal lowercase caret is not control", field: `/tmp/^a`, dir: "/tmp/\x01", want: false},
+		{name: "unknown escape", field: `/tmp/\q`, dir: `/tmp/\q`, want: false},
 		{name: "plain caret with non-ASCII", field: `/tmp/^A\xc3\xa9/x`, dir: "/tmp/^Aé", want: true},
 		{name: "plain caret with control byte", field: `/tmp/^A^B/x`, dir: "/tmp/^A\x02", want: true},
 		{name: "plain caret with non-ASCII ending in caret", field: `/tmp/^A\xc3\xa9^`, dir: "/tmp/^Aé^", want: true},
@@ -234,7 +213,7 @@ func TestSameFileRejectsUnprintableNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	printed := filepath.Join(dir, `\x41`)
-	if SameFile(printed, literalInfo) {
+	if SameFile(printed, literalPath, literalInfo) {
 		t.Errorf("SameFile(%q, literal \\x41) = true, want false", printed)
 	}
 
@@ -246,10 +225,10 @@ func TestSameFileRejectsUnprintableNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if SameFile(filepath.Join(dir, `a\x4`), cutInfo) {
+	if SameFile(filepath.Join(dir, `a\x4`), cutPath, cutInfo) {
 		t.Errorf("SameFile cut-off escape = true, want false")
 	}
-	if !SameFile(printed, aInfo) {
+	if !SameFile(printed, aPath, aInfo) {
 		t.Errorf("SameFile(%q, A) = false, want true", printed)
 	}
 }

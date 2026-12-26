@@ -86,7 +86,11 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("list the files of process %d: %w", pid, err)
 	}
-	var wanted []os.FileInfo
+	type wantedLock struct {
+		path string
+		info os.FileInfo
+	}
+	var wanted []wantedLock
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -95,7 +99,7 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		wanted = append(wanted, info)
+		wanted = append(wanted, wantedLock{path: path, info: info})
 	}
 	// Each name is on its own line, after an n.
 	for line := range strings.Lines(string(out)) {
@@ -103,7 +107,9 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 		if !ok {
 			continue
 		}
-		if slices.ContainsFunc(wanted, func(want os.FileInfo) bool { return lsof.SameFile(name, want) }) {
+		if slices.ContainsFunc(wanted, func(want wantedLock) bool {
+			return lsof.SameFile(name, want.path, want.info)
+		}) {
 			return true, nil
 		}
 	}
