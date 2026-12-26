@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 
@@ -184,8 +185,24 @@ func lineNumberAt(f *os.File, offset int64) (int, error) {
 // rewrite the same mtime, so within this window the cached bytes are checked.
 const outboxMtimeWindow = 2 * time.Second
 
-// outboxNow is replaced by tests to move the clock without sleeping.
-var outboxNow = time.Now
+// outboxIDCache remembers the first readable record's id and the bytes through
+// it, so idle polls do not reread the outbox. old records that the mtime was
+// already outside outboxMtimeWindow when this evidence was cached.
+type outboxIDCache struct {
+	mu   sync.Mutex
+	info os.FileInfo
+	id   string
+	hash [32]byte
+	len  int64
+	old  bool
+}
+
+func (s *Store) outboxNow() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
 
 // cachedOutboxID returns the outbox id for f, reusing the last decoded id
 // while the outbox stat evidence is unchanged and its mtime was already old
@@ -193,45 +210,48 @@ var outboxNow = time.Now
 // Otherwise it compares the cached bytes through the first readable record,
 // and once the window has passed that checked evidence counts as old.
 func (s *Store) cachedOutboxID(f *os.File, info os.FileInfo) (string, error) {
-	s.outboxMu.Lock()
-	defer s.outboxMu.Unlock()
-	now := outboxNow()
-	if s.outboxCachedInfo != nil &&
-		os.SameFile(s.outboxCachedInfo, info) &&
-		s.outboxCachedInfo.Size() == info.Size() &&
-		s.outboxCachedInfo.ModTime().Equal(info.ModTime()) {
-		if s.outboxCachedOld {
-			return s.outboxCachedID, nil
+	return s.outboxCache.lookup(f, info, s.outboxNow(), s.outboxRead, s.outboxBytes)
+}
+
+func (c *outboxIDCache) lookup(f *os.File, info os.FileInfo, now time.Time, read func(), bytesRead func(int64)) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.info != nil &&
+		os.SameFile(c.info, info) &&
+		c.info.Size() == info.Size() &&
+		c.info.ModTime().Equal(info.ModTime()) {
+		if c.old {
+			return c.id, nil
 		}
-		sum, n, err := hashPrefix(f, s.outboxCachedLen)
+		sum, n, err := hashPrefix(f, c.len)
 		if err != nil {
 			return "", err
 		}
-		if s.outboxBytes != nil {
-			s.outboxBytes(n)
+		if bytesRead != nil {
+			bytesRead(n)
 		}
-		if n == s.outboxCachedLen && sum == s.outboxCachedHash {
+		if n == c.len && sum == c.hash {
 			if now.Sub(info.ModTime()) >= outboxMtimeWindow {
-				s.outboxCachedOld = true
+				c.old = true
 			}
-			return s.outboxCachedID, nil
+			return c.id, nil
 		}
 	}
-	if s.outboxRead != nil {
-		s.outboxRead()
+	if read != nil {
+		read()
 	}
 	id, n, sum, err := outboxScan(f)
 	if err != nil {
 		return "", err
 	}
-	if s.outboxBytes != nil {
-		s.outboxBytes(n)
+	if bytesRead != nil {
+		bytesRead(n)
 	}
-	s.outboxCachedInfo = info
-	s.outboxCachedID = id
-	s.outboxCachedHash = sum
-	s.outboxCachedLen = n
-	s.outboxCachedOld = now.Sub(info.ModTime()) >= outboxMtimeWindow
+	c.info = info
+	c.id = id
+	c.hash = sum
+	c.len = n
+	c.old = now.Sub(info.ModTime()) >= outboxMtimeWindow
 	return id, nil
 }
 

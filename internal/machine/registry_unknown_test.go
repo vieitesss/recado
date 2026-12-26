@@ -183,6 +183,49 @@ func TestSelfTableAnywhereAmongMachines(t *testing.T) {
 	}
 }
 
+func TestBOMAtStartIsAcceptedAndKept(t *testing.T) {
+	const bom = "\ufeff"
+	const pi = "[machines.pi]\nkind = \"ssh\"\ntarget = \"pi\"\n"
+	r := newRegistry(t)
+	writeFile(t, r, bom+pi)
+	assertList(t, r, []Machine{{"pi", "ssh", "pi"}})
+	if err := r.Add("web", "docker", "web"); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, r, bom+pi+"\n[machines.web]\nkind = \"docker\"\ntarget = \"web\"\n")
+	if err := r.Remove("pi"); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, r, bom+"\n[machines.web]\nkind = \"docker\"\ntarget = \"web\"\n")
+
+	self := newRegistry(t)
+	writeFile(t, self, bom+"# mine\n")
+	id, err := self.SelfID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, self, bom+"# mine\n\n[self]\nid = \""+id+"\"\n")
+}
+
+func TestAddingKeepsCRLFLineEndings(t *testing.T) {
+	const file = "# mine\r\n[machines.pi]\r\nkind = \"ssh\"\r\ntarget = \"pi\"\r\n"
+	r := newRegistry(t)
+	writeFile(t, r, file)
+	assertList(t, r, []Machine{{"pi", "ssh", "pi"}})
+	if err := r.Add("web", "docker", "web"); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, r, file+"\r\n[machines.web]\r\nkind = \"docker\"\r\ntarget = \"web\"\r\n")
+
+	self := newRegistry(t)
+	writeFile(t, self, "# mine\r\n")
+	id, err := self.SelfID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, self, "# mine\r\n\r\n[self]\r\nid = \""+id+"\"\r\n")
+}
+
 func TestMachinesDefinedUnderTheMachinesTableAreRefused(t *testing.T) {
 	cases := map[string]struct {
 		file string
@@ -207,6 +250,38 @@ func TestMachinesDefinedUnderTheMachinesTableAreRefused(t *testing.T) {
 			assertFile(t, r, c.file)
 		})
 	}
+}
+
+func TestInlineMachineKeyEndsAtLineBreak(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file string
+		line int
+	}{
+		"kind":   {"[machines]\nbox = {\nkind\n= \"ssh\"\n}\n", 2},
+		"target": {"[machines]\nbox = {\ntarget\n= \"h\"\n}\n", 2},
+		"CRLF":   {"[machines]\r\nbox = {\r\nkind\r\n= \"ssh\"\r\n}\r\n", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRegistry(t)
+			writeFile(t, r, tc.file)
+			want := fmt.Sprintf("%s:%d: ", r.Path, tc.line)
+			if got, err := r.List(); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("List() = %+v, %v; want error prefix %q", got, err, want)
+			}
+			assertFile(t, r, tc.file)
+		})
+	}
+}
+
+func TestInlineSettingsUnderMachinesAreUnknown(t *testing.T) {
+	const file = "[machines]\nlimits = { retry = 3, nested = { kind = \"ssh\" } }\nother = {\nretry\n= 3\n}\n"
+	r := newRegistry(t)
+	writeFile(t, r, file)
+	assertList(t, r, []Machine{})
+	if err := r.Add("pi", "ssh", "pi"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	assertFile(t, r, file+"\n[machines.pi]\nkind = \"ssh\"\ntarget = \"pi\"\n")
 }
 
 func TestAddRefusesAKeyUnderTheMachinesTable(t *testing.T) {

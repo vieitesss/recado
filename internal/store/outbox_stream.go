@@ -101,6 +101,9 @@ type OutboxConsumer struct {
 	Cursor     *int64
 	Deliver    func(envelope.Envelope) error
 	SaveCursor func(int64) error
+	// AfterFrame, when set, runs once a frame's delivery and any cursor save
+	// finish, including a frame that does not move the cursor.
+	AfterFrame func()
 	CaughtUp   func() (bool, error)
 	Others     func(map[string]int) error
 
@@ -163,6 +166,9 @@ func (c OutboxConsumer) Consume(r io.Reader) (idle, progressed bool, err error) 
 			}
 			*c.Cursor = f.Offset
 			progressed = true
+		}
+		if c.AfterFrame != nil {
+			c.AfterFrame()
 		}
 		if f.CaughtUp {
 			yes, err := c.CaughtUp()

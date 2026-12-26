@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -209,6 +210,67 @@ func TestSessionStartReplacesADamagedEntryAndReleasesItsQueuedMail(t *testing.T)
 	}
 	if held.State != store.StateStored {
 		t.Errorf("message state after replacing the entry = %s, want stored", held.State)
+	}
+}
+
+// A release that fails keeps a damaged entry, so the next start sees the
+// damaged entry again and replaces it only once the release works.
+func TestSessionStartKeepsDamagedEntryWhenReleasingQueuedFails(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentIdle)
+	queued, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "first", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(t, "worker", queued.Message.Envelope.ID); got != store.StateQueued {
+		t.Fatalf("state before damage = %s, want queued", got)
+	}
+	if err := os.WriteFile(filepath.Join(f.st.Root(), "agents", "worker.json"), []byte("{"), store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+	var damaged *store.DamagedError
+	if _, err := f.st.Lookup("worker"); !errors.As(err, &damaged) {
+		t.Fatalf("Lookup before session start = %v, want a DamagedError", err)
+	}
+	receipts := filepath.Join(f.st.Root(), "mail", "worker", "receipts.jsonl")
+	good, err := os.ReadFile(receipts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(receipts, append(slices.Clone(good), "{broken\n"...), store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	next := store.Agent{ID: "worker", Harness: "fake", Endpoint: "/tmp/next.sock", PID: os.Getpid(), Started: time.Now().UTC()}
+	plan := harness.HookPlan{Event: "session-start", KeepSession: true}
+	var out strings.Builder
+	if err := f.svc.Hook(next, plan, &out, false, writeStored); err == nil || !strings.Contains(err.Error(), "receipts line") {
+		t.Fatalf("session start over damaged entry with corrupt receipts = %v, want the receipts error", err)
+	}
+	var kept *store.DamagedError
+	if _, err := f.st.Lookup("worker"); !errors.As(err, &kept) {
+		t.Fatalf("entry after failed release = %v, want the damaged entry kept", err)
+	}
+
+	if err := os.WriteFile(receipts, good, store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Hook(next, plan, &out, false, writeStored); err != nil {
+		t.Fatalf("session start after repairing receipts: %v", err)
+	}
+	got, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Endpoint != "/tmp/next.sock" || got.PID != next.PID {
+		t.Errorf("entry = %+v, want the fresh session", got)
+	}
+	held, err := f.st.Resolve("worker", queued.Message.Envelope.ID)
+	if err != nil {
+		t.Fatalf("mailbox lost the queued message: %v", err)
+	}
+	if held.State != store.StateStored {
+		t.Errorf("message state after replacing the damaged entry = %s, want stored", held.State)
 	}
 }
 

@@ -86,10 +86,52 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 	var in struct {
 		SessionID string  `json:"session_id"`
 		Event     string  `json:"hook_event_name"`
-		Source    any     `json:"source"`   // how a SessionStart's session began
-		AgentID   any     `json:"agent_id"` // set when a subagent is what the hook is about
+		Source    string  `json:"source"`   // how a SessionStart's session began
+		AgentID   *string `json:"agent_id"` // set when a subagent is what the hook is about
 		Prompt    *string `json:"prompt"`
 		Model     string  `json:"model"`
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(input, &fields) == nil {
+		field := func(name string) json.RawMessage {
+			if raw, ok := fields[name]; ok {
+				return raw
+			}
+			for key, raw := range fields {
+				if strings.EqualFold(key, name) {
+					return raw
+				}
+			}
+			return nil
+		}
+		decodeString := func(name string) string {
+			raw := field(name)
+			if raw == nil {
+				return ""
+			}
+			var value string
+			if json.Unmarshal(raw, &value) != nil {
+				return ""
+			}
+			return value
+		}
+		decodeOptionalString := func(name string) *string {
+			raw := field(name)
+			if raw == nil {
+				return nil
+			}
+			var value *string
+			if json.Unmarshal(raw, &value) != nil {
+				return nil
+			}
+			return value
+		}
+		in.SessionID = decodeString("session_id")
+		in.Event = decodeString("hook_event_name")
+		in.Source = decodeString("source")
+		in.AgentID = decodeOptionalString("agent_id")
+		in.Prompt = decodeOptionalString("prompt")
+		in.Model = decodeString("model")
 	}
 	configure := func(agent *store.Agent) error {
 		if err := c.start(agent, req.Env); err != nil {
@@ -101,36 +143,36 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		return nil
 	}
 	plan.Configure = configure
-	if json.Unmarshal(input, &in) == nil {
+	if in.SessionID != "" {
 		if id := shortSessionID(in.SessionID, idHead); addr.ValidID(id) {
 			plan.AgentID = id
 		}
-		switch {
-		case req.Event == "session-start" && in.Source == "compact":
-			// The session goes on, in a turn or between turns. Nothing says
-			// the turn is over, so one recado first hears of here is busy.
-			plan.KeepSession = true
-			plan.Configure = func(agent *store.Agent) error {
-				if err := configure(agent); err != nil {
-					return err
-				}
-				agent.State = store.AgentBusy
-				return nil
+	}
+	switch {
+	case req.Event == "session-start" && in.Source == "compact":
+		// The session goes on, in a turn or between turns. Nothing says
+		// the turn is over, so one recado first hears of here is busy.
+		plan.KeepSession = true
+		plan.Configure = func(agent *store.Agent) error {
+			if err := configure(agent); err != nil {
+				return err
 			}
-		case req.Event == "turn-start":
-			// UserPromptSubmit names the prompt this turn carries. Claude Code
-			// also starts turns from task notifications without that hook, so a
-			// queued push outside this prompt must not be counted read.
-			plan.TurnPrompt = in.Prompt
-		case req.Event == "turn-end" && in.Event == "StopFailure" && in.AgentID != nil:
-			// A subagent's turn failed; the session's own goes on.
-			plan.Ignore = true
-		case req.Event == "turn-end" && (in.Event == "StopFailure" || in.Event == "Interrupt"):
-			// Stop does not run for these turns, and Claude Code ignores what
-			// these hooks print. A push would start a turn right after the
-			// user interrupted one, or against a failing API.
-			plan.TurnEnd = TurnEndIdle
+			agent.State = store.AgentBusy
+			return nil
 		}
+	case req.Event == "turn-start":
+		// UserPromptSubmit names the prompt this turn carries. Claude Code
+		// also starts turns from task notifications without that hook, so a
+		// queued push outside this prompt must not be counted read.
+		plan.TurnPrompt = in.Prompt
+	case req.Event == "turn-end" && in.Event == "StopFailure" && in.AgentID != nil:
+		// A subagent's turn failed; the session's own goes on.
+		plan.Ignore = true
+	case req.Event == "turn-end" && (in.Event == "StopFailure" || in.Event == "Interrupt"):
+		// Stop does not run for these turns, and Claude Code ignores what
+		// these hooks print. A push would start a turn right after the
+		// user interrupted one, or against a failing API.
+		plan.TurnEnd = TurnEndIdle
 	}
 	return plan, nil
 }
@@ -143,7 +185,7 @@ func (c *Claude) FailOpen() bool { return true }
 
 // Shims is empty: Claude Code is installed by merging hook entries into its
 // settings file, not by copying a file. See HookSettings.
-func (c *Claude) Shims() []Shim { return nil }
+func (c *Claude) Shims() ([]Shim, error) { return nil, nil }
 
 // HookSettings is the hook configuration `recado skill setup` merges into
 // ~/.claude/settings.json for the claude on PATH.

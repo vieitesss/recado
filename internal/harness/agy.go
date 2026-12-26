@@ -100,7 +100,7 @@ func (a *Agy) FailOpen() bool { return true }
 
 // Shims is empty: Antigravity is installed by merging a "recado" section into
 // ~/.gemini/config/hooks.json. See HookSettings.
-func (a *Agy) Shims() []Shim { return nil }
+func (a *Agy) Shims() ([]Shim, error) { return nil, nil }
 
 // HookSettings is the hook configuration `recado skill setup` merges into
 // ~/.gemini/config/hooks.json.

@@ -93,8 +93,8 @@ func TestDefaultRegistersClaude(t *testing.T) {
 	if h.QueuesWhileBusy() {
 		t.Error("Claude Code must never be pushed to mid-turn: its socket delivers inside the running turn")
 	}
-	if shims := h.Shims(); len(shims) != 0 {
-		t.Errorf("Shims = %d files, want none: Claude Code is installed through its settings file", len(shims))
+	if shims, err := h.Shims(); err != nil || len(shims) != 0 {
+		t.Errorf("Shims = %d files, %v; want none: Claude Code is installed through its settings file", len(shims), err)
 	}
 }
 
@@ -304,6 +304,71 @@ func TestClaudeHookReadsTheSessionFromItsInput(t *testing.T) {
 			t.Errorf("PrepareHook(%s) = id %q, %v; want %q", tc.input, plan.AgentID, err, tc.id)
 		}
 	}
+}
+
+func TestClaudeHookSkipsOnlyTheFieldOfUnexpectedType(t *testing.T) {
+	claude := &Claude{}
+	t.Run("prompt", func(t *testing.T) {
+		plan, err := claude.PrepareHook(HookRequest{Event: "turn-start", Input: strings.NewReader(`{"session_id":"abcd1234","prompt":42}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.AgentID != "abcd1234" {
+			t.Errorf("AgentID = %q, want abcd1234", plan.AgentID)
+		}
+		if plan.TurnPrompt != nil {
+			t.Errorf("TurnPrompt = %q, want it not reported", *plan.TurnPrompt)
+		}
+	})
+	t.Run("hook_event_name", func(t *testing.T) {
+		plan, err := claude.PrepareHook(HookRequest{Event: "turn-start", Input: strings.NewReader(`{"session_id":"abcd1234","hook_event_name":7,"prompt":"hi"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.AgentID != "abcd1234" {
+			t.Errorf("AgentID = %q, want abcd1234", plan.AgentID)
+		}
+		if plan.TurnPrompt == nil || *plan.TurnPrompt != "hi" {
+			t.Errorf("TurnPrompt = %v, want hi", plan.TurnPrompt)
+		}
+	})
+	t.Run("model and source", func(t *testing.T) {
+		plan, err := claude.PrepareHook(HookRequest{Event: "session-start", Input: strings.NewReader(`{"session_id":"abcd1234","source":7,"model":9}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.AgentID != "abcd1234" {
+			t.Errorf("AgentID = %q, want abcd1234", plan.AgentID)
+		}
+		if plan.KeepSession {
+			t.Error("KeepSession = true from a source that is not a string")
+		}
+		plan, err = claude.PrepareHook(HookRequest{Event: "session-start", Input: strings.NewReader(`{"session_id":"abcd1234","source":"compact","model":9}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.AgentID != "abcd1234" || !plan.KeepSession {
+			t.Errorf("plan = id %q keep %v, want abcd1234 and compact kept", plan.AgentID, plan.KeepSession)
+		}
+	})
+	t.Run("agent_id", func(t *testing.T) {
+		plan, err := claude.PrepareHook(HookRequest{Event: "turn-end", Hold: true, Input: strings.NewReader(`{"session_id":"abcd1234","hook_event_name":"StopFailure","agent_id":7}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.AgentID != "abcd1234" || plan.Ignore || plan.TurnEnd != TurnEndIdle {
+			t.Errorf("plan = id %q ignore %v end %v, want abcd1234, not ignored, idle", plan.AgentID, plan.Ignore, plan.TurnEnd)
+		}
+	})
+	t.Run("session_id", func(t *testing.T) {
+		plan, err := claude.PrepareHook(HookRequest{Event: "turn-end", Input: strings.NewReader(`{"session_id":42,"hook_event_name":"StopFailure"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.AgentID != "" || plan.TurnEnd != TurnEndIdle {
+			t.Errorf("plan = id %q end %v, want no id and idle", plan.AgentID, plan.TurnEnd)
+		}
+	})
 }
 
 func TestClaudeHookDialect(t *testing.T) {

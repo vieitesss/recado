@@ -154,9 +154,9 @@ func TestDefaultRegistersPi(t *testing.T) {
 
 func TestPiShims(t *testing.T) {
 	home := t.TempDir()
-	shims := (&Pi{Home: home}).Shims()
-	if len(shims) != 1 {
-		t.Fatalf("Shims = %d files, want the one extension", len(shims))
+	shims, err := (&Pi{Home: home}).Shims()
+	if err != nil || len(shims) != 1 {
+		t.Fatalf("Shims = %d files, %v; want the one extension", len(shims), err)
 	}
 	shim := shims[0]
 	want := filepath.Join(home, ".pi", "agent", "extensions", "recado.ts")
@@ -179,6 +179,13 @@ func TestPiShims(t *testing.T) {
 		if !strings.Contains(text, wantPart) {
 			t.Errorf("the extension does not mention %q", wantPart)
 		}
+	}
+}
+
+func TestPiShimsReportNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	if shims, err := (&Pi{}).Shims(); err == nil || len(shims) != 0 {
+		t.Fatalf("Shims() = %d files, %v; want the missing-home error", len(shims), err)
 	}
 }
 
@@ -217,7 +224,11 @@ func TestPiCheck(t *testing.T) {
 			t.Fatalf("Check with no extension = %v, want an install hint", err)
 		}
 
-		shim := pi.Shims()[0]
+		shims, err := pi.Shims()
+		if err != nil || len(shims) != 1 {
+			t.Fatalf("Shims = %d files, %v; want one extension", len(shims), err)
+		}
+		shim := shims[0]
 		if err := os.MkdirAll(filepath.Dir(shim.Path), 0o755); err != nil {
 			t.Fatal(err)
 		}

@@ -163,6 +163,36 @@ func TestSkillStatusReportsEveryPartItCan(t *testing.T) {
 	}
 }
 
+func TestSkillReportsUnresolvedShimDirectories(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	a := &app{Root: filepath.Join(t.TempDir(), "state"), Harnesses: harness.Set{
+		&harness.Pi{},
+		&harness.OpenCode{},
+		&harness.Agy{Home: home},
+	}}
+	for _, command := range []string{"setup", "status"} {
+		t.Run(command, func(t *testing.T) {
+			out, err := exec(t, a, "", "skill", command)
+			if code := exitCode(err); code != 1 {
+				t.Fatalf("skill %s exits %d, want 1: %v", command, code, err)
+			}
+			for _, want := range []string{"Pi extension", "Opencode extension", "$HOME"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("skill %s error = %v, want it to mention %q", command, err, want)
+				}
+			}
+			if command == "setup" {
+				hooks := filepath.Join(home, ".gemini", "config", "hooks.json")
+				if !strings.Contains(lineWith(out, hooks), "installed") {
+					t.Errorf("skill setup = %q, want %s installed", out, hooks)
+				}
+			}
+		})
+	}
+}
+
 // Without a home directory there are no skill directories and no place for
 // Codex's hooks, but the harnesses that know their home are still served.
 func TestSkillSetupGoesOnWithoutAHomeDirectory(t *testing.T) {

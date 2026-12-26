@@ -851,6 +851,32 @@ func TestSkillManagesThePiExtension(t *testing.T) {
 	}
 }
 
+func TestSkillRemoveKeepsALinkedExtension(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	a := &app{Root: filepath.Join(t.TempDir(), "state"), Harnesses: harness.Set{&harness.Pi{Home: home}}}
+	shimPath := filepath.Join(home, ".pi", "agent", "extensions", "recado.ts")
+	linked := filepath.Join(t.TempDir(), "dotfiles", "recado.ts")
+	if err := os.MkdirAll(filepath.Dir(shimPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linked, shimPath); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, a, "", "skill", "setup")
+
+	out := mustExec(t, a, "", "skill", "remove")
+	if !strings.Contains(lineWith(out, shimPath), "symlink") {
+		t.Errorf("skill remove = %q, want it to say the symlink stays", out)
+	}
+	if got, err := os.Readlink(shimPath); err != nil || got != linked {
+		t.Errorf("the extension links to %q, %v; want %q kept", got, err, linked)
+	}
+	if _, err := os.Stat(linked); !os.IsNotExist(err) {
+		t.Errorf("the linked extension is still there: %v", err)
+	}
+}
+
 func TestSkillLeavesAForeignPiExtensionAlone(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
