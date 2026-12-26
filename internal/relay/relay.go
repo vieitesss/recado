@@ -533,6 +533,10 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	if err != nil {
 		return false, false, err
 	}
+	// A file synced once in this pull already holds every message this pull
+	// read from it; syncing it again for each of them only slows a replay.
+	// Deliveries made during the pull sync their own appends.
+	syncedFiles := map[string]bool{}
 	outboxID, err := readOutboxID(p.base)
 	if err != nil {
 		return false, false, err
@@ -572,8 +576,13 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 				// The cursor passes the message once this returns nil, so it has
 				// to be on disk. A file removed since it was read holds nothing
 				// to wait for.
-				if err := p.svc.Store.SyncStored(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return err
+				if !syncedFiles[file] {
+					err := p.svc.Store.SyncStored(file)
+					if err == nil {
+						syncedFiles[file] = true
+					} else if !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
 				}
 				if file == p.base+".undeliverable" {
 					if err := deliverRecordedNotice(p.svc, failures, p.machine, p.base, env, p.now()); err != nil {
