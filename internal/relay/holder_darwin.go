@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/vieitesss/recado/internal/lsof"
 )
 
-// lsof ships with macOS.
-const lsof = "/usr/sbin/lsof"
+// lsofBin ships with macOS.
+const lsofBin = "/usr/sbin/lsof"
 
 func processUID(pid int) (int, bool) {
 	proc, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
@@ -101,11 +103,7 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 		if !ok {
 			continue
 		}
-		info, err := os.Stat(name)
-		if err != nil {
-			continue // not a file, so not one of paths
-		}
-		if slices.ContainsFunc(wanted, func(want os.FileInfo) bool { return os.SameFile(info, want) }) {
+		if slices.ContainsFunc(wanted, func(want os.FileInfo) bool { return lsof.SameFile(name, want) }) {
 			return true, nil
 		}
 	}
@@ -115,7 +113,7 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 func runLsof(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, lsof, args...).Output()
+	return exec.CommandContext(ctx, lsofBin, args...).Output()
 }
 
 // lockOpeners returns the processes that have lockPath open.
