@@ -22,7 +22,7 @@ func wrapRexForLockTest(t *testing.T, f *fixture, body string) {
 
 func waitForMarkerOrDone(t *testing.T, done <-chan runResult, marker, label string) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		if _, err := os.Stat(marker); err == nil {
 			return
@@ -44,7 +44,7 @@ func waitLaunchResult(t *testing.T, done <-chan runResult, label string) runResu
 	select {
 	case res := <-done:
 		return res
-	case <-time.After(3 * time.Second):
+	case <-time.After(testWaitTimeout):
 		t.Fatalf("%s did not finish", label)
 		return runResult{}
 	}
@@ -55,8 +55,8 @@ func TestLaunchLockBoundsRemoteWork(t *testing.T) {
 
 	t.Run("ssh call names the host and gives up", func(t *testing.T) {
 		rf := newRemoteFixture(t)
-		rf.setEnv("SUBAGENT_LOCK_HOLD_MS", "500")
-		rf.setEnv("SUBAGENT_WINDOW_EXISTS_MS", "100")
+		rf.setEnv("SUBAGENT_LOCK_HOLD_MS", "8000")
+		rf.setEnv("SUBAGENT_WINDOW_EXISTS_MS", "1000")
 		marker := filepath.Join(rf.root, "ssh-prompt-started")
 		gatePath := filepath.Join(rf.root, "ssh-prompt-gate")
 		newFIFOGate(t, gatePath)
@@ -82,8 +82,8 @@ esac`, marker, gatePath))
 
 	t.Run("rex -S session creation names the host and gives up", func(t *testing.T) {
 		rf := newRemoteFixture(t)
-		rf.setEnv("SUBAGENT_LOCK_HOLD_MS", "400")
-		rf.setEnv("SUBAGENT_WINDOW_EXISTS_MS", "100")
+		rf.setEnv("SUBAGENT_LOCK_HOLD_MS", "8000")
+		rf.setEnv("SUBAGENT_WINDOW_EXISTS_MS", "1000")
 		marker := filepath.Join(rf.root, "rex-new-started")
 		gatePath := filepath.Join(rf.root, "rex-new-gate")
 		newFIFOGate(t, gatePath)
@@ -109,8 +109,8 @@ esac`, marker, gatePath))
 
 	t.Run("windowExistsAfterFailure still queries and counts in the hold", func(t *testing.T) {
 		f := newFixture(t)
-		f.setEnv("SUBAGENT_LOCK_HOLD_MS", "500")
-		f.setEnv("SUBAGENT_WINDOW_EXISTS_MS", "150")
+		f.setEnv("SUBAGENT_LOCK_HOLD_MS", "9000")
+		f.setEnv("SUBAGENT_WINDOW_EXISTS_MS", "4000")
 		newMarker := filepath.Join(f.root, "rex-window-new-started")
 		lsMarker := filepath.Join(f.root, "rex-window-ls-started")
 		newGatePath := filepath.Join(f.root, "rex-window-new-gate")

@@ -158,7 +158,7 @@ func TestWaitAfterCompletion(t *testing.T) {
 			if resp.Reason != "complete" || resp.Message != "later3" {
 				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not complete on the later completion")
 		}
 	})
@@ -237,7 +237,7 @@ func TestWaitAfterCompletion(t *testing.T) {
 			if resp.Reason != "complete" || resp.Message != "later3" {
 				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not complete after the anchor short id grew")
 		}
 	})
@@ -274,7 +274,7 @@ func TestWaitAfterCompletion(t *testing.T) {
 			if resp.Reason != "complete" || resp.Message != "later3" {
 				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not complete after a unique suffix")
 		}
 	})
@@ -282,7 +282,7 @@ func TestWaitAfterCompletion(t *testing.T) {
 
 func waitForLogCountOrEarlyExit(t *testing.T, done <-chan runResult, log func() string, needle string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testWaitTimeout)
 	for {
 		select {
 		case res := <-done:
@@ -690,7 +690,7 @@ if [ "${1:-}" = agents ]; then
 fi`, calls, idleMarker, name, name))
 
 		done := f.runAsync("wait", window)
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(testWaitTimeout)
 		for {
 			data, _ := os.ReadFile(calls)
 			if strings.Count(string(data), "call") >= 5 {
@@ -724,7 +724,7 @@ fi`, calls, idleMarker, name, name))
 			if resp.Reason != "harness-error" || resp.Line != line {
 				t.Fatalf("unexpected resp: %+v", resp)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not end after the agent stopped being busy for the grace")
 		}
 	})
@@ -732,7 +732,7 @@ fi`, calls, idleMarker, name, name))
 	t.Run("unregistered agent ends error line at once despite grace", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
-		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "5000")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
 		window, block, _, _ := seedWaitRecord(t, f, "unregisteredretry")
 		f.setRexProcessBlock(block, `{"last_exit":null}`)
 		done := f.runAsync("wait", window)
@@ -751,7 +751,7 @@ fi`, calls, idleMarker, name, name))
 			if resp.Reason != "harness-error" || resp.Line != line {
 				t.Fatalf("unexpected resp: %+v", resp)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not end at once for an unregistered agent")
 		}
 	})
@@ -759,7 +759,7 @@ fi`, calls, idleMarker, name, name))
 	t.Run("agents query failure gets the grace instead of ending wait at once", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
-		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "150")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
 		window, block, _, _ := seedWaitRecord(t, f, "agentsfailretry")
 		line := "API Error: 429 rate limit exceeded"
 		f.writeFixtureFile("recado-agents-fail", "1")
@@ -772,6 +772,10 @@ fi`, calls, idleMarker, name, name))
 			t.Fatalf("wait exited at once when recado agents failed: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
 		default:
 		}
+		if err := os.Remove(filepath.Join(f.root, "recado-agents-fail")); err != nil {
+			t.Fatal(err)
+		}
+		f.writeFixtureFile("recado-agents.json", `{"agents":[{"name":"someone-else","state":"busy"}]}`)
 		select {
 		case res := <-done:
 			if res.code != 0 {
@@ -781,7 +785,31 @@ fi`, calls, idleMarker, name, name))
 			if resp.Reason != "harness-error" || resp.Line != line {
 				t.Fatalf("unexpected resp: %+v", resp)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWaitTimeout):
+			t.Fatal("wait did not end once recado agents answered with an unregistered agent")
+		}
+	})
+
+	t.Run("agents query failure still ends after the grace", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "1")
+		window, block, _, _ := seedWaitRecord(t, f, "agentsfailgrace")
+		line := "API Error: 429 rate limit exceeded"
+		f.writeFixtureFile("recado-agents-fail", "1")
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
+		f.setRexProcessBlock(block, `{"last_exit":null}`)
+		done := f.runAsync("wait", window)
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "harness-error" || resp.Line != line {
+				t.Fatalf("unexpected resp: %+v", resp)
+			}
+		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not end after the error grace when recado agents kept failing")
 		}
 	})
@@ -802,7 +830,7 @@ fi`, calls, idleMarker, name, name))
 	t.Run("Antigravity quota dialog before report returns harness-error while agent busy", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
-		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "200")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
 		window, block, name, _ := seedWaitRecord(t, f, "agyquota")
 		line := "Quota limit reached  (Google AI Pro)"
 		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"busy"}]}`, name))
@@ -821,7 +849,7 @@ fi`, calls, idleMarker, name, name))
 	t.Run("Antigravity quota dialog below an older error line returns harness-error while agent busy", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
-		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "200")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
 		window, _, name, _ := seedWaitRecord(t, f, "agyquotaolder")
 		line := "Quota limit reached  (Google AI Pro)"
 		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"busy"}]}`, name))
@@ -836,7 +864,7 @@ fi`, calls, idleMarker, name, name))
 			if resp.Reason != "harness-error" || resp.Line != line {
 				t.Fatalf("unexpected resp: %+v", resp)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not end at once for an open quota dialog below an older error line")
 		}
 	})
