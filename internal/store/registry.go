@@ -18,16 +18,18 @@ import (
 )
 
 // AgentState is what an agent's harness last reported: busy while a turn
-// runs, idle between them. An absent state means it never reported one.
+// runs, asking while it waits at a prompt only its owner can answer, idle
+// between turns. An absent state means it never reported one.
 type AgentState string
 
 const (
-	AgentBusy AgentState = "busy"
-	AgentIdle AgentState = "idle"
+	AgentBusy   AgentState = "busy"
+	AgentAsking AgentState = "asking"
+	AgentIdle   AgentState = "idle"
 )
 
 // Valid reports whether s is a state a harness reports.
-func (s AgentState) Valid() bool { return s == AgentBusy || s == AgentIdle }
+func (s AgentState) Valid() bool { return s == AgentBusy || s == AgentAsking || s == AgentIdle }
 
 // Agent is one registry entry: agents/<id>.json, or agents/gone/<id>.json once
 // archived. The id is the file name, so it is never duplicated inside the file.
@@ -353,7 +355,8 @@ func (s *Store) entryIDs(archived func(id string) bool) ([]string, error) {
 	return files, nil
 }
 
-// SetState records whether the agent's harness is busy or idle, atomically.
+// SetState records whether the agent's harness is busy, asking or idle,
+// atomically.
 func (s *Store) SetState(id string, state AgentState) error {
 	if !state.Valid() {
 		return fmt.Errorf("bad agent state %q", state)
