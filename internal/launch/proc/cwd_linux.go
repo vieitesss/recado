@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/vieitesss/recado/internal/lsof"
 )
 
 func cwdPIDs(dir string, pids []int) (map[int]bool, error) {
@@ -19,7 +21,7 @@ func cwdPIDs(dir string, pids []int) (map[int]bool, error) {
 			continue
 		}
 		target = strings.TrimSuffix(target, " (deleted)")
-		if pathInsideDir(target, dir) {
+		if lsof.PathInside(target, dir) {
 			inside[pid] = true
 		}
 	}
