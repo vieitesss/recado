@@ -6,8 +6,17 @@ import (
 	"testing"
 )
 
+// resolvedPath returns path with symlinks resolved, or path itself when it
+// cannot be resolved.
+func resolvedPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
 func TestParseLsofCWDMatchesEscapedPathAndResolvedSymlink(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "José 状態")
+	dir := filepath.Join(resolvedPath(t.TempDir()), "José 状態")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -18,7 +27,7 @@ func TestParseLsofCWDMatchesEscapedPathAndResolvedSymlink(t *testing.T) {
 		t.Errorf("parseLsofCWD = %v, want only pid 42", got)
 	}
 
-	link := filepath.Join(t.TempDir(), "link")
+	link := filepath.Join(resolvedPath(t.TempDir()), "link")
 	if err := os.Symlink(dir, link); err != nil {
 		t.Skipf("symlink: %v", err)
 	}

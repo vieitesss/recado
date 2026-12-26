@@ -6,6 +6,15 @@ import (
 	"testing"
 )
 
+// resolvedPath returns path with symlinks resolved, or path itself when it
+// cannot be resolved.
+func resolvedPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
 func TestSameFileMatchesEscapedAndPrintedNames(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "José 状態")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -75,7 +84,7 @@ func TestSameFileMatchesEscapedAndPrintedNames(t *testing.T) {
 }
 
 func TestInsideDirMatchesNonASCIIAndResolvedSymlink(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "José 状態")
+	dir := filepath.Join(resolvedPath(t.TempDir()), "José 状態")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +96,7 @@ func TestInsideDirMatchesNonASCIIAndResolvedSymlink(t *testing.T) {
 		}
 	})
 	t.Run("resolved symlink", func(t *testing.T) {
-		linkDir := filepath.Join(t.TempDir(), "link")
+		linkDir := filepath.Join(resolvedPath(t.TempDir()), "link")
 		if err := os.Symlink(dir, linkDir); err != nil {
 			t.Skipf("symlink: %v", err)
 		}
@@ -97,7 +106,7 @@ func TestInsideDirMatchesNonASCIIAndResolvedSymlink(t *testing.T) {
 		}
 	})
 	t.Run("literal caret", func(t *testing.T) {
-		caretDir := filepath.Join(t.TempDir(), "^A")
+		caretDir := filepath.Join(resolvedPath(t.TempDir()), "^A")
 		inside := filepath.Join(caretDir, "x.lock")
 		if !InsideDir(inside, caretDir) {
 			t.Errorf("InsideDir(%q, %q) = false, want true", inside, caretDir)
