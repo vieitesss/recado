@@ -241,19 +241,31 @@ export default {
 			void flush()
 		}
 
-		async function openPrompt(sessionID, data) {
-			const count = (openPrompts.get(sessionID) ?? 0) + 1
-			openPrompts.set(sessionID, count)
-			if (count === 1) await report(sessionID, "asking", data)
+		async function openPrompt(sessionID, promptID, data) {
+			let state = openPrompts.get(sessionID)
+			if (!state) openPrompts.set(sessionID, (state = { ids: new Set(), anonymous: 0 }))
+			const wasEmpty = state.ids.size + state.anonymous === 0
+			if (promptID) state.ids.add(promptID)
+			else state.anonymous++
+			if (wasEmpty) await report(sessionID, "asking", data)
 		}
 
-		async function closePrompt(sessionID, data) {
-			const count = openPrompts.get(sessionID) ?? 0
-			if (count === 0) return
-			if (count > 1) {
-				openPrompts.set(sessionID, count - 1)
+		async function closePrompt(sessionID, promptID, data) {
+			const state = openPrompts.get(sessionID)
+			if (!state) return
+			if (promptID) {
+				if (!state.ids.delete(promptID)) {
+					if (state.anonymous > 0) state.anonymous--
+					else return
+				}
+			} else if (state.anonymous > 0) {
+				state.anonymous--
+			} else if (state.ids.size > 0) {
+				state.ids.delete(state.ids.values().next().value)
+			} else {
 				return
 			}
+			if (state.ids.size + state.anonymous > 0) return
 			openPrompts.delete(sessionID)
 			await report(sessionID, "resumed", data)
 		}
@@ -362,35 +374,43 @@ export default {
 		void (async () => {
 			try {
 				for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-					const sessionID = event?.data?.sessionID
+					const data = event?.data
+					const sessionID = event?.type === "form.created"
+						? data?.form?.sessionID ?? data?.sessionID
+						: data?.sessionID
 					if (!sessionID) continue
 					if (event.type !== "session.deleted" && prompting === sessionID) retryCredits.set(sessionID, (retryCredits.get(sessionID) ?? 0) + 1)
 					switch (event.type) {
 						case "session.created":
 						case "session.inbox.enqueued":
-							await ensure(sessionID, event.data)
+							await ensure(sessionID, data)
 							void flush()
 							break
 						case "session.moved":
-							await move(sessionID, event.data)
+							await move(sessionID, data)
 							break
 						case "session.execution.started":
-							await report(sessionID, "turn-start", event.data)
+							await report(sessionID, "turn-start", data)
 							break
 						case "permission.asked":
+							await openPrompt(sessionID, data?.id, data)
+							break
 						case "form.created":
-							await openPrompt(sessionID, event.data)
+							await openPrompt(sessionID, data?.form?.id, data)
 							break
 						case "permission.replied":
+							await closePrompt(sessionID, data?.requestID, data)
+							break
 						case "form.replied":
 						case "form.cancelled":
-							await closePrompt(sessionID, event.data)
+							await closePrompt(sessionID, data?.id, data)
 							break
 						case "session.execution.succeeded":
 						case "session.execution.failed":
 						case "session.execution.interrupted":
+							openPrompts.delete(sessionID)
 							dropShellCalls(sessionID)
-							await report(sessionID, "turn-end", event.data)
+							await report(sessionID, "turn-end", data)
 							break
 						case "session.deleted": {
 							const agent = owners.get(sessionID)
