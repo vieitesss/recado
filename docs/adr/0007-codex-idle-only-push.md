@@ -41,9 +41,9 @@ characters. For example, `01a2231d-2d78-7922-9df2-27c155547f35` and
 prefix would make live agents collide on one address and mailbox.
 
 Recado derives the agent id from the last 8 lowercase hex characters of the
-UUID with dashes removed, giving `55547f35` and `a12e2b17`. Both `SessionStart`
-and `Detect` apply this rule. `SessionStart` reads `session_id` from stdin, and
-`Detect` reads `CODEX_THREAD_ID` or `CODEX_SESSION_ID`.
+UUID with dashes removed, giving `55547f35` and `a12e2b17`. The hooks and the
+commands a session runs apply the same rule: a hook reads `session_id` from
+stdin, and a command reads `CODEX_THREAD_ID` or `CODEX_SESSION_ID`.
 
 ## Interrupt keeps the session busy
 

@@ -40,8 +40,9 @@ a remote machine from the side that configured it already fails at once.
 - The grace period is a window in which the Outbox is still blocked. It is
   short, and the blocked state is logged with the message id and its age.
 - A notice is never itself undeliverable: when its own recipient cannot be
-  resolved or its machine is unreachable, it is recorded in the file and dropped,
-  so two dead addresses cannot bounce between machines.
+  resolved or its machine is unreachable, it is dropped without a record of its
+  own, so two dead addresses cannot bounce between machines. The message it was
+  about stays in the file.
 - For an unknown or ambiguous recipient, this replaces the retry-forever rule
   that `TestRelayRetriesUndeliverableMessageWithoutAdvancing` pins; that test
   keeps its meaning for every other error.

@@ -304,7 +304,7 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 				t.Errorf("cwd=%q name=%q, want /tmp/my-project and my-project", agent.CWD, agent.Name)
 			}
 			if agent.PID != os.Getppid() {
-				t.Errorf("pid = %d, want the hook's parent %d, which is the codex process", agent.PID, os.Getppid())
+				t.Errorf("pid = %d, want the hook's parent %d, which is Codex's shared app-server", agent.PID, os.Getppid())
 			}
 			if agent.State != store.AgentIdle || agent.StateTS == "" {
 				t.Errorf("state = %q at %q, want the session recorded idle", agent.State, agent.StateTS)

@@ -50,7 +50,7 @@ naming an agent whose registry entry is live under a different harness. The
 glossary gives an agent at most one live session at a time, so a second harness
 handling its events is a takeover, not a second session. Refusing leaves the
 owning entry and its mailbox untouched and fails the child's hook; for the
-harnesses whose hooks fail open (`claude`, `agy`) the child's session carries on
+harnesses whose hooks fail open (`claude`, `codex`, `agy`) the child's session carries on
 without recado. Once the owning session is gone, the id is free again.
 
 The residual cost: nesting harnesses in the direction their ids already allow
