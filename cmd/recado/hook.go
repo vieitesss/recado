@@ -40,6 +40,9 @@ turn, because a turn-end hook runs inside the turn it would push into.`,
 			if err == nil {
 				return nil
 			}
+			if h.Name() == "claude" && (options.Event == "asking" || options.Event == "resumed") {
+				return nil
+			}
 			if hooks, ok := h.(harness.Hooks); ok && hooks.FailOpen() {
 				return exitError{1, err}
 			}
