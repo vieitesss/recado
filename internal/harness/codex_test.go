@@ -108,6 +108,8 @@ func TestCodexHookSettings(t *testing.T) {
 		{Event: "Stop", Command: "recado hook codex turn-end --hold"},
 		{Event: "Interrupt", Command: "recado hook codex interrupt"},
 		{Event: "SessionEnd", Command: "recado hook codex session-end"},
+		{Event: "PermissionRequest", Command: "recado hook codex asking"},
+		{Event: "PostToolUse", Command: "recado hook codex resumed"},
 	}
 	if len(hooks.Entries) != len(wantEntries) {
 		t.Fatalf("Entries = %+v, want %+v", hooks.Entries, wantEntries)
@@ -197,7 +199,13 @@ func TestCodexHookSettingsPreserveTheUsersHooks(t *testing.T) {
 	if got := commands("SessionStart"); len(got) != 2 || got[0] != "~/.codex/hooks/logger.sh" || got[1] != "recado hook codex session-start --store" {
 		t.Errorf("SessionStart commands = %q, want the user's logger then recado's session start", got)
 	}
-	for _, cmd := range []string{"recado hook codex turn-start", "recado hook codex turn-end --hold", "recado hook codex interrupt"} {
+	for _, cmd := range []string{
+		"recado hook codex turn-start",
+		"recado hook codex turn-end --hold",
+		"recado hook codex interrupt",
+		"recado hook codex asking",
+		"recado hook codex resumed",
+	} {
 		if !strings.Contains(string(data), cmd) {
 			t.Errorf("hooks.json holds no %q:\n%s", cmd, data)
 		}
@@ -336,57 +344,183 @@ func TestCodexHookSettingsUpgradesAFourEntryFile(t *testing.T) {
 	}
 }
 
+const fiveCodexHooks = `{
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "recado hook codex session-start --store"}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "recado hook codex turn-start"}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "recado hook codex turn-end --hold"}]}
+    ],
+    "Interrupt": [
+      {"hooks": [{"type": "command", "command": "recado hook codex interrupt"}]}
+    ],
+    "SessionEnd": [
+      {"hooks": [{"type": "command", "command": "recado hook codex session-end"}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.codex/hooks/format.sh", "timeout": 5}]}
+    ]
+  }
+}`
+
+func TestCodexHookSettingsUpgradesAFiveEntryFileWithTheUsersPostToolUse(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "hooks.json")
+	if err := os.WriteFile(path, []byte(fiveCodexHooks), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hooks, err := (&Codex{Home: home}).HookSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := hooks.Inspect(); err != nil || state != skill.Outdated {
+		t.Fatalf("Inspect before upgrade = %v, %v; want outdated", state, err)
+	}
+	if err := hooks.Install(); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := hooks.Inspect(); err != nil || state != skill.Current {
+		t.Fatalf("Inspect after upgrade = %v, %v; want current", state, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+				Timeout int    `json:"timeout"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("hooks.json after upgrade is not JSON: %v\n%s", err, data)
+	}
+	commands := func(event string) []string {
+		var out []string
+		for _, group := range got.Hooks[event] {
+			for _, hook := range group.Hooks {
+				out = append(out, hook.Command)
+			}
+		}
+		return out
+	}
+	for event, want := range map[string]string{
+		"SessionStart":     "recado hook codex session-start --store",
+		"UserPromptSubmit": "recado hook codex turn-start",
+		"Stop":             "recado hook codex turn-end --hold",
+		"Interrupt":        "recado hook codex interrupt",
+		"SessionEnd":       "recado hook codex session-end",
+	} {
+		if got := commands(event); len(got) != 1 || got[0] != want {
+			t.Errorf("%s commands = %q, want the single command %q", event, got, want)
+		}
+		if !strings.Contains(string(data), `"`+want+`"`) {
+			t.Errorf("upgraded hooks.json changed the command string for %s, want %q:\n%s", event, want, data)
+		}
+	}
+	if got := commands("PermissionRequest"); len(got) != 1 || got[0] != "recado hook codex asking" {
+		t.Errorf("PermissionRequest commands = %q, want recado's asking", got)
+	}
+	if groups := got.Hooks["PermissionRequest"]; len(groups) != 1 || groups[0].Matcher != "" || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Type != "command" {
+		t.Errorf("PermissionRequest = %+v, want one matcherless command hook", groups)
+	}
+	if got := commands("PostToolUse"); len(got) != 2 || got[0] != "~/.codex/hooks/format.sh" || got[1] != "recado hook codex resumed" {
+		t.Errorf("PostToolUse commands = %q, want the user's formatter then recado's resumed", got)
+	}
+	if groups := got.Hooks["PostToolUse"]; len(groups) != 2 || groups[0].Matcher != "Bash" || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Timeout != 5 {
+		t.Errorf("PostToolUse = %+v, want the user's matcher group first with its timeout", groups)
+	}
+	if removed, err := hooks.Remove(); err != nil || !removed {
+		t.Fatalf("Remove after upgrade = %v, %v; want true, nil", removed, err)
+	}
+	left, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(left), "~/.codex/hooks/format.sh") || strings.Contains(string(left), "recado hook codex") {
+		t.Errorf("after remove hooks.json should keep only the user's PostToolUse:\n%s", left)
+	}
+}
+
 const codexSessionInput = `{"session_id":"01a2231d-2d78-7922-9df2-27c155547f35","transcript_path":"/tmp/rollout.jsonl","cwd":"/tmp/my-project","hook_event_name":"SessionStart","model":"gpt-6-luna","permission_mode":"bypassPermissions","source":"startup"}`
 
 func TestCodexHookPlanForEveryEvent(t *testing.T) {
 	const thread = "01a2231d-2d78-7922-9df2-27c155547f35"
 	cases := []struct {
-		name         string
-		req          HookRequest
-		wantEvent    string
-		wantKeep     bool
-		wantTurnEnd  TurnEnd
-		wantResponse HookResponse
-		wantSilent   bool
+		name          string
+		req           HookRequest
+		wantEvent     string
+		wantKeep      bool
+		wantTurnEnd   TurnEnd
+		wantResponse  HookResponse
+		wantSilent    bool
+		wantConfigure bool
 	}{
 		{
-			name:      "session start",
-			req:       HookRequest{Event: "session-start", Store: true},
-			wantEvent: "session-start",
-			wantKeep:  true,
+			name:          "session start",
+			req:           HookRequest{Event: "session-start", Store: true},
+			wantEvent:     "session-start",
+			wantKeep:      true,
+			wantConfigure: true,
 		},
 		{
-			name:      "session start without --store",
-			req:       HookRequest{Event: "session-start"},
-			wantEvent: "session-start",
+			name:          "session start without --store",
+			req:           HookRequest{Event: "session-start"},
+			wantEvent:     "session-start",
+			wantConfigure: true,
 		},
 		{
-			name:      "turn start",
-			req:       HookRequest{Event: "turn-start"},
-			wantEvent: "turn-start",
+			name:          "turn start",
+			req:           HookRequest{Event: "turn-start"},
+			wantEvent:     "turn-start",
+			wantConfigure: true,
 		},
 		{
-			name:         "stop holds the turn",
-			req:          HookRequest{Event: "turn-end", Hold: true},
-			wantEvent:    "turn-end",
-			wantTurnEnd:  TurnEndHold,
-			wantResponse: HookResponse{StopDecision: "block"},
+			name:          "stop holds the turn",
+			req:           HookRequest{Event: "turn-end", Hold: true},
+			wantEvent:     "turn-end",
+			wantTurnEnd:   TurnEndHold,
+			wantResponse:  HookResponse{StopDecision: "block"},
+			wantConfigure: true,
 		},
 		{
-			name:      "stop without --hold drains",
-			req:       HookRequest{Event: "turn-end"},
-			wantEvent: "turn-end",
+			name:          "stop without --hold drains",
+			req:           HookRequest{Event: "turn-end"},
+			wantEvent:     "turn-end",
+			wantConfigure: true,
 		},
 		{
-			name:        "interrupt keeps the session busy",
-			req:         HookRequest{Event: "interrupt"},
-			wantEvent:   "turn-end",
-			wantTurnEnd: TurnEndBusy,
+			name:          "interrupt keeps the session busy",
+			req:           HookRequest{Event: "interrupt"},
+			wantEvent:     "turn-end",
+			wantTurnEnd:   TurnEndBusy,
+			wantConfigure: true,
 		},
 		{
-			name:       "session end is silent",
-			req:        HookRequest{Event: "session-end"},
-			wantEvent:  "session-end",
+			name:          "session end is silent",
+			req:           HookRequest{Event: "session-end"},
+			wantEvent:     "session-end",
+			wantSilent:    true,
+			wantConfigure: true,
+		},
+		{
+			name:       "permission request reports asking",
+			req:        HookRequest{Event: "asking"},
+			wantEvent:  "asking",
+			wantSilent: true,
+		},
+		{
+			name:       "post tool use reports resumed",
+			req:        HookRequest{Event: "resumed"},
+			wantEvent:  "resumed",
 			wantSilent: true,
 		},
 	}
@@ -416,8 +550,14 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			if plan.AgentID != "55547f35" {
 				t.Errorf("AgentID = %q, want the session tail 55547f35", plan.AgentID)
 			}
+			if plan.ThreadID != thread {
+				t.Errorf("ThreadID = %q, want the full session id %q", plan.ThreadID, thread)
+			}
+			if (plan.Configure != nil) != c.wantConfigure {
+				t.Errorf("Configure set = %v, want %v", plan.Configure != nil, c.wantConfigure)
+			}
 			if plan.Configure == nil {
-				t.Fatal("no Configure: the session-start hook must record the thread id a push queues into")
+				return
 			}
 			agent := store.Agent{ID: "55547f35", Harness: "codex", PID: 1, CWD: "/Users/me/.codex", Name: ".codex"}
 			if err := plan.Configure(&agent); err != nil {
@@ -439,6 +579,20 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 				t.Errorf("model = %q, want the model its hook input reported", agent.Model)
 			}
 		})
+	}
+}
+
+func TestCodexPromptStateHookWithoutASessionIDIsIgnored(t *testing.T) {
+	for _, event := range []string{"asking", "resumed"} {
+		for _, input := range []string{"", "{}", `{"session_id":42}`, "{not json", `{"session_id":"!!!"}`} {
+			plan, err := (&Codex{}).PrepareHook(HookRequest{Event: event, Input: strings.NewReader(input)})
+			if err != nil {
+				t.Fatalf("%s PrepareHook(%q): %v", event, input, err)
+			}
+			if !plan.Ignore || !plan.Silent || plan.AgentID != "" || plan.Configure != nil || plan.Event != event {
+				t.Errorf("%s PrepareHook(%q) = %+v, want an ignored silent plan for %s with no agent id or configure", event, input, plan, event)
+			}
+		}
 	}
 }
 
