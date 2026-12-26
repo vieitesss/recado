@@ -34,7 +34,8 @@ echo "==> staticcheck"
 # one, since setup-go pins GOTOOLCHAIN=local on CI. The built tool runs with
 # the caller's GOTOOLCHAIN, so the analysis uses go.mod's Go.
 staticcheck_dir=$(mktemp -d)
-trap 'rm -rf "$staticcheck_dir"' EXIT
+test_tmp=$(mktemp -d /tmp/recado-check.XXXXXX)
+trap 'rm -rf "$staticcheck_dir" "$test_tmp"' EXIT
 GOBIN="$staticcheck_dir" GOTOOLCHAIN=auto go install "$staticcheck"
 "$staticcheck_dir/staticcheck" "$@"
 
@@ -44,4 +45,6 @@ GOOS=darwin "$staticcheck_dir/staticcheck" "$@"
 [ "$fast" -eq 1 ] && exit 0
 
 echo "==> go test (shuffled; rerun a failure with the printed -shuffle seed)"
-go test -shuffle=on -count=1 "$@"
+mkdir "$test_tmp/real"
+ln -s real "$test_tmp/link"
+TMPDIR="$test_tmp/link" go test -shuffle=on -count=1 "$@"
