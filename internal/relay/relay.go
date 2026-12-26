@@ -213,7 +213,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	}
 	log := openRelayLog(base+".log", now)
 	instance := &relayInstance{relay: r, base: base, lock: lock, log: log}
-	defer instance.releaseForSignal()
+	defer instance.releaseInstanceLockUnderSenders()
 	defer func() {
 		if resultErr != nil {
 			log.failed("", resultErr)
@@ -373,10 +373,11 @@ func (r *relayInstance) releaseInstanceLock() {
 	r.lock = nil
 }
 
-// releaseForSignal lets go of the instance lock under the senders lock, as
-// mayExit does, so an enrollment that arrives next starts a new Relay. Run
-// calls it on return, after pull has delivered and saved its cursor.
-func (r *relayInstance) releaseForSignal() {
+// releaseInstanceLockUnderSenders lets go of the instance lock under the
+// senders lock, as mayExit does, so an enrollment that arrives next starts a
+// new Relay. Run calls it on every return, after pull has delivered and saved
+// its cursor.
+func (r *relayInstance) releaseInstanceLockUnderSenders() {
 	f, err := lockSenders(r.base + ".senders")
 	if err != nil {
 		r.releaseInstanceLock()
@@ -441,6 +442,19 @@ func (s *pullStop) beginDelivery() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping {
+		return false
+	}
+	s.delivering = true
+	return true
+}
+
+// beginSave keeps a stop waiting while a frame's position is saved, including
+// one that carries no envelope. It refuses to save after a stop when no
+// delivery is pending.
+func (s *pullStop) beginSave() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping && !s.delivering {
 		return false
 	}
 	s.delivering = true
@@ -595,6 +609,44 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	if saveCursor == nil {
 		saveCursor = writeCursor
 	}
+	deliverFrame := func(env envelope.Envelope) error {
+		if len(env.Attachments) > 0 {
+			if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
+				env.Attachments = nil
+				env.Body = envelope.AttachmentsRejected(env.Body, err.Error())
+			}
+		}
+		file, err := p.dealt.holder(p.svc.Store, p.base+".undeliverable", env.ID, p.log, p.now())
+		if err != nil {
+			return err
+		}
+		if file != "" {
+			// The cursor passes the message once this returns nil, so it has
+			// to be on disk. A file removed since it was read holds nothing
+			// to wait for.
+			if err := p.svc.Store.SyncStored(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return failures.clear(env.ID)
+		}
+		err = p.deliver(accepted, env)
+		if err == nil {
+			if err := failures.clear(env.ID); err != nil {
+				return err
+			}
+			return nil
+		}
+		unresolved := errors.Is(err, store.ErrUnknownAgent) || errors.Is(err, store.ErrAmbiguousName)
+		var damaged *store.DamagedError
+		if errors.As(err, &damaged) {
+			unresolved = true
+			err = fmt.Errorf("damaged registry entry: %w", err)
+		}
+		if !unresolved {
+			return err
+		}
+		return handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
+	}
 	consumer := store.OutboxConsumer{
 		Cursor:       &p.cursor,
 		OutboxID:     outboxID,
@@ -603,45 +655,19 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			if !stop.beginDelivery() {
 				return errRelayStopping
 			}
-			defer stop.endDelivery()
-			if len(env.Attachments) > 0 {
-				if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
-					env.Attachments = nil
-					env.Body = envelope.AttachmentsRejected(env.Body, err.Error())
-				}
-			}
-			file, err := p.dealt.holder(p.svc.Store, p.base+".undeliverable", env.ID, p.log, p.now())
-			if err != nil {
+			if err := deliverFrame(env); err != nil {
+				stop.endDelivery()
 				return err
 			}
-			if file != "" {
-				// The cursor passes the message once this returns nil, so it has
-				// to be on disk. A file removed since it was read holds nothing
-				// to wait for.
-				if err := p.svc.Store.SyncStored(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return err
-				}
-				return failures.clear(env.ID)
-			}
-			err = p.deliver(accepted, env)
-			if err == nil {
-				if err := failures.clear(env.ID); err != nil {
-					return err
-				}
-				return nil
-			}
-			unresolved := errors.Is(err, store.ErrUnknownAgent) || errors.Is(err, store.ErrAmbiguousName)
-			var damaged *store.DamagedError
-			if errors.As(err, &damaged) {
-				unresolved = true
-				err = fmt.Errorf("damaged registry entry: %w", err)
-			}
-			if !unresolved {
-				return err
-			}
-			return handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
+			return nil
 		},
-		SaveCursor: func(n int64) error { return saveCursor(p.base, n) },
+		SaveCursor: func(n int64) error {
+			if !stop.beginSave() {
+				return errRelayStopping
+			}
+			defer stop.endDelivery()
+			return saveCursor(p.base, n)
+		},
 		CaughtUp: func() (bool, error) {
 			return stop.caughtUp(mayExit)
 		},

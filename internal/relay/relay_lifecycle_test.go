@@ -83,6 +83,7 @@ wait`)
 type blockingHarness struct {
 	started chan struct{}
 	release chan struct{}
+	err     error
 	pushes  atomic.Int32
 }
 
@@ -95,7 +96,7 @@ func (h *blockingHarness) Push(store.Agent, harness.Outgoing) error {
 		close(h.started)
 	}
 	<-h.release
-	return nil
+	return h.err
 }
 
 func TestRelayDoesNotExitInTheMiddleOfADelivery(t *testing.T) {
@@ -231,7 +232,9 @@ wait`)
 	case <-time.After(30 * time.Second):
 		t.Fatal("relay did not reach the cursor save")
 	}
-	waitGone(t, child)
+	if err := syscall.Kill(child, 0); err != nil {
+		t.Fatalf("relay ended the connection while its cursor save was held: %v", err)
+	}
 	successor, err := tryInstanceLock(rig.base + ".lock")
 	if err != nil {
 		t.Fatal(err)
@@ -250,6 +253,7 @@ wait`)
 	case <-time.After(30 * time.Second):
 		t.Fatal("relay did not end after saving its cursor")
 	}
+	waitGone(t, child)
 	if cursor, err := readCursor(rig.base); err != nil || cursor != 1 {
 		t.Fatalf("cursor = %d, %v; want 1", cursor, err)
 	}
@@ -261,6 +265,93 @@ wait`)
 		t.Fatal("relay did not release its instance lock")
 	}
 	store.Unlock(successor)
+}
+
+func TestRelayEndsAfterSignalWhenDeliveryOrSaveFails(t *testing.T) {
+	tests := []struct {
+		name    string
+		pushErr error
+		saveErr error
+	}{
+		{"delivery fails", errors.New("push failed"), nil},
+		{"save fails", nil, errors.New("disk full")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rig := newLogRig(t, `printf '{"offset":1,"envelope":%s}\n' "$(cat "$dir/envelope")"`)
+			rig.envelopeFor(t, "manager")
+			releasePush := make(chan struct{})
+			var releasePushOnce sync.Once
+			closePush := func() { releasePushOnce.Do(func() { close(releasePush) }) }
+			if tt.pushErr == nil {
+				closePush()
+			}
+			push := &blockingHarness{started: make(chan struct{}), release: releasePush, err: tt.pushErr}
+			rig.relay.Delivery.Harnesses = harness.Set{push}
+			if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid(), Harness: "block"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+				t.Fatal(err)
+			}
+			saveStarted := make(chan struct{})
+			releaseSave := make(chan struct{})
+			var releaseSaveOnce sync.Once
+			closeSave := func() { releaseSaveOnce.Do(func() { close(releaseSave) }) }
+			var saveOnce sync.Once
+			if tt.saveErr != nil {
+				rig.relay.saveCursor = func(string, int64) error {
+					saveOnce.Do(func() { close(saveStarted) })
+					<-releaseSave
+					return tt.saveErr
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			t.Cleanup(func() {
+				closePush()
+				closeSave()
+				cancel()
+			})
+			var runErr error
+			runDone := make(chan struct{})
+			go func() {
+				runErr = rig.relay.Run(ctx, "rpi")
+				close(runDone)
+			}()
+			started := push.started
+			if tt.saveErr != nil {
+				started = saveStarted
+			}
+			select {
+			case <-started:
+			case <-runDone:
+				t.Fatalf("relay ended before the failure point: %v", runErr)
+			case <-time.After(30 * time.Second):
+				t.Fatal("relay did not reach the failure point")
+			}
+			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if tt.pushErr != nil {
+				closePush()
+			} else {
+				closeSave()
+			}
+			select {
+			case <-runDone:
+				if runErr != nil {
+					t.Fatal(runErr)
+				}
+			case <-time.After(10 * time.Second):
+				cancel()
+				<-runDone
+				t.Fatal("relay deadlocked after the delivery or cursor save failed")
+			}
+			if ctx.Err() != nil {
+				t.Fatal("relay ran until its context ended")
+			}
+		})
+	}
 }
 
 func TestRelayHoldsInstanceLockWhileSavingCursor(t *testing.T) {
