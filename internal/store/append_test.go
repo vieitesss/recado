@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/vieitesss/recado/internal/envelope"
@@ -94,5 +95,11 @@ func TestMessageWriteThatStoresPartOfTheLineLeavesTheFileAsItWas(t *testing.T) {
 				t.Fatalf("%s holds %q (%v) after the failed write, want %q", tc.file, got, err, before)
 			}
 		})
+	}
+}
+
+func TestCannotSyncAcceptsEOPNOTSUPP(t *testing.T) {
+	if !cannotSync(syscall.EOPNOTSUPP) {
+		t.Fatal("cannotSync rejected EOPNOTSUPP")
 	}
 }
