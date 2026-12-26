@@ -388,11 +388,19 @@ func lineEnding(data []byte) string {
 }
 
 // lock uses a stable file because writing the registry replaces the TOML inode.
+// It sits beside the file a link finally names, so every link to that file
+// shares it.
 func (r *Registry) lock() (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(r.Path), 0o700); err != nil {
-		return nil, err
+	path := atomicfile.FollowLinks(r.Path)
+	var lock *os.File
+	err := os.MkdirAll(atomicfile.Dir(path), 0o700)
+	if err == nil {
+		lock, err = store.LockFile(path+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
 	}
-	return store.LockFile(r.Path+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", r.Path, err)
+	}
+	return lock, nil
 }
 
 // write replaces the file the path finally names, so that a link to it stays.
