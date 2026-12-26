@@ -490,6 +490,93 @@ func TestWaitHarnessErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("busy agent holds error line until it is not busy for the grace", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "60")
+		window, _, name, _ := seedWaitRecord(t, f, "busyretry")
+		line := "API Error: 429 rate limit exceeded"
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
+		calls := filepath.Join(f.root, "agent-calls")
+		idleMarker := filepath.Join(f.root, "agent-idle")
+		wrapRecado(t, f, fmt.Sprintf(`
+if [ "${1:-}" = agents ]; then
+    printf 'call\n' >> %q
+    if [ -f %q ]; then
+        printf '{"agents":[{"name":%q,"state":"idle"}]}\n'
+    else
+        printf '{"agents":[{"name":%q,"state":"busy"}]}\n'
+    fi
+    exit 0
+fi`, calls, idleMarker, name, name))
+
+		done := f.runAsync("wait", window)
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			data, _ := os.ReadFile(calls)
+			if strings.Count(string(data), "call") >= 5 {
+				break
+			}
+			select {
+			case res := <-done:
+				t.Fatalf("wait exited while agent was busy: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("wait did not query recado agents while the agent was busy")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited after busy polls with a busy agent: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+
+		if err := os.WriteFile(idleMarker, []byte("1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "harness-error" || resp.Line != line {
+				t.Fatalf("unexpected resp: %+v", resp)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("wait did not end after the agent stopped being busy for the grace")
+		}
+	})
+
+	t.Run("unregistered agent ends error line at once despite grace", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "5000")
+		window, block, _, _ := seedWaitRecord(t, f, "unregisteredretry")
+		f.setRexProcessBlock(block, `{"last_exit":null}`)
+		done := f.runAsync("wait", window)
+		waitForCondition(t, "wait to poll before the error appears", func() bool {
+			return strings.Contains(f.readLog("rex.log"), "block call")
+		})
+		line := "API Error: 429 rate limit exceeded"
+		f.writeFixtureFile("recado-agents.json", `{"agents":[{"name":"someone-else","state":"busy"}]}`)
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "harness-error" || resp.Line != line {
+				t.Fatalf("unexpected resp: %+v", resp)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("wait did not end at once for an unregistered agent")
+		}
+	})
+
 	t.Run("source code and report mentioning no API key keeps polling", func(t *testing.T) {
 		f := newFixture(t)
 		window, block, _, _ := seedWaitRecord(t, f, "watch")
