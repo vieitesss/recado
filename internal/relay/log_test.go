@@ -249,11 +249,11 @@ func TestRelayShortensAHugeErrorLine(t *testing.T) {
 	if err := os.WriteFile(rig.base+".senders", []byte(sender+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.run(t); err == nil {
-		t.Fatal("relay accepted an invalid sender")
+	if err := rig.run(t); err != nil {
+		t.Fatalf("relay stopped for an invalid sender: %v", err)
 	}
-	if log := rig.checkLog(t); !strings.Contains(log, `invalid sender "!!!`) || !strings.HasSuffix(log, "!!!\"\n") {
-		t.Errorf("log of %d bytes = %.60q, want both ends of the error", len(log), log)
+	if log := rig.checkLog(t); !strings.Contains(log, `skipping invalid sender "!!!`) || !strings.HasSuffix(log, "!!!\"\n") {
+		t.Errorf("log of %d bytes = %.60q, want both ends of the note", len(log), log)
 	}
 }
 
