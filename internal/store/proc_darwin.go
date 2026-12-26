@@ -52,6 +52,3 @@ func pidNamespace() string { return "" }
 
 // processStartTime is when process pid started.
 func processStartTime(pid int) (time.Time, bool) { return observeProcess(pid).startTime() }
-
-// processZombie reports whether pid has exited and is waiting to be reaped.
-func processZombie(pid int) bool { return observeProcess(pid).zombie }
