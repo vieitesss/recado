@@ -236,6 +236,9 @@ func (s *Service) replaceTurnProcess(agent store.Agent, plan harness.HookPlan, o
 	if old.Live() {
 		return true, writeHookResponse(plan, out, drainResult{}, json, standard)
 	}
+	if !old.KnownGone() {
+		return false, nil
+	}
 	if plan.Configure != nil {
 		if err := plan.Configure(&agent); err != nil {
 			return false, err
@@ -246,9 +249,9 @@ func (s *Service) replaceTurnProcess(agent store.Agent, plan harness.HookPlan, o
 		return false, err
 	}
 	old, err = s.Store.Lookup(agent.ID)
-	if err == nil && old.Live() {
+	if err == nil && !old.KnownGone() {
 		release()
-		if old.ReplacedBy(plan.Process) {
+		if old.Live() && old.ReplacedBy(plan.Process) {
 			return true, writeHookResponse(plan, out, drainResult{}, json, standard)
 		}
 		return false, nil

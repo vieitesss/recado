@@ -74,6 +74,13 @@ func (a Agent) samePIDNamespace() bool {
 	return a.PIDNamespace == "" || a.PIDNamespace == pidNamespace()
 }
 
+// KnownGone reports whether the entry is known to be gone: its PID belongs to
+// this PID namespace (or names none) and that process is not live. An entry of
+// another PID namespace cannot be told from here, so it is not known gone.
+func (a Agent) KnownGone() bool {
+	return a.samePIDNamespace() && !a.Live()
+}
+
 // startTolerance is how far apart two wall-clock readings of the same moment
 // may be.
 const startTolerance = 5 * time.Second

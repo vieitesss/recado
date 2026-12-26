@@ -163,7 +163,7 @@ func leftoverTemp(name string) bool {
 
 func (s *Store) goneAndActive(id string) bool {
 	a, err := s.readEntry(activeDir, id)
-	return err == nil && a.samePIDNamespace() && !a.Live()
+	return err == nil && a.KnownGone()
 }
 
 // archive moves id's entry if, with its delivery lock held, it is still gone.
