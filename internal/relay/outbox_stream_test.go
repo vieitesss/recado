@@ -15,7 +15,7 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-func streamStore(t *testing.T) *store.Store {
+func streamStore(t testing.TB) *store.Store {
 	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {

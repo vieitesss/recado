@@ -33,7 +33,7 @@ type pullRig struct {
 	wire, delivered string
 }
 
-func newPullRig(t *testing.T) *pullRig {
+func newPullRig(t testing.TB) *pullRig {
 	t.Helper()
 	dir := t.TempDir()
 	rig := &pullRig{
@@ -71,7 +71,7 @@ func newPullRig(t *testing.T) *pullRig {
 }
 
 // pull runs one pull at the given time and reports whether it caught up.
-func (rig *pullRig) pull(t *testing.T, at time.Time) (bool, error) {
+func (rig *pullRig) pull(t testing.TB, at time.Time) (bool, error) {
 	t.Helper()
 	var wire bytes.Buffer
 	_, err := rig.remote.WriteOutboxBatch(&wire, rig.cursor, []string{"host"}, true, true, true, true)
@@ -94,7 +94,7 @@ func (rig *pullRig) names(at time.Time) *upstreamNames {
 }
 
 // run pulls whatever the transport now holds.
-func (rig *pullRig) run(t *testing.T, at time.Time) (bool, error) {
+func (rig *pullRig) run(t testing.TB, at time.Time) (bool, error) {
 	t.Helper()
 	caughtUp := func() (bool, error) { return true, nil }
 	p := &puller{
