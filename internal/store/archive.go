@@ -7,7 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
+	"time"
+
+	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/atomicfile"
 )
 
 // The registry's two directories. The entry of a gone agent is moved, the same
@@ -25,6 +30,10 @@ const (
 	archiveLimit    = 1000
 	archiveAttempts = 1200
 )
+
+// staleTempAge is how long a temporary file left by a registry rewrite may sit
+// in the active directory before archiving removes it.
+const staleTempAge = time.Hour
 
 func (s *Store) entryPath(dir, id string) string {
 	return filepath.Join(s.root, filepath.FromSlash(dir), id+".json")
@@ -76,12 +85,85 @@ func (s *Store) ArchiveGone(keepID string) error {
 			failed = err
 		}
 	}
+	if moves < archiveLimit && attempts < archiveAttempts {
+		budget := min(archiveLimit-moves, archiveAttempts-attempts)
+		if _, err := s.removeStaleTemps(time.Now(), budget); err != nil && failed == nil {
+			failed = err
+		}
+	}
 	return failed
+}
+
+// removeStaleTemps removes at most limit temporary files left by a registry
+// rewrite in the active directory, older than staleTempAge. It removes nothing
+// else.
+func (s *Store) removeStaleTemps(now time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	dir := filepath.Join(s.root, filepath.FromSlash(activeDir))
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	cutoff := now.Add(-staleTempAge)
+	removed := 0
+	var failed error
+	for _, e := range entries {
+		if removed == limit {
+			break
+		}
+		if !leftoverTemp(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			if failed == nil {
+				failed = err
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if failed == nil {
+				failed = err
+			}
+			continue
+		}
+		removed++
+	}
+	return removed, failed
+}
+
+// leftoverTemp reports whether name is a temporary file atomicfile.Prepare
+// makes for a registry entry.
+func leftoverTemp(name string) bool {
+	if !strings.HasPrefix(name, ".") {
+		return false
+	}
+	rest := name[1:]
+	i := strings.LastIndexByte(rest, '.')
+	if i <= 0 || i == len(rest)-1 {
+		return false
+	}
+	stem := rest[:i]
+	if id, ok := strings.CutSuffix(stem, ".json"); ok && addr.ValidID(id) {
+		return true
+	}
+	return len(stem) == atomicfile.MaxTempBase && addr.ValidID(stem)
 }
 
 func (s *Store) goneAndActive(id string) bool {
 	a, err := s.readEntry(activeDir, id)
-	return err == nil && !a.Live()
+	return err == nil && a.samePIDNamespace() && !a.Live()
 }
 
 // archive moves id's entry if, with its delivery lock held, it is still gone.

@@ -31,10 +31,12 @@ Three rules keep an agent's identity with the harness that hosts its session:
    input, since the variable names the parent, and fails without one. The launcher
    unsets both variables for the agents it starts.
 2. Without `RECADO_HARNESS`, `recado whoami` answers `RECADO_ADDR`, then what a
-   harness natively recognises. With it, `RECADO_ADDR` competes under rule 3 with
-   the harnesses that natively recognise the session. When `RECADO_HARNESS` names
-   `codex` or `agy` and that harness recognises the session, its own signal takes
-   the place of `RECADO_ADDR`, as it does in their hooks.
+   harness natively recognises. The exception is a `CODEX_THREAD_ID` whose agent has
+   a registry entry: it wins over `RECADO_ADDR`, since Codex sets it for each session
+   and the address may be that of an outer one. With `RECADO_HARNESS`, `RECADO_ADDR`
+   competes under rule 3 with the harnesses that natively recognise the session. When
+   `RECADO_HARNESS` names `codex` or `agy` and that harness recognises the session, its
+   own signal takes the place of `RECADO_ADDR`, as it does in their hooks.
 3. When more than one harness recognises the session, the innermost one wins:
    detection walks the process chain up from the calling process and prefers
    the nearest ancestor whose executable is one of that harness's, so a
@@ -61,7 +63,7 @@ stronger evidence than a variable any parent can leave behind, and trusting the
 marker a child cannot verify is the bug this decision removes.
 
 Two more costs come with the Codex rule. `RECADO_ADDR=x codex`, run on purpose from
-inside a Codex session, doesn't get `x` unless both variables are unset first. And
-`whoami` inside a Codex nested in a launched Codex still answers the launched one's
-address: the commands of both see the same variables, so only their hooks can be told
-apart.
+inside a Codex session, doesn't get `x` unless both variables are unset first. And a
+Codex nested in a launched Codex is told apart from it only once its hooks have
+registered it: until then, `whoami` inside it answers the launched one's address,
+because the commands of both see the same `RECADO_ADDR`.

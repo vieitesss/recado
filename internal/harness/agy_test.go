@@ -42,8 +42,8 @@ func TestDefaultRegistersAgy(t *testing.T) {
 	if h.QueuesWhileBusy() {
 		t.Error("agy must never be pushed to mid-turn: agentapi delivers inside the running turn")
 	}
-	if shims := h.Shims(); len(shims) != 0 {
-		t.Errorf("Shims = %d files, want none: agy is installed through hooks.json", len(shims))
+	if shims, err := h.Shims(); err != nil || len(shims) != 0 {
+		t.Errorf("Shims = %d files, %v; want none: agy is installed through hooks.json", len(shims), err)
 	}
 }
 

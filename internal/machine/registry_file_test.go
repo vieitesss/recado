@@ -2,11 +2,13 @@ package machine
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 )
@@ -106,14 +108,71 @@ func TestChangesWriteThroughASymlink(t *testing.T) {
 			}
 			linked()
 
-			// The lock stays beside the link.
-			if _, err := os.Stat(r.Path + ".lock"); err != nil {
-				t.Errorf("no lock file beside the link: %v", err)
+			// The lock stays beside the linked file.
+			if _, err := os.Stat(final + ".lock"); err != nil {
+				t.Errorf("no lock file beside the linked file: %v", err)
 			}
-			if _, err := os.Stat(final + ".lock"); !os.IsNotExist(err) {
-				t.Errorf("a lock file beside the linked file: %v", err)
+			if _, err := os.Stat(r.Path + ".lock"); !os.IsNotExist(err) {
+				t.Errorf("a lock file beside the link: %v", err)
 			}
 		})
+	}
+}
+
+func TestTwoLinksToTheSameFileShareALock(t *testing.T) {
+	dir := t.TempDir()
+	final := filepath.Join(dir, "dotfiles", "machines.toml")
+	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var registries []*Registry
+	for i := 0; i < 2; i++ {
+		link := filepath.Join(dir, fmt.Sprintf("config%d", i), "recado", "machines.toml")
+		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(final, link); err != nil {
+			t.Fatal(err)
+		}
+		registries = append(registries, &Registry{Path: link, Kinds: DefaultKinds()})
+	}
+	const count = 40
+	start := make(chan struct{})
+	errs := make(chan error, count*len(registries))
+	var wg sync.WaitGroup
+	for i := 0; i < count; i++ {
+		for j, r := range registries {
+			name := fmt.Sprintf("m%d-%03d", j, i)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs <- r.Add(name, "ssh", name)
+			}()
+		}
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+	}
+	got, err := registries[0].List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != count*len(registries) {
+		t.Fatalf("got %d machines after %d successful adds", len(got), count*len(registries))
+	}
+	if _, err := os.Stat(final + ".lock"); err != nil {
+		t.Errorf("no lock file beside the linked file: %v", err)
+	}
+	for _, r := range registries {
+		if _, err := os.Stat(r.Path + ".lock"); !os.IsNotExist(err) {
+			t.Errorf("a lock file beside %s: %v", r.Path, err)
+		}
 	}
 }
 

@@ -211,3 +211,26 @@ func TestSendingAStoredIDAgainAddsNothing(t *testing.T) {
 	// A send to a busy or gone recipient reports stored, whatever the mailbox holds.
 	send(store.AgentBusy, false, store.StateStored, 1)
 }
+
+func TestSendToForeignNamespaceEntryStores(t *testing.T) {
+	d := newDelivery(t, os.Getpid())
+	a, err := d.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.PIDNamespace = "pid:[foreign-namespace]"
+	if err := d.st.Rewrite(a); err != nil {
+		t.Fatal(err)
+	}
+
+	res := d.send(t, newEnvelope(t, "waiting for a container"))
+	if !res.Gone || res.Pushed || res.Message.State != store.StateStored {
+		t.Errorf("result = gone %v, pushed %v, state %q; want gone, not pushed, stored", res.Gone, res.Pushed, res.Message.State)
+	}
+	if got := d.states(t); len(got) != 1 || got[0] != store.StateStored {
+		t.Errorf("mailbox states = %v, want one stored message", got)
+	}
+	if n := d.pushes(t); n != 0 {
+		t.Errorf("pushes = %d, want none", n)
+	}
+}
