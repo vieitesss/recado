@@ -695,3 +695,28 @@ func TestDrainLeavesMessagesForABusyNonQueueingHarness(t *testing.T) {
 		t.Fatalf("pushes = %d, %v; want none: the harness was busy", len(pushes), err)
 	}
 }
+
+func TestDrainLockedLeavesMessagesForAnAskingNonQueueingHarness(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentAsking)
+	env := f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil)
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatal(err)
+	}
+
+	release, err := f.st.LockDelivery("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drained, err := f.svc.drainLocked("worker")
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(drained.Pushed) != 0 || len(drained.Stored) != 1 {
+		t.Fatalf("drainLocked = %d pushed, %d stored; want the message left for the turn-end hook", len(drained.Pushed), len(drained.Stored))
+	}
+	if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != 0 {
+		t.Fatalf("pushes = %d, %v; want none: the harness was asking", len(pushes), err)
+	}
+}
