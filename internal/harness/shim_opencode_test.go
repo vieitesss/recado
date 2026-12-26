@@ -65,6 +65,8 @@ const result = (value) => console.log("RESULT " + JSON.stringify(value));
 const stop = await plugin.setup(ctx);
 const emit = (type, sessionID, data = {}) => new Promise((done) =>
 	events.push({ value: { type, data: { sessionID, ...data } }, done }));
+const emitRaw = (type, data) => new Promise((done) =>
+	events.push({ value: { type, data }, done }));
 
 const sockPath = process.env.RECADO_STATE_DIR + "/run/opencode-" + process.pid + "-1.sock";
 const push = (frame) => dial(sockPath, frameLine(frame)).reply;
@@ -417,6 +419,41 @@ const cases = {
 		const aDone = await stateOf("ses_a");
 		result({ aAsked, childBusy, aStillAsked, aResumed, childAsked, aStillBusy, childResumed, aStillCounted, aDone });
 	},
+
+	async promptIDs() {
+		const stateOf = async (id) => {
+			const list = JSON.parse(await recado("agents", "--json")).agents ?? [];
+			return list.find((a) => a.id === id)?.state ?? "";
+		};
+		await emit("session.created", "ses_a");
+		const states = {};
+		for (const [name, end] of [
+			["succeeded", "session.execution.succeeded"],
+			["failed", "session.execution.failed"],
+			["interrupted", "session.execution.interrupted"],
+		]) {
+			await emit("session.execution.started", "ses_a");
+			await emitRaw("permission.asked", { id: "per_" + name, sessionID: "ses_a" });
+			await emitRaw("form.created", { form: { id: "frm_" + name, sessionID: "ses_a" } });
+			states[name + "Ask"] = await stateOf("ses_a");
+			await emit(end, "ses_a");
+			states[name + "End"] = await stateOf("ses_a");
+		}
+		await emit("session.execution.started", "ses_a");
+		await emitRaw("form.created", { form: { id: "frm_only", sessionID: "ses_a" } });
+		states.formAsk = await stateOf("ses_a");
+		await emitRaw("form.replied", { id: "frm_only", sessionID: "ses_a", answer: {} });
+		states.formEnd = await stateOf("ses_a");
+		await emitRaw("permission.asked", { id: "per_live", sessionID: "ses_a" });
+		states.liveAsk = await stateOf("ses_a");
+		await emitRaw("form.replied", { id: "frm_succeeded", sessionID: "ses_a", answer: {} });
+		states.afterOldForm = await stateOf("ses_a");
+		await emitRaw("permission.replied", { sessionID: "ses_a", requestID: "per_succeeded", reply: "once" });
+		states.afterOldPermission = await stateOf("ses_a");
+		await emitRaw("permission.replied", { sessionID: "ses_a", requestID: "per_live", reply: "once" });
+		states.liveEnd = await stateOf("ses_a");
+		result(states);
+	},
 };
 
 await cases[scenario]();
@@ -479,6 +516,36 @@ func TestOpenCodePromptsSetAndClearAskingOnlyWhenAllClose(t *testing.T) {
 		"childResumed":  "busy",
 		"aStillCounted": "asking",
 		"aDone":         "busy",
+	}
+	for key, state := range want {
+		if got[key] != state {
+			t.Errorf("%s = %v, want %s (all: %v)", key, got[key], state, got)
+		}
+	}
+}
+
+func TestOpenCodePromptsTrackIDsAndForgetAtRunEnd(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	got := runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "promptIDs",
+		"RECADO_STATE_DIR": filepath.Join(root, "state"),
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 20*time.Second)
+	want := map[string]string{
+		"succeededAsk":       "asking",
+		"failedAsk":          "asking",
+		"interruptedAsk":     "asking",
+		"succeededEnd":       "idle",
+		"failedEnd":          "idle",
+		"interruptedEnd":     "idle",
+		"formAsk":            "asking",
+		"formEnd":            "busy",
+		"liveAsk":            "asking",
+		"afterOldForm":       "asking",
+		"afterOldPermission": "asking",
+		"liveEnd":            "busy",
 	}
 	for key, state := range want {
 		if got[key] != state {
