@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -169,6 +170,104 @@ wait`)
 		t.Fatalf("messages = %d, %v; want 1", len(messages), err)
 	}
 	waitGone(t, child)
+}
+
+func TestRelayHoldsInstanceLockUntilCursorIsSavedAfterSignal(t *testing.T) {
+	rig := newLogRig(t, `printf '{"offset":1,"envelope":%s}\n' "$(cat "$dir/envelope")"
+echo '{"offset":1,"caught_up":true}'
+sh -c "echo \$\$ > '$dir/child'; exec sleep 300" &
+wait`)
+	push := &blockingHarness{started: make(chan struct{}), release: make(chan struct{})}
+	rig.relay.Delivery.Harnesses = harness.Set{push}
+	rig.envelopeFor(t, "manager")
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid(), Harness: "block"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	saveStarted := make(chan struct{})
+	releaseSave := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseSave) }) }
+	rig.relay.saveCursor = func(base string, n int64) error {
+		close(saveStarted)
+		<-releaseSave
+		return writeCursor(base, n)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	var runErr error
+	runDone := make(chan struct{})
+	go func() {
+		runErr = rig.relay.Run(ctx, "rpi")
+		close(runDone)
+	}()
+	var stopPushOnce sync.Once
+	stopPush := func() { stopPushOnce.Do(func() { close(push.release) }) }
+	t.Cleanup(func() {
+		stopPush()
+		release()
+		cancel()
+		select {
+		case <-runDone:
+		case <-time.After(30 * time.Second):
+		}
+	})
+	select {
+	case <-push.started:
+	case <-runDone:
+		t.Fatalf("relay ended before its delivery started: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("delivery did not start")
+	}
+	eventually(t, 30*time.Second, "the transport child", func() bool {
+		_, err := os.Stat(filepath.Join(rig.dir, "child"))
+		return err == nil
+	})
+	child := relayPID(t, filepath.Join(rig.dir, "child"))
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	stopPush()
+	select {
+	case <-saveStarted:
+	case <-runDone:
+		t.Fatalf("relay ended before saving its cursor: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not reach the cursor save")
+	}
+	waitGone(t, child)
+	successor, err := tryInstanceLock(rig.base + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successor != nil {
+		store.Unlock(successor)
+		t.Fatal("relay released its instance lock while the cursor save was held")
+	}
+
+	release()
+	select {
+	case <-runDone:
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not end after saving its cursor")
+	}
+	if cursor, err := readCursor(rig.base); err != nil || cursor != 1 {
+		t.Fatalf("cursor = %d, %v; want 1", cursor, err)
+	}
+	successor, err = tryInstanceLock(rig.base + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successor == nil {
+		t.Fatal("relay did not release its instance lock")
+	}
+	store.Unlock(successor)
 }
 
 func TestRelayWithNoLiveSenderSkipsTheReconnectDelay(t *testing.T) {
