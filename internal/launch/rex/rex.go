@@ -164,8 +164,14 @@ func (c *Client) EnsureSession(ctx context.Context, server, label, cwd string) (
 		return "", err
 	}
 	defer release()
-	raw, stderr, err := c.runWithStderr(ctx, server, "ls", "--json")
+	holdTimeout := state.LockHoldTimeout()
+	workCtx, cancel := context.WithTimeout(ctx, holdTimeout)
+	defer cancel()
+	raw, stderr, err := c.runWithStderr(workCtx, server, "ls", "--json")
 	if err != nil {
+		if errors.Is(workCtx.Err(), context.DeadlineExceeded) {
+			return "", sessionWorkTimeoutError(server, label, holdTimeout, err)
+		}
 		return "", ensureSessionError(server, label, stderr, raw, err)
 	}
 	sid, err := findSessionID(raw, label)
@@ -175,8 +181,11 @@ func (c *Client) EnsureSession(ctx context.Context, server, label, cwd string) (
 	if sid != "" {
 		return sid, nil
 	}
-	created, stderr, err := c.runWithStderr(ctx, server, "new", label, "-c", cwd, "--json")
+	created, stderr, err := c.runWithStderr(workCtx, server, "new", label, "-c", cwd, "--json")
 	if err != nil {
+		if errors.Is(workCtx.Err(), context.DeadlineExceeded) {
+			return "", sessionWorkTimeoutError(server, label, holdTimeout, err)
+		}
 		return "", ensureSessionError(server, label, stderr, created, err)
 	}
 	var payload struct {
@@ -204,6 +213,10 @@ func ensureSessionError(server, label, stderr string, stdout []byte, err error) 
 		detail = err.Error()
 	}
 	return fmt.Errorf("%s: %s", sessionErrorPrefix(server, label), detail)
+}
+
+func sessionWorkTimeoutError(server, label string, timeout time.Duration, err error) error {
+	return fmt.Errorf("%s: machine %s did not answer within %s: %w", sessionErrorPrefix(server, label), server, timeout, err)
 }
 
 func findSessionID(raw []byte, label string) (string, error) {

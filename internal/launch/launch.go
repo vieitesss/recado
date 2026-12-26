@@ -459,15 +459,23 @@ func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, 
 	}
 	defer release()
 
+	windowTimeout := windowExistsTimeout()
+	workTimeout := state.LockHoldTimeout() - windowTimeout
+	if workTimeout < time.Millisecond {
+		workTimeout = time.Millisecond
+	}
+	workCtx, cancelWork := context.WithTimeout(sigCtx, workTimeout)
+	defer cancelWork()
+
 	baseName := reportBaseName(*rec)
 	rec.Report, err = pickReportPath(l.store, filepath.Join(rec.Main, ".agents", "reports"), baseName)
 	if err != nil {
 		return "", nil, false, err
 	}
 
-	rec.RemoteReport, err = l.target.RemoteReport(sigCtx, l.store, baseName)
+	rec.RemoteReport, err = l.target.RemoteReport(workCtx, l.store, baseName)
 	if err != nil {
-		return "", nil, false, err
+		return "", nil, false, lockedWorkError(workCtx, rec.Host, workTimeout, err)
 	}
 
 	prompt := buildPrompt(*rec, role, skillsText, cmp.Or(rec.RemoteReport, rec.Report), brief, attachments, attachReport)
@@ -478,9 +486,9 @@ func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, 
 	}
 	fmt.Fprintf(l.stderr, "[subagent] %s harness %s model %s effort %s\n", rec.Name, profile.Harness, profile.Model, profile.Effort)
 
-	promptPath, removePrompt, err := l.target.WritePrompt(sigCtx, rec.Name, prompt)
+	promptPath, removePrompt, err := l.target.WritePrompt(workCtx, rec.Name, prompt)
 	if err != nil {
-		return "", nil, false, err
+		return "", nil, false, lockedWorkError(workCtx, rec.Host, workTimeout, err)
 	}
 	keepPrompt := false
 	defer func() {
@@ -490,13 +498,14 @@ func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, 
 	}()
 
 	launchCmd := slices.Concat(l.target.Shell(), []string{childScript, rec.Name, promptPath, rec.Caller}, agentCmd)
-	rec.Window, rec.Block, err = l.rexClient.WindowNew(sigCtx, rec.Host, rexSession, rec.Name, rec.CWD, launchCmd)
+	rec.Window, rec.Block, err = l.rexClient.WindowNew(workCtx, rec.Host, rexSession, rec.Name, rec.CWD, launchCmd)
 	if err != nil {
 		if errors.Is(err, rex.ErrWindowNewOutput) {
 			keepPrompt = true
 			return "", nil, true, fmt.Errorf("%w (%s)", err, l.target.KeptPromptNote(promptPath))
 		}
-		exists, queryErr := windowExistsAfterFailure(l.rexClient, rec.Host, rexSession, rec.Name)
+		err = lockedWorkError(workCtx, rec.Host, workTimeout, err)
+		exists, queryErr := windowExistsAfterFailure(l.rexClient, rec.Host, rexSession, rec.Name, windowTimeout)
 		if exists || queryErr != nil {
 			keepPrompt = true
 			reason := fmt.Sprintf("cannot confirm with Rex that window %s is closed on %s: %v", rec.Name, rec.Host, queryErr)
@@ -517,10 +526,21 @@ func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, 
 	return promptPath, removePrompt, true, nil
 }
 
-func windowExistsAfterFailure(rexClient *rex.Client, host, session, name string) (bool, error) {
-	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func windowExistsAfterFailure(rexClient *rex.Client, host, session, name string, timeout time.Duration) (bool, error) {
+	bgCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return rexClient.WindowExists(bgCtx, host, session, name)
+}
+
+func windowExistsTimeout() time.Duration {
+	return time.Duration(util.EnvInt("SUBAGENT_WINDOW_EXISTS_MS", 10000, 1)) * time.Millisecond
+}
+
+func lockedWorkError(ctx context.Context, host string, timeout time.Duration, err error) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("work under the launch lock timed out: machine %s did not answer within %s: %w", host, timeout, err)
+	}
+	return err
 }
 
 func (l *launch) confirmStart(ctx context.Context, promptPath string, removePrompt func(), timings launchTimings) error {

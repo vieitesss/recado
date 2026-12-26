@@ -8,9 +8,20 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/vieitesss/recado/internal/launch/util"
 )
 
-const defaultLockTimeout = 60 * time.Second
+const (
+	defaultLockTimeout     = 60 * time.Second
+	defaultLockHoldTimeout = 50 * time.Second
+)
+
+// LockHoldTimeout returns how long work may hold the launch lock. It stays
+// below the lock wait so a holder gives up before waiting launches do.
+func LockHoldTimeout() time.Duration {
+	return time.Duration(util.EnvInt("SUBAGENT_LOCK_HOLD_MS", int(defaultLockHoldTimeout/time.Millisecond), 1)) * time.Millisecond
+}
 
 // LockLaunches acquires an exclusive flock on the launch lock file, waiting up
 // to one minute or until ctx is canceled, and returns a release function that
