@@ -12,3 +12,10 @@ containers and machines reached only over SSH, and a dead daemon silently stops
 all delivery. We accepted
 per-harness shims and file locking as the price of having nothing to keep
 running.
+
+Sending held messages to a Peer is the one exception to living only while a
+local agent does: that process runs while messages are held, for at most 24
+hours after the last local agent is gone. A peer can't ask for them, so without
+this a message sent just before the last agent ended would stay here until
+someone started a session. After the limit, or a reboot, the next session start
+or send resumes it.
