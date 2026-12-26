@@ -48,6 +48,7 @@ export default {
 		const blocked = new Set()
 		const retryCredits = new Map()
 		const submitted = new Map()
+		const openPrompts = new Map()
 		const shellCalls = []
 		let flushing = false
 		let prompting = ""
@@ -240,6 +241,23 @@ export default {
 			void flush()
 		}
 
+		async function openPrompt(sessionID, data) {
+			const count = (openPrompts.get(sessionID) ?? 0) + 1
+			openPrompts.set(sessionID, count)
+			if (count === 1) await report(sessionID, "asking", data)
+		}
+
+		async function closePrompt(sessionID, data) {
+			const count = openPrompts.get(sessionID) ?? 0
+			if (count === 0) return
+			if (count > 1) {
+				openPrompts.set(sessionID, count - 1)
+				return
+			}
+			openPrompts.delete(sessionID)
+			await report(sessionID, "resumed", data)
+		}
+
 		async function move(sessionID, data) {
 			const directory = await locate(sessionID, data, true)
 			if (!registered.has(sessionID)) {
@@ -359,6 +377,15 @@ export default {
 						case "session.execution.started":
 							await report(sessionID, "turn-start", event.data)
 							break
+						case "permission.asked":
+						case "form.created":
+							await openPrompt(sessionID, event.data)
+							break
+						case "permission.replied":
+						case "form.replied":
+						case "form.cancelled":
+							await closePrompt(sessionID, event.data)
+							break
 						case "session.execution.succeeded":
 						case "session.execution.failed":
 						case "session.execution.interrupted":
@@ -377,6 +404,7 @@ export default {
 							blocked.delete(sessionID)
 							registered.delete(sessionID)
 							retryCredits.delete(sessionID)
+							openPrompts.delete(sessionID)
 							dropShellCalls(sessionID)
 							void flush()
 							break

@@ -388,6 +388,35 @@ const cases = {
 		shells["create.before"]({ command: "recado send", cwd: "/tmp", env });
 		result({ addr: env.RECADO_ADDR, harness: env.RECADO_HARNESS });
 	},
+
+	async promptState() {
+		const stateOf = async (id) => {
+			const list = JSON.parse(await recado("agents", "--json")).agents ?? [];
+			return list.find((a) => a.id === id)?.state ?? "";
+		};
+		await emit("session.created", "ses_a");
+		await emit("session.created", "ses_child", { parentID: "ses_a" });
+		await emit("session.execution.started", "ses_a");
+		await emit("session.execution.started", "ses_child");
+		await emit("permission.asked", "ses_a");
+		const aAsked = await stateOf("ses_a"), childBusy = await stateOf("ses_child");
+		await emit("form.created", "ses_a");
+		await emit("permission.replied", "ses_a");
+		const aStillAsked = await stateOf("ses_a");
+		await emit("form.replied", "ses_a");
+		const aResumed = await stateOf("ses_a");
+		await emit("permission.asked", "ses_child");
+		const childAsked = await stateOf("ses_child"), aStillBusy = await stateOf("ses_a");
+		await emit("form.cancelled", "ses_child");
+		const childResumed = await stateOf("ses_child");
+		await emit("permission.asked", "ses_a");
+		await emit("permission.asked", "ses_a");
+		await emit("permission.replied", "ses_a");
+		const aStillCounted = await stateOf("ses_a");
+		await emit("permission.replied", "ses_a");
+		const aDone = await stateOf("ses_a");
+		result({ aAsked, childBusy, aStillAsked, aResumed, childAsked, aStillBusy, childResumed, aStillCounted, aDone });
+	},
 };
 
 await cases[scenario]();
@@ -428,6 +457,33 @@ func TestOpenCodePluginCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	}, 10*time.Second)
 	if failures, _ := got["failures"].([]any); len(failures) != 0 {
 		t.Errorf("the lifecycle logged failures: %v", failures)
+	}
+}
+
+func TestOpenCodePromptsSetAndClearAskingOnlyWhenAllClose(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	got := runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "promptState",
+		"RECADO_STATE_DIR": filepath.Join(root, "state"),
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	want := map[string]string{
+		"aAsked":        "asking",
+		"childBusy":     "busy",
+		"aStillAsked":   "asking",
+		"aResumed":      "busy",
+		"childAsked":    "asking",
+		"aStillBusy":    "busy",
+		"childResumed":  "busy",
+		"aStillCounted": "asking",
+		"aDone":         "busy",
+	}
+	for key, state := range want {
+		if got[key] != state {
+			t.Errorf("%s = %v, want %s (all: %v)", key, got[key], state, got)
+		}
 	}
 }
 
