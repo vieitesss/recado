@@ -27,7 +27,8 @@ const (
 )
 
 // Codex is the Codex CLI adapter. Its lifecycle hooks register the session,
-// mark turns busy and idle, and hand waiting messages back through Stop's
+// mark turns busy and idle, report a permission prompt as asking and the tool
+// that follows it as resumed, and hand waiting messages back through Stop's
 // block decision. An idle session accepts a message through `codex queue`,
 // which needs the thread's full session id: Codex rejects the short id, so the
 // session-start hook records the UUID as the push endpoint.
@@ -94,6 +95,11 @@ func (c *Codex) HookSettings() (skill.Hooks, error) {
 			{Event: "Stop", Command: codexHookCommandPrefix + " turn-end --hold"},
 			{Event: "Interrupt", Command: codexHookCommandPrefix + " interrupt"},
 			{Event: "SessionEnd", Command: codexHookCommandPrefix + " session-end"},
+			// PermissionRequest runs before Codex asks for approval, including while
+			// its automatic review runs; PostToolUse runs once per tool call after
+			// an approved tool ends. No matcher matches every tool.
+			{Event: "PermissionRequest", Command: codexHookCommandPrefix + " asking"},
+			{Event: "PostToolUse", Command: codexHookCommandPrefix + " resumed"},
 		},
 	}, nil
 }
@@ -115,6 +121,17 @@ func (c *Codex) PrepareHook(req HookRequest) (HookPlan, error) {
 	_ = json.Unmarshal(input, &in)
 
 	threadID := strings.TrimSpace(in.SessionID)
+	if req.Event == "asking" || req.Event == "resumed" {
+		// Both observe a prompt inside the turn: they never register a session
+		// and stay silent so a failed observation cannot block Codex.
+		plan := HookPlan{Event: req.Event, ThreadID: threadID, Silent: true}
+		if id := shortSessionID(strings.ToLower(threadID), idTail); addr.ValidID(id) {
+			plan.AgentID = id
+		} else {
+			plan.Ignore = true
+		}
+		return plan, nil
+	}
 	plan := HookPlan{
 		Event:      req.Event,
 		ThreadID:   threadID,

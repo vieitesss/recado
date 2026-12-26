@@ -100,7 +100,7 @@ tells each one which `recado` line to report back with.
 | Antigravity (`agy`) | yes | yes | woken while idle via `agentapi send-message`; otherwise delivered at `Stop` |
 | Pi ≥ 1.2.0 | yes | yes | queued after the running tool calls |
 | OpenCode ≥ 2.0.0 | yes | yes | queued while busy |
-| Codex ≥ 0.150.0 | yes | yes | woken while idle via `codex queue`; otherwise delivered at `Stop`; `SessionEnd` marks a session gone and returns queued messages to `stored` for its next turn; trust recado's hooks once in Codex (`/hooks`) |
+| Codex ≥ 0.150.0 | yes | yes | woken while idle via `codex queue`; otherwise delivered at `Stop`; a permission prompt shows as `asking` until `Stop`, `Interrupt` or the next tool's `PostToolUse`; `SessionEnd` marks a session gone and returns queued messages to `stored` for its next turn; trust recado's hooks once in Codex (`/hooks`) |
 
 Any other program can send: `recado send` is a shell command.
 

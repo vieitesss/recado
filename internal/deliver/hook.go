@@ -44,7 +44,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		return nil
 	}
 	if plan.Event == "asking" || plan.Event == "resumed" {
-		if err := s.changePromptState(agent.ID, plan.Event); err != nil {
+		if err := s.changePromptState(agent.ID, plan.Event, plan.ThreadID); err != nil {
 			return err
 		}
 		return writeHookResponse(plan, out, drainResult{}, json, standard)
