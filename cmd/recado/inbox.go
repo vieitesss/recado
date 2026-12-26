@@ -109,14 +109,15 @@ func (a *app) newAgentsCmd() *cobra.Command {
 		all        bool
 	)
 	cmd := &cobra.Command{
-		Use:   "agents [--all] [--state busy|idle] [--machine NAME] [--rex-session NAME]",
+		Use:   "agents [--all] [--state busy|asking|idle] [--machine NAME] [--rex-session NAME]",
 		Short: "List registered agents",
 		Long: `List the agents whose session is live; --all also lists those whose session
 is gone.
 
-A live agent's state is busy or idle, as its harness last reported; - when it
-has not reported yet. A gone agent has no state. --state busy|idle keeps the
-live agents in that state.
+A live agent's state is busy, asking or idle, as its harness last reported; -
+when it has not reported yet. Asking means the agent waits at a prompt only
+its owner can answer. A gone agent has no state. --state busy|asking|idle
+keeps the live agents in that state.
 
 Each entry shows the readable name it registered with: the repository or
 work-tree base, and, when other live agents share it, a short suffix of the
@@ -135,7 +136,7 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			if state != "" && !store.AgentState(state).Valid() {
-				return usagef("unknown --state %q: want busy or idle", state)
+				return usagef("unknown --state %q: want busy, asking or idle", state)
 			}
 			lister := agents.Lister{Root: a.Root, Machines: a.Machines, Rex: a.rex}
 			list, damaged, err := lister.List(machine, all)
@@ -166,7 +167,7 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 		}),
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "also list agents whose session is gone")
-	cmd.Flags().StringVar(&state, "state", "", "only live agents in this state: busy or idle")
+	cmd.Flags().StringVar(&state, "state", "", "only live agents in this state: busy, asking or idle")
 	cmd.Flags().StringVar(&machine, "machine", "", "list this machine's agents (default: local)")
 	cmd.Flags().StringVar(&rexSession, "rex-session", "", "only agents in this Rex session (id or label)")
 	return cmd

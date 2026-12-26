@@ -817,7 +817,7 @@ func TestSkillManagesThePiExtension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), `// recado-shim: "8"`+"\n") {
+	if !strings.HasPrefix(string(data), `// recado-shim: "9"`+"\n") {
 		t.Errorf("the installed extension is not version-stamped: %q", string(data[:40]))
 	}
 	if out := mustExec(t, a, "", "skill", "status"); !strings.Contains(lineWith(out, shimPath), "current") {
@@ -872,7 +872,7 @@ func TestSkillManagesTheOpenCodePlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), `// recado-shim: "12"`+"\n") {
+	if !strings.HasPrefix(string(data), `// recado-shim: "13"`+"\n") {
 		t.Errorf("the installed plugin is not version-stamped: %q", string(data[:40]))
 	}
 	if out := mustExec(t, a, "", "skill", "status"); !strings.Contains(lineWith(out, pluginPath), "current") {
@@ -1208,6 +1208,7 @@ func TestAgentsListLiveOnlyUnlessAll(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	writeAgent(t, a, "idle-1", fmt.Sprintf(`{"harness":"fake","pid":%d,"state":"idle"}`, os.Getpid()))
 	writeAgent(t, a, "busy-1", fmt.Sprintf(`{"harness":"fake","pid":%d,"state":"busy"}`, os.Getpid()))
+	writeAgent(t, a, "asking-1", fmt.Sprintf(`{"harness":"fake","pid":%d,"state":"asking"}`, os.Getpid()))
 	writeAgent(t, a, "quiet-1", fmt.Sprintf(`{"harness":"fake","pid":%d}`, os.Getpid()))
 	writeAgent(t, a, "dead-1", fmt.Sprintf(`{"harness":"fake","pid":%d,"state":"busy"}`, deadPID))
 
@@ -1225,12 +1226,14 @@ func TestAgentsListLiveOnlyUnlessAll(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{nil, []string{"busy-1", "idle-1", "quiet-1"}},
-		{[]string{"--all"}, []string{"busy-1", "dead-1", "idle-1", "quiet-1"}},
+		{nil, []string{"asking-1", "busy-1", "idle-1", "quiet-1"}},
+		{[]string{"--all"}, []string{"asking-1", "busy-1", "dead-1", "idle-1", "quiet-1"}},
 		{[]string{"--state", "idle"}, []string{"idle-1"}},
 		{[]string{"--state", "idle", "--all"}, []string{"idle-1"}},
 		{[]string{"--state", "busy"}, []string{"busy-1"}},
 		{[]string{"--state", "busy", "--all"}, []string{"busy-1"}},
+		{[]string{"--state", "asking"}, []string{"asking-1"}},
+		{[]string{"--state", "asking", "--all"}, []string{"asking-1"}},
 	} {
 		if got := ids(tc.args...); !slices.Equal(got, tc.want) {
 			t.Errorf("agents %v = %v, want %v", tc.args, got, tc.want)
@@ -1252,7 +1255,7 @@ func TestAgentsListLiveOnlyUnlessAll(t *testing.T) {
 
 	for _, bad := range []string{"gone", "live", "unknown"} {
 		_, err := exec(t, a, "", "agents", "--state", bad)
-		if exitCode(err) != 2 || !strings.Contains(err.Error(), "busy or idle") {
+		if exitCode(err) != 2 || !strings.Contains(err.Error(), "busy, asking or idle") {
 			t.Errorf("agents --state %s: exit %d: %v", bad, exitCode(err), err)
 		}
 	}

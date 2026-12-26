@@ -25,7 +25,7 @@ recado reply 7k2q "Reuse the session helper."
   `sb` or `sb-f4`. A bare id or name is on this machine. Addresses look like
   `recado://<machine>/<agent-id>`.
 - `recado agents` lists the agents whose session is live; `--all` adds the
-  gone ones and `--state idle` keeps the live agents that are idle.
+  gone ones and `--state busy|asking|idle` keeps the live agents in that state.
 - `recado agents --machine NAME` lists the agents on a configured machine;
   their addresses work in `TO`.
 - `text` may be `-` to read the body from stdin.
