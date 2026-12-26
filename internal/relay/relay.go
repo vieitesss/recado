@@ -575,6 +575,11 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 				if err := p.svc.Store.SyncStored(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return err
 				}
+				if file == p.base+".undeliverable" {
+					if err := deliverRecordedNotice(p.svc, failures, p.machine, p.base, env, p.now()); err != nil {
+						return err
+					}
+				}
 				return failures.clear(env.ID)
 			}
 			err = p.deliver(accepted, env)
