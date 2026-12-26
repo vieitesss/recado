@@ -453,6 +453,13 @@ type launch struct {
 
 func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, role, skillsText, brief, rexSession string, attachments []remote.PlacedAttachment, attachReport bool) (string, func(), bool, error) {
 	rec := l.rec
+	var removePrompt func()
+	keepPrompt := false
+	defer func() {
+		if removePrompt != nil && !keepPrompt {
+			removePrompt()
+		}
+	}()
 	release, err := state.LockLaunches(sigCtx)
 	if err != nil {
 		return "", nil, false, err
@@ -486,16 +493,11 @@ func (l *launch) openAndRecord(sigCtx context.Context, profile catalog.Profile, 
 	}
 	fmt.Fprintf(l.stderr, "[subagent] %s harness %s model %s effort %s\n", rec.Name, profile.Harness, profile.Model, profile.Effort)
 
-	promptPath, removePrompt, err := l.target.WritePrompt(workCtx, rec.Name, prompt)
+	promptPath, promptRemover, err := l.target.WritePrompt(workCtx, rec.Name, prompt)
 	if err != nil {
 		return "", nil, false, lockedWorkError(workCtx, rec.Host, workTimeout, err)
 	}
-	keepPrompt := false
-	defer func() {
-		if !keepPrompt {
-			removePrompt()
-		}
-	}()
+	removePrompt = promptRemover
 
 	launchCmd := slices.Concat(l.target.Shell(), []string{childScript, rec.Name, promptPath, rec.Caller}, agentCmd)
 	rec.Window, rec.Block, err = l.rexClient.WindowNew(workCtx, rec.Host, rexSession, rec.Name, rec.CWD, launchCmd)
