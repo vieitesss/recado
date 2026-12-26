@@ -148,13 +148,18 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("incomplete window state for %s", rec.Window)
 	}
 	if opts.after != "" {
-		known, err := recado.CompletionKnown(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
+		resolvedAfter, err := recado.ResolveCompletion(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
 		if err != nil {
-			return fmt.Errorf("wait: cannot check --after %s: %v", opts.after, err)
+			switch {
+			case errors.Is(err, recado.ErrNoMatchingCompletion):
+				return fmt.Errorf("wait: --after %s matches no completion from %s", opts.after, rec.Name)
+			case errors.Is(err, recado.ErrAmbiguousCompletion):
+				return fmt.Errorf("wait: --after %s matches more than one message", opts.after)
+			default:
+				return fmt.Errorf("wait: cannot check --after %s: %v", opts.after, err)
+			}
 		}
-		if !known {
-			return fmt.Errorf("wait: --after %s matches no completion from %s", opts.after, rec.Name)
-		}
+		opts.after = resolvedAfter
 	}
 
 	pollInterval := time.Duration(util.EnvInt("SUBAGENT_WAIT_POLL_MS", 2000, 0)) * time.Millisecond
@@ -223,9 +228,13 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			if obs.ErrorLine != "" {
 				obs.ErrorImmediate = wait.IsQuotaDialogLine(obs.ErrorLine)
 				if !obs.ErrorImmediate {
-					agentState, registered := recado.AgentState(ctx, rec.Name, rec.Host)
-					obs.ErrorAgentRegistered = registered
-					obs.ErrorAgentBusy = registered && agentState == "busy"
+					agentState, registered, stateErr := recado.AgentStateChecked(ctx, rec.Name, rec.Host)
+					if stateErr != nil {
+						obs.ErrorAgentQueryFailed = true
+					} else if registered {
+						obs.ErrorAgentRegistered = true
+						obs.ErrorAgentBusy = agentState == "busy"
+					}
 				}
 			}
 			if watchWorktree && now.Sub(lastStallWalk) >= stallCheckInterval {
@@ -234,16 +243,16 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				obs.LastWorktreeFingerprint = wait.WorktreeFingerprint(ctx, rec.CWD)
 			}
 		} else {
-			if quotaLine := wait.QuotaDialogLine(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines)); quotaLine != "" {
-				obs.ErrorLine = quotaLine
-				obs.ErrorImmediate = true
+			if opts.after != "" {
+				obs.Message, obs.Complete = recado.CompletedAfter(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
 			} else {
-				if opts.after != "" {
-					obs.Message, obs.Complete = recado.CompletedAfter(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
-				} else {
-					obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
-				}
-				if !obs.Complete && obs.Process != rex.StatusExited {
+				obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
+			}
+			if !obs.Complete {
+				if quotaLine := wait.QuotaDialogLine(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines)); quotaLine != "" {
+					obs.ErrorLine = quotaLine
+					obs.ErrorImmediate = true
+				} else if obs.Process != rex.StatusExited {
 					obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
 				}
 			}

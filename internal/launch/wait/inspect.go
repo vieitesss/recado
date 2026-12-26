@@ -17,22 +17,54 @@ import (
 // HarnessErrorLines is the number of trailing screen lines inspected for harness errors.
 const HarnessErrorLines = 20
 
+// quotaDialogOptionLines is how many lines after the quota title may hold the upgrade option.
+const quotaDialogOptionLines = 5
+
 var harnessErrorPattern = regexp.MustCompile(
-	`(?i)^[[:space:]]*(quota (has been exceeded|exceeded|exhausted)|quota limit reached([[:space:]]|$)|do you trust (this folder|the files in this folder)|error: no api key found for (the selected model|[a-z0-9][a-z0-9._-]*)\.\s*$|(error|api error)[: ].*(quota|rate.?limit|usage limit|insufficient_quota|overloaded|network error|fetch failed|econnreset|etimedout|server error|service unavailable|invalid api key|unauthori[sz]ed|forbidden))`,
+	`(?i)^[[:space:]]*(quota (has been exceeded|exceeded|exhausted)|do you trust (this folder|the files in this folder)|error: no api key found for (the selected model|[a-z0-9][a-z0-9._-]*)\.\s*$|(error|api error)[: ].*(quota|rate.?limit|usage limit|insufficient_quota|overloaded|network error|fetch failed|econnreset|etimedout|server error|service unavailable|invalid api key|unauthori[sz]ed|forbidden))`,
 )
 
 var quotaDialogPattern = regexp.MustCompile(`(?i)^[[:space:]]*quota limit reached([[:space:]]|$)`)
+var quotaUpgradePattern = regexp.MustCompile(`(?i)^[[:space:]]*>[[:space:]]*upgrade to([[:space:]]|$)`)
 
 // HarnessErrorLine returns the first matching harness error line within the last
 // HarnessErrorLines lines of screenText, or empty string when none matches.
 func HarnessErrorLine(screenText string) string {
-	return firstMatchingLine(screenText, harnessErrorPattern)
+	lines := lastHarnessLines(screenText)
+	for i, line := range lines {
+		if harnessErrorPattern.MatchString(line) || quotaDialogAt(lines, i) {
+			return line
+		}
+	}
+	return ""
 }
 
 // QuotaDialogLine returns the Antigravity quota dialog title within the last
-// HarnessErrorLines lines of screenText, or empty string when none matches.
+// HarnessErrorLines lines of screenText when followed by its upgrade option.
 func QuotaDialogLine(screenText string) string {
-	return firstMatchingLine(screenText, quotaDialogPattern)
+	lines := lastHarnessLines(screenText)
+	for i, line := range lines {
+		if quotaDialogAt(lines, i) {
+			return line
+		}
+	}
+	return ""
+}
+
+func quotaDialogAt(lines []string, i int) bool {
+	if !quotaDialogPattern.MatchString(lines[i]) {
+		return false
+	}
+	end := i + 1 + quotaDialogOptionLines
+	if end > len(lines) {
+		end = len(lines)
+	}
+	for j := i + 1; j < end; j++ {
+		if quotaUpgradePattern.MatchString(lines[j]) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsQuotaDialogLine reports whether line is the Antigravity quota dialog title.
@@ -40,22 +72,19 @@ func IsQuotaDialogLine(line string) bool {
 	return quotaDialogPattern.MatchString(strings.TrimRight(line, "\r"))
 }
 
-func firstMatchingLine(screenText string, pattern *regexp.Regexp) string {
+func lastHarnessLines(screenText string) []string {
 	trimmed := strings.TrimRight(screenText, "\n")
 	if trimmed == "" {
-		return ""
+		return nil
 	}
 	lines := strings.Split(trimmed, "\n")
 	if len(lines) > HarnessErrorLines {
 		lines = lines[len(lines)-HarnessErrorLines:]
 	}
-	for _, line := range lines {
-		line = strings.TrimRight(line, "\r")
-		if pattern.MatchString(line) {
-			return line
-		}
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], "\r")
 	}
-	return ""
+	return lines
 }
 
 // EnvProblems counts non-empty problem lines under the "## Environment problems"

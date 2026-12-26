@@ -58,6 +58,7 @@ func WhoamiUpstream(ctx context.Context) (string, error) {
 type inboxMessage struct {
 	Short    string `json:"short"`
 	Envelope struct {
+		ID   string `json:"id"`
 		From string `json:"from"`
 		Kind string `json:"kind"`
 		Meta struct {
@@ -91,27 +92,65 @@ func Completed(ctx context.Context, caller, name, report string) (string, bool) 
 }
 
 // CompletedAfter returns the latest completion for name after the completion
-// with short id after. It reports false until a later completion arrives.
-func CompletedAfter(ctx context.Context, caller, name, report, after string) (string, bool) {
+// with full envelope id afterID. It reports false until a later completion arrives.
+func CompletedAfter(ctx context.Context, caller, name, report, afterID string) (string, bool) {
 	out, err := inboxOutput(ctx, caller)
 	if err != nil {
 		return "", false
 	}
-	id, matched, found := inboxCompleteAfter(out, name, report, after)
+	id, matched, found := inboxCompleteAfter(out, name, report, afterID)
 	if !found {
 		return "", false
 	}
 	return id, matched
 }
 
-// CompletionKnown reports whether after is a completion short id from name.
-func CompletionKnown(ctx context.Context, caller, name, report, after string) (bool, error) {
+var (
+	// ErrNoMatchingCompletion reports that no completion from the Subagent matches the reference.
+	ErrNoMatchingCompletion = errors.New("no matching completion")
+	// ErrAmbiguousCompletion reports that the reference suffix matches more than one message in the mailbox.
+	ErrAmbiguousCompletion = errors.New("ambiguous message id")
+)
+
+// ResolveCompletion resolves query, a unique envelope id suffix, to the full
+// envelope id of a completion from name for report.
+func ResolveCompletion(ctx context.Context, caller, name, report, query string) (string, error) {
 	out, err := inboxOutput(ctx, caller)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	_, _, found := inboxCompleteAfter(out, name, report, after)
-	return found, nil
+	var resp inboxResponse
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return "", fmt.Errorf("cannot read recado inbox output: %v", err)
+	}
+	needle := strings.ToLower(strings.TrimSpace(query))
+	if needle == "" {
+		return "", ErrNoMatchingCompletion
+	}
+	var found []inboxMessage
+	for _, msg := range resp.Messages {
+		if strings.HasSuffix(strings.ToLower(messageFullID(msg)), needle) {
+			found = append(found, msg)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return "", ErrNoMatchingCompletion
+	case 1:
+		if !found[0].isCompletionFor(name, report) {
+			return "", ErrNoMatchingCompletion
+		}
+		return messageFullID(found[0]), nil
+	default:
+		return "", ErrAmbiguousCompletion
+	}
+}
+
+func messageFullID(msg inboxMessage) string {
+	if msg.Envelope.ID != "" {
+		return msg.Envelope.ID
+	}
+	return msg.Short
 }
 
 func inboxOutput(ctx context.Context, caller string) ([]byte, error) {
@@ -164,7 +203,7 @@ func inboxCompleteAfter(raw []byte, name, report, after string) (string, bool, b
 	}
 	anchor := -1
 	for i, msg := range resp.Messages {
-		if msg.isCompletionFor(name, report) && msg.Short == after {
+		if msg.isCompletionFor(name, report) && strings.EqualFold(messageFullID(msg), after) {
 			anchor = i
 			break
 		}
@@ -240,17 +279,49 @@ func Idle(ctx context.Context, name, host string) bool {
 	return agentIdle(out, name)
 }
 
-// AgentState checks `recado agents --json` for name's state and whether it is registered.
-func AgentState(ctx context.Context, name, host string) (string, bool) {
+// AgentStateChecked checks `recado agents --json` for name's state and reports
+// query failures separately from a successful listing without name.
+func AgentStateChecked(ctx context.Context, name, host string) (string, bool, error) {
 	args := []string{"agents", "--json"}
 	if host != "" && host != "local" {
 		args = append(args, "--machine", host)
 	}
-	out, err := exec.CommandContext(ctx, "recado", args...).Output()
-	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+	cmd := exec.CommandContext(ctx, "recado", args...)
+	cmd.WaitDelay = 200 * time.Millisecond
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
+	}
+	if err != nil {
+		detail := err.Error()
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(bytes.TrimSpace(exitErr.Stderr)) > 0 {
+			detail = util.FirstNonEmptyLine(string(exitErr.Stderr))
+		}
+		return "", false, fmt.Errorf("recado agents failed: %s", detail)
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return "", false, errors.New("recado agents returned no output")
+	}
+	var resp agentsResponse
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return "", false, fmt.Errorf("cannot read recado agents output: %v", err)
+	}
+	for _, a := range resp.Agents {
+		if a.Name == name || a.ID == name || a.Address == name || strings.HasSuffix(a.Address, "/"+name) {
+			return a.State, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// AgentState checks `recado agents --json` for name's state and whether it is registered.
+func AgentState(ctx context.Context, name, host string) (string, bool) {
+	state, found, err := AgentStateChecked(ctx, name, host)
+	if err != nil {
 		return "", false
 	}
-	return agentState(out, name)
+	return state, found
 }
 
 func agentState(raw []byte, name string) (string, bool) {

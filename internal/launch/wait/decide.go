@@ -30,6 +30,7 @@ type Observation struct {
 	ErrorLine               string
 	ErrorImmediate          bool
 	ErrorAgentRegistered    bool
+	ErrorAgentQueryFailed   bool
 	ErrorAgentBusy          bool
 	WorktreeChecked         bool
 	LastWorktreeFingerprint uint64
@@ -71,7 +72,7 @@ func Decide(now time.Time, obs Observation, st State, cfg Config) (Decision, Sta
 	}
 	if obs.ErrorLine == "" || obs.ReportPresent {
 		next.ErrorSince = time.Time{}
-	} else if !obs.ErrorAgentRegistered {
+	} else if !obs.ErrorAgentRegistered && !obs.ErrorAgentQueryFailed {
 		next.ErrorSince = time.Time{}
 		return Decision{Done: true, Reason: "harness-error", Line: obs.ErrorLine}, next
 	} else if obs.ErrorAgentBusy {
