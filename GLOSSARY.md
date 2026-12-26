@@ -39,13 +39,14 @@ A gone agent whose registry entry was moved aside. It keeps its **Address** and
 _Avoid_: deleted, expired
 
 **State**:
-What a live agent's harness last reported: busy while a turn runs, idle
-between turns. A gone agent has no state.
+What a live agent's harness last reported: busy while a turn runs, asking while
+a turn is stopped at a prompt for its owner, idle between turns. Not every
+harness reports asking; there the agent stays busy. A gone agent has no state.
 _Avoid_: status (for liveness)
 
 **Waiting**:
-A live, idle agent that needs its owner to act next: it isn't a Subagent, and
-none of its Subagents is busy.
+A live agent that needs its owner to act next. An asking agent always is, and an
+idle one is when it isn't a Subagent and none of its Subagents is busy or asking.
 _Avoid_: idle (a Subagent can be idle without waiting), blocked
 
 **Harness**:
