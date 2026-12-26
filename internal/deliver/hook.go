@@ -181,13 +181,19 @@ func (s *Service) endSession(agent store.Agent, plan harness.HookPlan) error {
 	if !old.Live() && !old.KnownGone() {
 		return nil
 	}
+	// Return queued messages before retiring the entry. If the write fails or
+	// the hook is killed in between, the entry stays live, as before, rather
+	// than a retired thread reviving with its messages marked read.
+	if err := s.Store.ReleaseQueued(agent.ID); err != nil {
+		return err
+	}
 	if !old.Retired {
 		old.Retired = true
 		if err := s.Store.Rewrite(old); err != nil {
 			return err
 		}
 	}
-	return s.Store.ReleaseQueued(agent.ID)
+	return nil
 }
 
 type hookDecision struct {
