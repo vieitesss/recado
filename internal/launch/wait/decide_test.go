@@ -36,6 +36,18 @@ func TestDecideHarnessErrorGrace(t *testing.T) {
 		}
 	})
 
+	t.Run("immediate quota error ignores busy state and grace", func(t *testing.T) {
+		quota := obs
+		quota.ErrorLine = "Quota limit reached  (Google AI Pro)"
+		quota.ErrorImmediate = true
+		quota.ErrorAgentRegistered = true
+		quota.ErrorAgentBusy = true
+		dec, _ := Decide(base, quota, State{}, cfg)
+		if !dec.Done || dec.Reason != "harness-error" || dec.Line != quota.ErrorLine {
+			t.Fatalf("Decide = %+v, want immediate harness-error", dec)
+		}
+	})
+
 	t.Run("busy agent resets the grace and delays the error", func(t *testing.T) {
 		registered := obs
 		registered.ErrorAgentRegistered = true

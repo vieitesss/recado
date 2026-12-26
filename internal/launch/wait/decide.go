@@ -28,6 +28,7 @@ type Observation struct {
 	Process                 rex.AliveStatus
 	AgentIdle               bool
 	ErrorLine               string
+	ErrorImmediate          bool
 	ErrorAgentRegistered    bool
 	ErrorAgentBusy          bool
 	WorktreeChecked         bool
@@ -64,6 +65,10 @@ func Decide(now time.Time, obs Observation, st State, cfg Config) (Decision, Sta
 		next.RexUnreachableSince = time.Time{}
 	}
 
+	if obs.ErrorLine != "" && obs.ErrorImmediate {
+		next.ErrorSince = time.Time{}
+		return Decision{Done: true, Reason: "harness-error", Line: obs.ErrorLine}, next
+	}
 	if obs.ErrorLine == "" || obs.ReportPresent {
 		next.ErrorSince = time.Time{}
 	} else if !obs.ErrorAgentRegistered {

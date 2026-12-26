@@ -199,9 +199,12 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		if !obs.ReportPresent {
 			obs.ErrorLine = wait.HarnessErrorLine(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines))
 			if obs.ErrorLine != "" {
-				agentState, registered := recado.AgentState(ctx, rec.Name, rec.Host)
-				obs.ErrorAgentRegistered = registered
-				obs.ErrorAgentBusy = registered && agentState == "busy"
+				obs.ErrorImmediate = wait.IsQuotaDialogLine(obs.ErrorLine)
+				if !obs.ErrorImmediate {
+					agentState, registered := recado.AgentState(ctx, rec.Name, rec.Host)
+					obs.ErrorAgentRegistered = registered
+					obs.ErrorAgentBusy = registered && agentState == "busy"
+				}
 			}
 			if watchWorktree && now.Sub(lastStallWalk) >= stallCheckInterval {
 				lastStallWalk = now
@@ -209,9 +212,14 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				obs.LastWorktreeFingerprint = wait.WorktreeFingerprint(ctx, rec.CWD)
 			}
 		} else {
-			obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
-			if !obs.Complete && obs.Process != rex.StatusExited {
-				obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
+			if quotaLine := wait.QuotaDialogLine(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines)); quotaLine != "" {
+				obs.ErrorLine = quotaLine
+				obs.ErrorImmediate = true
+			} else {
+				obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
+				if !obs.Complete && obs.Process != rex.StatusExited {
+					obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
+				}
 			}
 		}
 

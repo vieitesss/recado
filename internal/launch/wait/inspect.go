@@ -18,12 +18,29 @@ import (
 const HarnessErrorLines = 20
 
 var harnessErrorPattern = regexp.MustCompile(
-	`(?i)^[[:space:]]*(quota (has been exceeded|exceeded|exhausted)|do you trust (this folder|the files in this folder)|error: no api key found for (the selected model|[a-z0-9][a-z0-9._-]*)\.\s*$|(error|api error)[: ].*(quota|rate.?limit|usage limit|insufficient_quota|overloaded|network error|fetch failed|econnreset|etimedout|server error|service unavailable|invalid api key|unauthori[sz]ed|forbidden))`,
+	`(?i)^[[:space:]]*(quota (has been exceeded|exceeded|exhausted)|quota limit reached([[:space:]]|$)|do you trust (this folder|the files in this folder)|error: no api key found for (the selected model|[a-z0-9][a-z0-9._-]*)\.\s*$|(error|api error)[: ].*(quota|rate.?limit|usage limit|insufficient_quota|overloaded|network error|fetch failed|econnreset|etimedout|server error|service unavailable|invalid api key|unauthori[sz]ed|forbidden))`,
 )
+
+var quotaDialogPattern = regexp.MustCompile(`(?i)^[[:space:]]*quota limit reached([[:space:]]|$)`)
 
 // HarnessErrorLine returns the first matching harness error line within the last
 // HarnessErrorLines lines of screenText, or empty string when none matches.
 func HarnessErrorLine(screenText string) string {
+	return firstMatchingLine(screenText, harnessErrorPattern)
+}
+
+// QuotaDialogLine returns the Antigravity quota dialog title within the last
+// HarnessErrorLines lines of screenText, or empty string when none matches.
+func QuotaDialogLine(screenText string) string {
+	return firstMatchingLine(screenText, quotaDialogPattern)
+}
+
+// IsQuotaDialogLine reports whether line is the Antigravity quota dialog title.
+func IsQuotaDialogLine(line string) bool {
+	return quotaDialogPattern.MatchString(strings.TrimRight(line, "\r"))
+}
+
+func firstMatchingLine(screenText string, pattern *regexp.Regexp) string {
 	trimmed := strings.TrimRight(screenText, "\n")
 	if trimmed == "" {
 		return ""
@@ -34,7 +51,7 @@ func HarnessErrorLine(screenText string) string {
 	}
 	for _, line := range lines {
 		line = strings.TrimRight(line, "\r")
-		if harnessErrorPattern.MatchString(line) {
+		if pattern.MatchString(line) {
 			return line
 		}
 	}
