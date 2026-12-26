@@ -63,9 +63,7 @@ func run(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool, forw
 		return nil, failure(machineName, err, stderr.String(), attachments)
 	}
 	if forward != nil {
-		if _, err := forward.Write(stderr.Bytes()); err != nil {
-			return nil, err
-		}
+		_, _ = forward.Write(stderr.Bytes())
 	}
 	return out, nil
 }

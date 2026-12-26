@@ -65,6 +65,23 @@ func TestFailuresClassifyTransportErrors(t *testing.T) {
 	}
 }
 
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestAgentsIgnoresWarningsThatCannotBeWritten(t *testing.T) {
+	client := remote.Client{
+		Machines: fakeRegistry(t, `printf 'warning: damaged entry\n' >&2; printf '{"agents":[]}'`),
+		Stderr:   brokenWriter{},
+	}
+	var got struct {
+		Agents []struct{} `json:"agents"`
+	}
+	if err := client.Agents("rpi", false, &got); err != nil {
+		t.Fatalf("Agents = %v, want success despite an unwritable warning", err)
+	}
+}
+
 func TestAgentsAsksForGoneAgentsOnlyWhenTold(t *testing.T) {
 	// The transport answers with the command it was asked to run.
 	client := remote.Client{Machines: fakeRegistry(t, `printf '{"command":"%s %s"}' "$0" "$*"`)}
