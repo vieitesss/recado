@@ -188,14 +188,14 @@ func replaceFile(path, line string) error {
 	return atomicfile.Write(path, []byte(line+"\n"), store.FileMode)
 }
 
-// Run holds the instance lock and reconnects until the outbox is caught up and
-// none of this machine's recorded senders is live.
 // senderCheckInterval is how often an open connection checks whether a Sender
 // is still live. Tests set it shorter.
 var senderCheckInterval = 30 * time.Second
 
 var errRelayStopping = errors.New("relay stopping for no live sender")
 
+// Run holds the instance lock and reconnects until the outbox is caught up and
+// none of this machine's recorded senders is live.
 func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stopSignals()
