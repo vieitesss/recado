@@ -339,12 +339,23 @@ switch (scenario) {
 		const busyAfterEnd = state();
 		await fire("ui_prompt_start", ctx);
 		const asking = state();
+		await fire("ui_prompt_start", ctx);
+		const nestedAsking = state();
+		await fire("ui_prompt_end", ctx);
+		const afterInner = state();
 		await fire("ui_prompt_end", ctx);
 		const resumed = state();
+		await fire("ui_prompt_start", ctx);
+		await fire("agent_start", ctx);
+		const restartedBusy = state();
+		await fire("ui_prompt_start", ctx);
+		const restartedAsking = state();
+		await fire("ui_prompt_end", ctx);
+		const restartedResumed = state();
 		await fire("agent_end", ctx);
 		const ended = state();
 		await fire("session_shutdown", ctx);
-		result({ idle, idleAfterPrompt, busy, busyAfterEnd, asking, resumed, ended });
+		result({ idle, idleAfterPrompt, busy, busyAfterEnd, asking, nestedAsking, afterInner, resumed, restartedBusy, restartedAsking, restartedResumed, ended });
 		break;
 	}
 	case "timeout": {
@@ -805,7 +816,9 @@ func TestPiExtensionPromptEventsSetAndClearAskingDuringARun(t *testing.T) {
 	}, 15*time.Second)
 	for key, want := range map[string]string{
 		"idle": "", "idleAfterPrompt": "", "busy": "busy",
-		"busyAfterEnd": "busy", "asking": "asking", "resumed": "busy", "ended": "idle",
+		"busyAfterEnd": "busy", "asking": "asking", "nestedAsking": "asking",
+		"afterInner": "asking", "resumed": "busy", "restartedBusy": "busy",
+		"restartedAsking": "asking", "restartedResumed": "busy", "ended": "idle",
 	} {
 		if got[key] != want {
 			t.Errorf("%s = %v, want %s (all: %v)", key, got[key], want, got)
