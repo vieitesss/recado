@@ -104,7 +104,7 @@ JSON `reason` it prints:
 
 For the Antigravity `Quota limit reached` dialog, `wait` ends at once even if
 `recado agents` reports the Subagent busy. Once quota is back, dismiss it with
-`rex send-key -b BLOCK escape`; never press Enter, because Enter picks the
+`rex [-S MACHINE] send-key -b BLOCK escape`; never press Enter, because Enter picks the
 paid upgrade. Then type a line in its terminal: `recado send` messages
 do not reach it there.
 
