@@ -661,3 +661,86 @@ func TestClaudePromptNotificationsAskAndToolUseResumes(t *testing.T) {
 		t.Errorf("state after ignored events = %q, want idle", got.State)
 	}
 }
+
+func TestClaudePromptStateHooksStaySilentWhenStateFails(t *testing.T) {
+	start := `{` + claudeSession + `,"hook_event_name":"SessionStart","source":"startup"}`
+	prompt := `{` + claudeSession + `,"hook_event_name":"UserPromptSubmit","prompt":"hello"}`
+	notification := `{` + claudeSession + `,"hook_event_name":"Notification","notification_type":"permission_prompt"}`
+	postTool := `{` + claudeSession + `,"hook_event_name":"PostToolUse","tool_name":"Bash"}`
+	stop := `{` + claudeSession + `,"hook_event_name":"Stop"}`
+	setup := func(t *testing.T) *app {
+		t.Helper()
+		a := newClaudeApp(t)
+		t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+		t.Setenv("RECADO_ADDR", "")
+		mustExec(t, a, start, "hook", "claude", "session-start")
+		mustExec(t, a, prompt, "hook", "claude", "turn-start")
+		return a
+	}
+
+	t.Run("read-only state directory", func(t *testing.T) {
+		a := setup(t)
+		readOnly := func(on bool) {
+			t.Helper()
+			dirMode, fileMode := os.FileMode(0o700), os.FileMode(0o600)
+			if on {
+				dirMode, fileMode = 0o500, 0o400
+			}
+			if err := setTreeModes(a.Root, dirMode, fileMode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { _ = setTreeModes(a.Root, 0o700, 0o600) })
+
+		readOnly(true)
+		if out, err := exec(t, a, notification, "hook", "claude", "asking"); err != nil || out != "" {
+			t.Fatalf("asking on a read-only state dir = %q, %v; want exit 0 and no output", out, err)
+		}
+		readOnly(false)
+		if got := claudeEntry(t, a, "01a177db").State; got != store.AgentBusy {
+			t.Errorf("state after failed asking = %q, want busy", got)
+		}
+
+		mustExec(t, a, notification, "hook", "claude", "asking")
+		if got := claudeEntry(t, a, "01a177db").State; got != store.AgentAsking {
+			t.Fatalf("state before resumed = %q, want asking", got)
+		}
+		readOnly(true)
+		if out, err := exec(t, a, postTool, "hook", "claude", "resumed"); err != nil || out != "" {
+			t.Fatalf("resumed on a read-only state dir = %q, %v; want exit 0 and no output", out, err)
+		}
+		readOnly(false)
+		if got := claudeEntry(t, a, "01a177db").State; got != store.AgentAsking {
+			t.Errorf("state after failed resumed = %q, want asking", got)
+		}
+
+		readOnly(true)
+		if _, err := exec(t, a, stop, "hook", "claude", "turn-end"); err == nil {
+			t.Errorf("turn-end on a read-only state dir succeeded, want its error reported")
+		}
+	})
+
+	t.Run("damaged entry", func(t *testing.T) {
+		a := setup(t)
+		if err := os.WriteFile(filepath.Join(a.Root, "agents", "01a177db.json"), []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range []string{"asking", "resumed"} {
+			if out, err := exec(t, a, notification, "hook", "claude", event); err != nil || out != "" {
+				t.Errorf("%s over a damaged entry = %q, %v; want exit 0 and no output", event, out, err)
+			}
+		}
+	})
+}
+
+func setTreeModes(root string, dirMode, fileMode os.FileMode) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return os.Chmod(path, dirMode)
+		}
+		return os.Chmod(path, fileMode)
+	})
+}
