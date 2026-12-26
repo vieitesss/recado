@@ -3,9 +3,11 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,6 +38,79 @@ func TestEachProcessKeepsItsOwnProcessStart(t *testing.T) {
 	}
 	if again := ProcessStartID(first); again != id {
 		t.Errorf("ProcessStartID = %q then %q for one process", id, again)
+	}
+}
+
+func TestProcessStartSurvivesExec(t *testing.T) {
+	cmd := exec.Command("sh", "-c", `printf ready; read line; exec sh -c 'printf done; exec sleep 60'`)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	ready := make([]byte, len("ready"))
+	if _, err := io.ReadFull(stdout, ready); err != nil || string(ready) != "ready" {
+		t.Fatalf("child said %q, %v before exec; want ready", ready, err)
+	}
+	pid := cmd.Process.Pid
+	before := ProcessStartID(pid)
+	if before == "" {
+		t.Fatal("no process start identifier before exec")
+	}
+	if _, err := io.WriteString(stdin, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	done := make([]byte, len("done"))
+	if _, err := io.ReadFull(stdout, done); err != nil || string(done) != "done" {
+		t.Fatalf("child said %q, %v after exec; want done", done, err)
+	}
+	if after := ProcessStartID(pid); after != before {
+		t.Errorf("ProcessStartID = %q after exec, want %q", after, before)
+	}
+}
+
+func TestProcessStartSurvivesAClockStep(t *testing.T) {
+	if os.Getenv("RECADO_TEST_CLOCK_STEP") != "1" {
+		t.Skip("set RECADO_TEST_CLOCK_STEP=1 to step the clock; it needs sudo -n date")
+	}
+	pid := startProcess(t)
+	before := ProcessStartID(pid)
+	if before == "" {
+		t.Fatal("no process start identifier")
+	}
+	out, err := exec.Command("date", "-u", "+%Y%m%d%H%M.%S").Output()
+	if err != nil {
+		t.Fatalf("read the clock: %v", err)
+	}
+	now := strings.TrimSpace(string(out))
+	defer func() {
+		if out, err := exec.Command("sudo", "-n", "date", "-u", now).CombinedOutput(); err != nil {
+			t.Errorf("restore the clock to %s: %v: %s", now, err, out)
+		}
+	}()
+	parsed, err := time.Parse("200601021504.05", now)
+	if err != nil {
+		t.Fatalf("parse the clock %q: %v", now, err)
+	}
+	ahead := parsed.Add(time.Hour).Format("200601021504.05")
+	if out, err := exec.Command("sudo", "-n", "date", "-u", ahead).CombinedOutput(); err != nil {
+		t.Fatalf("step the clock forward to %s: %v: %s", ahead, err, out)
+	}
+	if after := ProcessStartID(pid); after != before {
+		t.Errorf("ProcessStartID = %q after a clock step, want %q", after, before)
 	}
 }
 
