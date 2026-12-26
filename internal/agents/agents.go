@@ -89,6 +89,13 @@ func (l Lister) local(withGone bool) ([]Agent, []error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	shown := make([]store.Agent, 0, len(entries))
+	for _, e := range entries {
+		if withGone || e.Live() {
+			shown = append(shown, e)
+		}
+	}
+	entries = shown
 	rexSessions := l.Rex.rexSessions(entries)
 	list := make([]Agent, 0, len(entries))
 	for _, e := range entries {
