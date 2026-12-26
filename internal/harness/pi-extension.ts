@@ -181,11 +181,11 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("agent_start", (_event, ctx) => {
 		running = true;
-		return report(ctx, "turn-start");
+		return report(ctx, "turn-start", sock);
 	});
 	pi.on("agent_end", async (_event, ctx) => {
 		try {
-			await report(ctx, "turn-end");
+			await report(ctx, "turn-end", sock);
 		} finally {
 			running = false;
 		}

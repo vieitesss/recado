@@ -70,6 +70,10 @@ type HookPlan struct {
 	// entered the turn; otherwise only the queued messages it contains are
 	// read and the rest return to stored for a later drain.
 	TurnPrompt *string
+	// Process is the pid of the harness process this hook runs in, when the
+	// adapter can tell. Zero means untellable: delivery keeps its usual
+	// behavior.
+	Process int
 }
 
 // Hooks is the optional lifecycle contract for an adapter whose hook dialect

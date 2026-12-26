@@ -46,7 +46,7 @@ turn, because a turn-end hook runs inside the turn it would push into.`,
 			return err
 		}),
 	}
-	cmd.Flags().String("endpoint", "", "where the harness accepts pushed messages (session-start)")
+	cmd.Flags().String("endpoint", "", "where the harness accepts pushed messages")
 	cmd.Flags().BoolVar(&options.Store, "store", false, "keep what this event cannot hand over for the next turn end (session-start)")
 	cmd.Flags().BoolVar(&options.Hold, "hold", false, "return the waiting messages as the stop decision instead of pushing (turn-end)")
 	cmd.Flags().StringVar(&options.Model, "model", "", "model the harness is running (shims that report it)")
@@ -72,9 +72,12 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 	reg := a.registry(h, id)
 	reg.Model = req.Model
 	reg.LaunchedBy = (harness.Identity{Harnesses: a.Harnesses, Env: req.Env}).LaunchedBy(req.Launched)
-	if plan.Event == "session-start" {
-		if reg.Endpoint, err = cmd.Flags().GetString("endpoint"); err != nil {
-			return err
+	if reg.Endpoint, err = cmd.Flags().GetString("endpoint"); err != nil {
+		return err
+	}
+	if plan.Process == 0 {
+		if _, ok := h.(harness.Hooks); !ok {
+			plan.Process = reg.PID
 		}
 	}
 	// Delivery calls Configure only to register the agent, without its delivery lock.

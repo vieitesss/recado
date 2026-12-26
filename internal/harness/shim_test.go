@@ -54,6 +54,7 @@ func fakeRecado(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
 	script := `#!/bin/sh
+if [ -n "$ARGS_LOG" ]; then printf '%s\n' "$*" >> "$ARGS_LOG"; fi
 case "$FAKE_RECADO" in
 stored) printf '{"pushed":[],"pending":[{"text":"handed over by the hook"}]}\n' ;;
 turnend) if [ "$3" = "turn-end" ]; then printf '{"pushed":[],"pending":[{"text":"handed over at turn end"}]}\n'; else printf '{"pushed":[],"pending":[]}\n'; fi ;;
@@ -220,6 +221,15 @@ switch (scenario) {
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		await fire("session_shutdown", ctxFor("worker"));
 		result({ sends });
+		break;
+	}
+	case "turnEvents": {
+		const ctx = ctxFor("a-session");
+		await fire("session_start", ctx);
+		await fire("agent_start", ctx);
+		await fire("agent_end", ctx);
+		await fire("session_shutdown", ctx);
+		result({});
 		break;
 	}
 	case "dir": {

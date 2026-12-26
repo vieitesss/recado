@@ -139,13 +139,15 @@ func (a *Agy) PrepareHook(req HookRequest) (HookPlan, error) {
 	var in agyHookInput
 	_ = json.Unmarshal(input, &in)
 
+	pid := agyPID()
 	plan := HookPlan{
 		Event:      req.Event,
 		KeepStored: req.Event == "session-start" && req.Store,
-		Configure:  func(agent *store.Agent) error { return a.start(agent, in) },
+		Configure:  func(agent *store.Agent) error { return a.start(agent, in, pid) },
 		// Antigravity answers every hook with a JSON object and Stop
 		// continues the turn with the waiting messages.
 		Response: HookResponse{StopDecision: "continue", NonStop: "{}", EmptyStop: "{}"},
+		Process:  pid,
 	}
 	if id := shortSessionID(strings.TrimSpace(in.ConversationID), idHead); addr.ValidID(id) {
 		plan.AgentID = id
@@ -169,14 +171,15 @@ func (a *Agy) PrepareHook(req HookRequest) (HookPlan, error) {
 // agy session's run_command and point at that parent's language server. Leave
 // Endpoint and Token empty here; non-hook recado commands capture them via
 // SessionEndpoint.
-func (a *Agy) start(agent *store.Agent, in agyHookInput) error {
+func (a *Agy) start(agent *store.Agent, in agyHookInput, pid int) error {
 	if in.CWD != "" {
 		agent.CWD = in.CWD
 		agent.Name = store.DeriveName(in.CWD)
 	}
-	if pid := agyPID(); pid > 0 {
+	if pid > 0 {
 		agent.PID = pid
 	}
+	agent.Endpoint, agent.Token = "", ""
 	agent.State = store.AgentIdle
 	agent.StateTS = envelope.FormatTime(time.Now())
 	return nil

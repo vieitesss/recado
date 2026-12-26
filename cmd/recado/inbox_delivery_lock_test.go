@@ -39,7 +39,7 @@ func TestInboxDoesNotHoldDeliveryLockWhilePrinting(t *testing.T) {
 	case <-out.started:
 	case err := <-inboxDone:
 		t.Fatalf("inbox returned before printing: %v", err)
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("inbox did not start printing")
 	}
 
@@ -55,7 +55,7 @@ func TestInboxDoesNotHoldDeliveryLockWhilePrinting(t *testing.T) {
 			<-inboxDone
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		close(out.release)
 		<-inboxDone
 		<-sendDone

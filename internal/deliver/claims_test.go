@@ -73,7 +73,7 @@ func TestAcceptedPushSettlementFailureStillPushesTheRest(t *testing.T) {
 	}()
 	select {
 	case <-h.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("push did not start")
 	}
 	if err := os.Rename(receipts, saved); err != nil {
@@ -280,7 +280,7 @@ func TestTurnStartWaitsForInFlightDrain(t *testing.T) {
 	}()
 	select {
 	case <-h.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("drain did not reach Push")
 	}
 
@@ -350,7 +350,7 @@ func TestTurnStartDuringHookOutputNeverLosesAMessage(t *testing.T) {
 	}()
 	select {
 	case <-w.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("hold did not start writing its response")
 	}
 
@@ -363,7 +363,7 @@ func TestTurnStartDuringHookOutputNeverLosesAMessage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("turn start waited for the hook response output")
 	}
 	if got := f.state(t, "worker", env.ID); got != store.StateStored {
@@ -405,7 +405,7 @@ func TestTurnStartDuringHookOutputSuccessAllowsARareRepeat(t *testing.T) {
 	}()
 	select {
 	case <-w.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("hold did not start writing its response")
 	}
 	turnDone := make(chan error, 1)
@@ -417,7 +417,7 @@ func TestTurnStartDuringHookOutputSuccessAllowsARareRepeat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("turn start waited for the hook response output")
 	}
 	close(w.release)

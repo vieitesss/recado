@@ -332,6 +332,28 @@ const cases = {
 		result({ attempts: attempts.filter((p) => p.sessionID === "ses_a").length });
 	},
 
+	async deletedDuringRefusedPrompt() {
+		await emit("session.created", "ses_a");
+		const gate = hold("ses_a");
+		await emit("session.execution.succeeded", "ses_a");
+		await gate.entered;
+		await emit("session.execution.started", "ses_a");
+		await emit("session.deleted", "ses_a");
+		refused.add("ses_a");
+		gate.refuse();
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		const afterDelete = attempts.length;
+		await emit("session.created", "ses_a");
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		result({ afterDelete, afterRecreate: attempts.length });
+	},
+
+	async turnEvents() {
+		await emit("session.created", "ses_a");
+		await emit("session.execution.started", "ses_a");
+		await emit("session.execution.succeeded", "ses_a");
+		result({});
+	},
 	async sessionMoved() {
 		if (process.env.SESSION_MODEL) {
 			await recadoAs("ses_a", "hook", "opencode", "session-start", "--model", process.env.SESSION_MODEL);
@@ -561,6 +583,21 @@ func TestOpenCodeRetriesARefusedHandedOverMessageOncePerEvent(t *testing.T) {
 	}, 30*time.Second)
 	if got["attempts"] != 3.0 {
 		t.Errorf("prompt attempts = %v, want the refused one and one retry per event", got["attempts"])
+	}
+}
+
+func TestOpenCodeDeletesRetryCreditWithTheSession(t *testing.T) {
+	got := runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":      "deletedDuringRefusedPrompt",
+		"FAKE_RECADO":   "pending",
+		"PENDING_EVENT": "turn-end",
+		"PENDING":       `{"pushed":[],"pending":[{"id":"ID-H","text":"after delete"}]}`,
+	}, 30*time.Second)
+	if got["afterDelete"] != 1.0 {
+		t.Errorf("attempts after delete = %v, want 1", got["afterDelete"])
+	}
+	if got["afterRecreate"] != 2.0 {
+		t.Errorf("attempts after recreate = %v, want 2: one refused try and no credit from the deleted session", got["afterRecreate"])
 	}
 }
 

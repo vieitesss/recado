@@ -230,7 +230,7 @@ export default {
 
 		async function report(sessionID, event, data) {
 			await ensure(sessionID, data)
-			const pending = await hook(event, sessionID)
+			const pending = await hook(event, sessionID, sock)
 			if (pending === undefined) {
 				console.error(`recado: hook ${event} failed for ${sessionID}`)
 				return
@@ -346,7 +346,7 @@ export default {
 				for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
 					const sessionID = event?.data?.sessionID
 					if (!sessionID) continue
-					if (prompting === sessionID) retryCredits.set(sessionID, (retryCredits.get(sessionID) ?? 0) + 1)
+					if (event.type !== "session.deleted" && prompting === sessionID) retryCredits.set(sessionID, (retryCredits.get(sessionID) ?? 0) + 1)
 					switch (event.type) {
 						case "session.created":
 						case "session.inbox.enqueued":
@@ -376,6 +376,7 @@ export default {
 							}
 							blocked.delete(sessionID)
 							registered.delete(sessionID)
+							retryCredits.delete(sessionID)
 							dropShellCalls(sessionID)
 							void flush()
 							break
