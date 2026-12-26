@@ -290,7 +290,15 @@ func (b *switchbed) replacedRelay(old int) int {
 
 // startSetup starts the new binary's `skill setup` and returns a function that
 // waits for it to succeed and returns its output.
-func (b *switchbed) startSetup() (wait func() string) {
+func (b *switchbed) startSetup() func() string {
+	b.t.Helper()
+	_, wait := b.startSetupProcess()
+	return wait
+}
+
+// startSetupProcess is startSetup with the command, so a test can hold setup
+// at a chosen step.
+func (b *switchbed) startSetupProcess() (*osExec.Cmd, func() string) {
 	b.t.Helper()
 	cmd := osExec.Command(b.newBin, "skill", "setup")
 	cmd.Env = b.env
@@ -302,7 +310,7 @@ func (b *switchbed) startSetup() (wait func() string) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	b.t.Cleanup(func() { _ = cmd.Process.Kill() })
-	return func() string {
+	return cmd, func() string {
 		b.t.Helper()
 		select {
 		case err := <-done:
@@ -542,6 +550,27 @@ func continuedStatus(status unix.WaitStatus) bool {
 		(status&stoppedBits == stoppedBits && status>>8 == darwinSIGCONT)
 }
 
+// stoppedStatus reports whether status is a child stopped by SIGSTOP. Reading
+// it from the raw wait status works on Linux and macOS, whose SIGSTOP signals
+// differ.
+func stoppedStatus(status unix.WaitStatus) bool {
+	const stoppedBits = 0x7f
+	return status&stoppedBits == stoppedBits && syscall.Signal(status>>8) == syscall.SIGSTOP
+}
+
+// waitStopped waits until pid has stopped.
+func (b *switchbed) waitStopped(pid int) {
+	b.t.Helper()
+	b.waitFor("the setup process to stop", func() bool {
+		var status unix.WaitStatus
+		got, err := unix.Wait4(pid, &status, unix.WUNTRACED|unix.WNOHANG, nil)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		return got == pid && stoppedStatus(status)
+	})
+}
+
 func TestContinuedStatusReadsDarwinAndLinuxValues(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -559,6 +588,22 @@ func TestContinuedStatusReadsDarwinAndLinuxValues(t *testing.T) {
 				t.Fatalf("continuedStatus(%#x) = %t, want %t", tc.status, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestStoppedStatusRecognizesSIGSTOPOnly(t *testing.T) {
+	stopped := unix.WaitStatus(uint32(syscall.SIGSTOP)<<8 | 0x7f)
+	if !stoppedStatus(stopped) {
+		t.Errorf("stoppedStatus(SIGSTOP %#x) = false, want true", stopped)
+	}
+	for _, status := range []unix.WaitStatus{
+		0xffff,
+		unix.WaitStatus(uint32(syscall.SIGCONT)<<8 | 0x7f),
+		0x0000,
+	} {
+		if stoppedStatus(status) {
+			t.Errorf("stoppedStatus(%#x) = true, want false", status)
+		}
 	}
 }
 
@@ -825,6 +870,12 @@ func (b *switchbed) relayMidPush() (*osExec.Cmd, *slowPi) {
 func (b *switchbed) exit(cmd *osExec.Cmd, pi *slowPi) {
 	b.t.Helper()
 	b.waitFor("setup to look at the relay", func() bool { return wasFrozen(cmd.Process.Pid) })
+	b.kill(cmd, pi)
+}
+
+// kill ends the Relay's process group without waiting for setup to freeze it.
+func (b *switchbed) kill(cmd *osExec.Cmd, pi *slowPi) {
+	b.t.Helper()
 	pi.dropped.Store(true)
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
 		b.t.Fatal(err)
@@ -913,10 +964,24 @@ func TestSetupLeavesSuccessorToRun(t *testing.T) {
 	t.Run("after the old relay exits by itself", func(t *testing.T) {
 		b := newSwitchbed(t)
 		old, pi := b.relayMidPush()
-		setup := b.startSetup()
+		setupCmd, setup := b.startSetupProcess()
 		b.waitFor("setup to look at the relay", func() bool { return wasFrozen(old.Process.Pid) })
 		next := b.successor()
-		b.exit(old, pi)
+		// Hold setup between its polls while the old Relay exits, so the
+		// successor takes the instance lock before setup can see it free.
+		if err := syscall.Kill(setupCmd.Process.Pid, syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		b.waitStopped(setupCmd.Process.Pid)
+		t.Cleanup(func() { _ = syscall.Kill(setupCmd.Process.Pid, syscall.SIGCONT) })
+		b.kill(old, pi)
+		b.waitFor("the successor to hold the instance lock", func() bool {
+			pid := recordedPID(b.lockPath())
+			return pid != 0 && pid != old.Process.Pid && !relayLockFree(b.lockPath())
+		})
+		if err := syscall.Kill(setupCmd.Process.Pid, syscall.SIGCONT); err != nil {
+			t.Fatal(err)
+		}
 		check(t, b, setup, next)
 	})
 }
