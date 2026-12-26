@@ -15,4 +15,6 @@ Typing into a pane (what multiplexer-based tools do) needs no per-harness
 support, but it mixes with whatever the human is typing,
 lands mid-turn, and only proves the text was pasted, not read. The cost is that
 every receiving harness needs an adapter and a shim, so a harness without a way
-to start a turn from outside (Codex today) can send but not receive.
+to start a turn from outside could send but not receive. Codex was in that
+position until 0.149.0 ([0007](0007-codex-idle-only-push.md)); no supported
+harness is now.

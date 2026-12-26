@@ -109,7 +109,7 @@ func newRootCmd(a *app) *cobra.Command {
 		SilenceErrors: true,
 		Long: `Carry messages between coding agents, whichever harness (Claude Code, Pi,
 OpenCode, ...) and machine each runs on. A message arrives as the recipient's
-next turn.
+next turn, or, on a busy Pi, inside the running turn.
 
 State lives in $RECADO_STATE_DIR, else ${XDG_STATE_HOME:-~/.local/state}/recado.
 The caller's address is $RECADO_ADDR, else what the harness adapter detects.`,

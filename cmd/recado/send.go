@@ -59,7 +59,8 @@ func (a *app) newAskCmd() *cobra.Command {
 		Short: "Ask another agent a question",
 		Long: `Ask another agent a question as kind "question" and return.
 
-It does not block: end your turn and the answer arrives as your next turn.
+It does not block: end your turn and the answer arrives as your next turn, or,
+on a busy Pi, inside the running turn.
 
 Use --file PATH (repeatable) to attach files. The recipient sees an attached:
 <path> line for each; paths written in QUESTION are not attached. Up to 5 MB

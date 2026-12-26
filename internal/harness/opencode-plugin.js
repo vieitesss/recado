@@ -5,6 +5,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 const hookTimeout = 10_000
+const sessionLookupTimeout = 1_000
 const rememberedIDs = 1_000
 
 function stateDir() {
@@ -42,10 +43,14 @@ export default {
 		const sessions = new Map()
 		const owners = new Map()
 		const registered = new Set()
+		const directories = new Map()
 		const queued = []
+		const blocked = new Set()
+		const retryCredits = new Map()
 		const submitted = new Map()
 		const shellCalls = []
 		let flushing = false
+		let prompting = ""
 		let sock = ""
 		let server
 		let stopped = false
@@ -60,9 +65,11 @@ export default {
 			return agent
 		}
 
-		function hook(event, sessionID, endpoint) {
+		function hook(event, sessionID, endpoint, cwd, moved) {
 			const args = ["hook", "opencode", event, "--json"]
 			if (endpoint) args.push("--endpoint", endpoint)
+			if (event === "session-start" && cwd) args.push("--cwd", cwd)
+			if (event === "session-start" && moved) args.push("--moved")
 			const agent = agentFor(sessionID)
 			if (agent === launcherID()) args.push("--launched")
 			const env = { ...process.env, RECADO_HARNESS: "opencode", RECADO_ADDR: agent }
@@ -78,6 +85,34 @@ export default {
 					}
 				})
 			})
+		}
+
+		function directoryIn(data) {
+			const directory = data?.location?.directory ?? data?.session?.location?.directory ?? data?.directory
+			return typeof directory === "string" ? directory : ""
+		}
+
+		async function locate(sessionID, data, refresh = false) {
+			let directory = directoryIn(data) || (refresh ? "" : directories.get(sessionID)) || ""
+			if (!directory) {
+				let timer
+				try {
+					const session = await Promise.race([
+						Promise.resolve().then(() => ctx.session?.get?.({ sessionID })),
+						new Promise((resolve) => {
+							timer = setTimeout(() => resolve(undefined), sessionLookupTimeout)
+							timer.unref?.()
+						}),
+					])
+					directory = session?.location?.directory ?? session?.data?.location?.directory ?? ""
+				} catch {
+					directory = ""
+				} finally {
+					clearTimeout(timer)
+				}
+			}
+			if (typeof directory === "string" && directory) directories.set(sessionID, directory)
+			return typeof directory === "string" ? directory : ""
 		}
 
 		function dropShellCalls(sessionID) {
@@ -110,35 +145,63 @@ export default {
 			for (const reply of msg.replies.splice(0)) reply(ok, err)
 		}
 
+		function unblock(sessionID) {
+			blocked.delete(sessionID)
+			const agent = owners.get(sessionID)
+			if (agent) blocked.delete(agent)
+		}
+
 		async function flush() {
 			if (flushing) return
 			flushing = true
 			try {
-				while (queued.length > 0) {
-					const msg = queued[0]
-					const sessionID = sessions.get(msg.agent)
-					if (!sessionID) {
-						queued.shift()
-						answer(msg, false, `no OpenCode session for agent ${msg.agent}`)
-						console.error(`recado: no OpenCode session for agent ${msg.agent}; returning its message`)
-						continue
+				for (;;) {
+					for (let i = queued.length - 1; i >= 0; i--) {
+						const msg = queued[i]
+						if (msg.handedOver) continue
+						const hasSession = sessions.has(msg.agent)
+						if (hasSession && !blocked.has(msg.agent)) continue
+						queued.splice(i, 1)
+						answer(msg, false, hasSession ? "waiting behind a refused prompt" : `no OpenCode session for agent ${msg.agent}`)
+						if (!hasSession) console.error(`recado: no OpenCode session for agent ${msg.agent}; returning its message`)
 					}
+					const index = queued.findIndex((msg) => sessions.has(msg.agent) && !blocked.has(msg.agent))
+					if (index < 0) break
+					const msg = queued[index]
+					const sessionID = sessions.get(msg.agent)
+					prompting = sessionID
 					try {
 						await ctx.session.prompt({ sessionID, text: msg.text, delivery: "queue" })
 					} catch (err) {
+						prompting = ""
 						console.error(`recado: cannot prompt session ${sessionID}: ${err}`)
+						blocked.add(msg.agent)
 						answer(msg, false, String(err))
-						// A message a hook handed over has no owner to return to.
-						if (msg.handedOver) return
-						queued.shift()
+						let handedOver = false
 						for (let i = queued.length - 1; i >= 0; i--) {
-							if (queued[i].agent !== msg.agent) continue
-							answer(queued[i], false, `waiting behind a refused prompt: ${err}`)
+							const waiting = queued[i]
+							if (waiting.agent !== msg.agent) continue
+							if (waiting.handedOver) {
+								handedOver = true
+								continue
+							}
 							queued.splice(i, 1)
+							if (waiting !== msg) answer(waiting, false, `waiting behind a refused prompt: ${err}`)
+						}
+						if (!handedOver) {
+							retryCredits.delete(sessionID)
+							blocked.delete(msg.agent)
+						} else if ((retryCredits.get(sessionID) ?? 0) > 0) {
+							const left = retryCredits.get(sessionID) - 1
+							if (left > 0) retryCredits.set(sessionID, left)
+							else retryCredits.delete(sessionID)
+							blocked.delete(msg.agent)
 						}
 						continue
 					}
-					queued.shift()
+					prompting = ""
+					retryCredits.delete(sessionID)
+					queued.splice(index, 1)
 					remember(msg)
 					answer(msg, true)
 				}
@@ -147,26 +210,50 @@ export default {
 			}
 		}
 
-		async function ensure(sessionID) {
-			if (!sessionID || registered.has(sessionID)) return
-			const pending = await hook("session-start", sessionID, sock)
+		async function ensure(sessionID, data) {
+			if (!sessionID) return
+			if (registered.has(sessionID)) {
+				unblock(sessionID)
+				return
+			}
+			const directory = await locate(sessionID, data)
+			const pending = await hook("session-start", sessionID, sock, directory)
 			if (pending === undefined) {
 				console.error(`recado: session-start failed for ${sessionID}; is recado on PATH?`)
 				return
 			}
 			registered.add(sessionID)
+			unblock(sessionID)
 			for (const msg of pending) enqueue(msg)
 			void flush()
 		}
 
-		async function report(sessionID, event) {
-			await ensure(sessionID)
+		async function report(sessionID, event, data) {
+			await ensure(sessionID, data)
 			const pending = await hook(event, sessionID)
 			if (pending === undefined) {
 				console.error(`recado: hook ${event} failed for ${sessionID}`)
 				return
 			}
 			for (const msg of pending) enqueue(msg)
+			unblock(sessionID)
+			void flush()
+		}
+
+		async function move(sessionID, data) {
+			const directory = await locate(sessionID, data, true)
+			if (!registered.has(sessionID)) {
+				await ensure(sessionID, { location: { directory } })
+				return
+			}
+			if (!directory) return
+			const pending = await hook("session-start", sessionID, sock, directory, true)
+			if (pending === undefined) {
+				console.error(`recado: session move failed for ${sessionID}`)
+				return
+			}
+			for (const msg of pending) enqueue(msg)
+			unblock(sessionID)
 			void flush()
 		}
 
@@ -259,29 +346,38 @@ export default {
 				for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
 					const sessionID = event?.data?.sessionID
 					if (!sessionID) continue
+					if (prompting === sessionID) retryCredits.set(sessionID, (retryCredits.get(sessionID) ?? 0) + 1)
 					switch (event.type) {
 						case "session.created":
 						case "session.inbox.enqueued":
-							await ensure(sessionID)
+							await ensure(sessionID, event.data)
+							void flush()
+							break
+						case "session.moved":
+							await move(sessionID, event.data)
 							break
 						case "session.execution.started":
-							await report(sessionID, "turn-start")
+							await report(sessionID, "turn-start", event.data)
 							break
 						case "session.execution.succeeded":
 						case "session.execution.failed":
 						case "session.execution.interrupted":
 							dropShellCalls(sessionID)
-							await report(sessionID, "turn-end")
+							await report(sessionID, "turn-end", event.data)
 							break
 						case "session.deleted": {
 							const agent = owners.get(sessionID)
 							owners.delete(sessionID)
+							directories.delete(sessionID)
 							if (agent) {
 								sessions.delete(agent)
 								submitted.delete(agent)
+								blocked.delete(agent)
 							}
+							blocked.delete(sessionID)
 							registered.delete(sessionID)
 							dropShellCalls(sessionID)
+							void flush()
 							break
 						}
 					}

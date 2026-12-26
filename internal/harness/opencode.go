@@ -104,7 +104,7 @@ func (o *OpenCode) configDir() (string, error) {
 //go:embed opencode-plugin.js
 var opencodePlugin string
 
-const openCodeShimVersion = "5"
+const openCodeShimVersion = "10"
 
 // Plugin is the file `recado skill setup` installs into OpenCode, version-stamped
 // on its first line.
@@ -147,6 +147,39 @@ func (o *OpenCode) Check() error {
 		return fmt.Errorf("%s is %s; run recado skill setup", shim.Path, state)
 	}
 	return nil
+}
+
+// FailOpen reports that OpenCode's plugin treats any hook failure the same
+// way; it has no blocking exit code to avoid.
+func (o *OpenCode) FailOpen() bool { return false }
+
+// PrepareHook owns OpenCode's session directory and a move that continues the
+// same session. Only session-start reads the directory and move flags.
+func (o *OpenCode) PrepareHook(req HookRequest) (HookPlan, error) {
+	plan := DefaultHook(req)
+	if req.Event != "session-start" {
+		return plan, nil
+	}
+	directory := strings.TrimSpace(req.CWD)
+	if filepath.IsAbs(directory) {
+		directory = filepath.Clean(directory)
+	}
+	plan.Configure = func(agent *store.Agent) error {
+		if directory == "" || !filepath.IsAbs(directory) {
+			return nil
+		}
+		info, err := os.Stat(directory)
+		if err != nil || !info.IsDir() {
+			return nil
+		}
+		agent.CWD = directory
+		agent.Name = store.DeriveName(directory)
+		return nil
+	}
+	if req.Moved {
+		plan.KeepSession = true
+	}
+	return plan, nil
 }
 
 type prompt struct {
