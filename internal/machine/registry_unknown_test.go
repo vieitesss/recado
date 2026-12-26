@@ -183,6 +183,30 @@ func TestSelfTableAnywhereAmongMachines(t *testing.T) {
 	}
 }
 
+func TestBOMAtStartIsAcceptedAndKept(t *testing.T) {
+	const bom = "\ufeff"
+	const pi = "[machines.pi]\nkind = \"ssh\"\ntarget = \"pi\"\n"
+	r := newRegistry(t)
+	writeFile(t, r, bom+pi)
+	assertList(t, r, []Machine{{"pi", "ssh", "pi"}})
+	if err := r.Add("web", "docker", "web"); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, r, bom+pi+"\n[machines.web]\nkind = \"docker\"\ntarget = \"web\"\n")
+	if err := r.Remove("pi"); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, r, bom+"\n[machines.web]\nkind = \"docker\"\ntarget = \"web\"\n")
+
+	self := newRegistry(t)
+	writeFile(t, self, bom+"# mine\n")
+	id, err := self.SelfID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, self, bom+"# mine\n\n[self]\nid = \""+id+"\"\n")
+}
+
 func TestMachinesDefinedUnderTheMachinesTableAreRefused(t *testing.T) {
 	cases := map[string]struct {
 		file string
