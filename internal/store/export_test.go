@@ -28,10 +28,10 @@ func OnOutboxIDBytes(s *Store, saw func(n int64)) {
 }
 
 // SetOutboxClock sets the time cachedOutboxID compares mtimes against.
-func SetOutboxClock(now func() time.Time) (restore func()) {
-	old := outboxNow
-	outboxNow = now
-	return func() { outboxNow = old }
+func SetOutboxClock(s *Store, now func() time.Time) (restore func()) {
+	old := s.now
+	s.now = now
+	return func() { s.now = old }
 }
 
 // FailReceiptWrites makes every later receipt write fail.

@@ -303,6 +303,50 @@ func TestLookupTooManyOpenFilesIsNotDamage(t *testing.T) {
 	}
 }
 
+func TestValidJSONWithoutHarnessIsDamaged(t *testing.T) {
+	for _, record := range []string{"null", "{}", `{"harness":"   "}`, `{"harness":null}`} {
+		t.Run(record, func(t *testing.T) {
+			s, root := open(t)
+			dir := filepath.Join(root, "agents")
+			if err := os.MkdirAll(dir, DirMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "bad-1.json"), []byte(record), FileMode); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := s.Lookup("bad-1")
+			var damaged *DamagedError
+			if !errors.As(err, &damaged) {
+				t.Fatalf("Lookup error = %v, want a DamagedError", err)
+			}
+			agents, damagedList, err := s.List(nil)
+			if err != nil || len(agents) != 0 || len(damagedList) != 1 {
+				t.Errorf("List = %v, %v, %v; want no agents and the damaged entry", agents, damagedList, err)
+			}
+		})
+	}
+}
+
+func TestLegacyEntryWithAnEmptyHarnessIsStillReadable(t *testing.T) {
+	s, root := open(t)
+	dir := filepath.Join(root, "agents")
+	if err := os.MkdirAll(dir, DirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "legacy.json"), []byte(`{"harness":"","pid":1}`), FileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := s.Lookup("legacy")
+	if err != nil {
+		t.Fatalf("Lookup error = %v, want the unowned legacy entry", err)
+	}
+	if a.Harness != "" || a.PID != 1 {
+		t.Errorf("entry = %+v, want empty harness and pid 1", a)
+	}
+}
+
 // A looping registry directory concerns every agent, not the one looked up.
 func TestLookupInALoopingDirectoryIsNotDamage(t *testing.T) {
 	s, root := open(t)
