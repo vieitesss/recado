@@ -28,12 +28,13 @@ import (
 // Relay owns Sender enrollment and the Relay lifecycle for each Machine.
 // Start launches a detached relay; nil launches the recado relay command.
 type Relay struct {
-	Delivery   *deliver.Service
-	Start      func(machine string) error
-	Now        func() time.Time       // defaults to time.Now; tests inject a clock
-	Hostname   func() (string, error) // defaults to os.Hostname; tests inject one
-	StopWait   time.Duration          // limit of Replace's waits; zero means the default
-	saveCursor func(base string, n int64) error
+	Delivery            *deliver.Service
+	Start               func(machine string) error
+	Now                 func() time.Time       // defaults to time.Now; tests inject a clock
+	Hostname            func() (string, error) // defaults to os.Hostname; tests inject one
+	StopWait            time.Duration          // limit of Replace's waits; zero means the default
+	SenderCheckInterval time.Duration          // zero means the default
+	saveCursor          func(base string, n int64) error
 }
 
 func (r Relay) now() time.Time {
@@ -189,11 +190,9 @@ func replaceFile(path, line string) error {
 	return atomicfile.Write(path, []byte(line+"\n"), store.FileMode)
 }
 
-// senderCheckInterval is how often an open connection checks whether a Sender
-// is still live. Tests set it shorter.
-var senderCheckInterval = 30 * time.Second
+const defaultSenderCheckInterval = 30 * time.Second
 
-var errRelayStopping = errors.New("relay stopping for no live sender")
+var errRelayStopping = errors.New("relay stopping")
 
 // Run holds the instance lock and reconnects until the outbox is caught up and
 // none of this machine's recorded senders is live.
@@ -214,11 +213,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	}
 	log := openRelayLog(base+".log", now)
 	instance := &relayInstance{relay: r, base: base, lock: lock, log: log}
-	defer func() {
-		if instance.lock != nil {
-			store.Unlock(instance.lock)
-		}
-	}()
+	defer instance.releaseForSignal()
 	defer func() {
 		if resultErr != nil {
 			log.failed("", resultErr)
@@ -238,7 +233,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		return err
 	}
 	delay := 200 * time.Millisecond
-	p := &puller{svc: r.Delivery, machine: machine, names: names, base: base, cursor: cursor, dealt: &dealtWith{}, log: log, now: now, stopSignals: sigCtx.Done(), exit: instance.releaseForSignal, saveCursor: r.saveCursor}
+	p := &puller{svc: r.Delivery, machine: machine, names: names, base: base, cursor: cursor, dealt: &dealtWith{}, log: log, now: now, stopSignals: sigCtx.Done(), checkInterval: r.SenderCheckInterval, saveCursor: r.saveCursor}
 	caughtUp := func() (bool, error) {
 		exit, err := instance.mayExitAtWatermark()
 		if err == nil {
@@ -379,7 +374,8 @@ func (r *relayInstance) releaseInstanceLock() {
 }
 
 // releaseForSignal lets go of the instance lock under the senders lock, as
-// mayExit does, so an enrollment that arrives next starts a new Relay.
+// mayExit does, so an enrollment that arrives next starts a new Relay. Run
+// calls it on return, after pull has delivered and saved its cursor.
 func (r *relayInstance) releaseForSignal() {
 	f, err := lockSenders(r.base + ".senders")
 	if err != nil {
@@ -429,20 +425,118 @@ func liveSenders(f *os.File, st *store.Store, log *relayLog) (enrolled, live boo
 	}
 }
 
+type pullStop struct {
+	mu           sync.Mutex
+	delivering   bool
+	stopping     bool
+	deliveryDone chan struct{}
+	cancel       context.CancelFunc
+}
+
+func newPullStop(cancel context.CancelFunc) *pullStop {
+	return &pullStop{deliveryDone: make(chan struct{}, 1), cancel: cancel}
+}
+
+func (s *pullStop) beginDelivery() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		return false
+	}
+	s.delivering = true
+	return true
+}
+
+func (s *pullStop) endDelivery() {
+	s.mu.Lock()
+	s.delivering = false
+	s.mu.Unlock()
+	select {
+	case s.deliveryDone <- struct{}{}:
+	default:
+	}
+}
+
+func (s *pullStop) isStopping() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopping
+}
+
+func (s *pullStop) signal(ctx context.Context, stopWatch <-chan struct{}) {
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return
+	}
+	s.stopping = true
+	s.mu.Unlock()
+	for {
+		s.mu.Lock()
+		delivering := s.delivering
+		s.mu.Unlock()
+		if !delivering {
+			break
+		}
+		select {
+		case <-s.deliveryDone:
+		case <-stopWatch:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+	s.cancel()
+}
+
+func (s *pullStop) checkExit(mayExit func() (bool, error)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		return true
+	}
+	if s.delivering {
+		return false
+	}
+	exit, err := mayExit()
+	if err != nil || !exit {
+		return false
+	}
+	s.stopping = true
+	s.cancel()
+	return true
+}
+
+func (s *pullStop) caughtUp(mayExit func() (bool, error)) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		return true, nil
+	}
+	exit, err := mayExit()
+	if err != nil {
+		return false, err
+	}
+	if exit {
+		s.stopping = true
+	}
+	return exit, nil
+}
+
 // puller is what a Relay process keeps from one pull of its Machine's Outbox to
 // the next.
 type puller struct {
-	svc         *deliver.Service
-	machine     string
-	names       *upstreamNames
-	base        string // the path of the Machine's relay state, without a suffix
-	cursor      int64
-	dealt       *dealtWith
-	log         io.Writer
-	now         func() time.Time
-	stopSignals <-chan struct{}
-	exit        func()
-	saveCursor  func(base string, n int64) error
+	svc           *deliver.Service
+	machine       string
+	names         *upstreamNames
+	base          string // the path of the Machine's relay state, without a suffix
+	cursor        int64
+	dealt         *dealtWith
+	log           io.Writer
+	now           func() time.Time
+	stopSignals   <-chan struct{}
+	checkInterval time.Duration
+	saveCursor    func(base string, n int64) error
 }
 
 // pull reads the Outbox from the cursor and delivers what it holds, until the
@@ -458,21 +552,17 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		return false, false, err
 	}
 	defer stream.Close()
-	var mu sync.Mutex
-	delivering, stopping := false, false
-	deliveryDone := make(chan struct{}, 1)
+	stop := newPullStop(cancelStream)
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
-		ticker := time.NewTicker(senderCheckInterval)
-		defer ticker.Stop()
-		finish := func() {
-			if p.exit != nil {
-				p.exit()
-			}
-			cancelStream()
+		interval := p.checkInterval
+		if interval <= 0 {
+			interval = defaultSenderCheckInterval
 		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-stopWatch:
@@ -480,50 +570,12 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			case <-ctx.Done():
 				return
 			case <-p.stopSignals:
-				mu.Lock()
-				if stopping {
-					mu.Unlock()
-					return
-				}
-				stopping = true
-				stillDelivering := delivering
-				mu.Unlock()
-				for stillDelivering {
-					select {
-					case <-deliveryDone:
-					case <-stopWatch:
-						return
-					case <-ctx.Done():
-						return
-					}
-					mu.Lock()
-					stillDelivering = delivering
-					mu.Unlock()
-				}
-				finish()
+				stop.signal(ctx, stopWatch)
 				return
 			case <-ticker.C:
-				mu.Lock()
-				if stopping {
-					mu.Unlock()
+				if stop.checkExit(mayExit) {
 					return
 				}
-				if delivering {
-					mu.Unlock()
-					continue
-				}
-				exit, err := mayExit()
-				if err != nil {
-					mu.Unlock()
-					continue
-				}
-				if exit {
-					stopping = true
-					cancelStream()
-					mu.Unlock()
-					return
-				}
-				mu.Unlock()
 			}
 		}
 	}()
@@ -548,22 +600,10 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		OutboxID:     outboxID,
 		SaveOutboxID: func(id string) error { return writeOutboxID(p.base, id) },
 		Deliver: func(env envelope.Envelope) error {
-			mu.Lock()
-			if stopping {
-				mu.Unlock()
+			if !stop.beginDelivery() {
 				return errRelayStopping
 			}
-			delivering = true
-			mu.Unlock()
-			defer func() {
-				mu.Lock()
-				delivering = false
-				mu.Unlock()
-				select {
-				case deliveryDone <- struct{}{}:
-				default:
-				}
-			}()
+			defer stop.endDelivery()
 			if len(env.Attachments) > 0 {
 				if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
 					env.Attachments = nil
@@ -603,27 +643,12 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		},
 		SaveCursor: func(n int64) error { return saveCursor(p.base, n) },
 		CaughtUp: func() (bool, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			if stopping {
-				return true, nil
-			}
-			exit, err := mayExit()
-			if err != nil {
-				return false, err
-			}
-			if exit {
-				stopping = true
-			}
-			return exit, nil
+			return stop.caughtUp(mayExit)
 		},
 		Others: p.names.skipped,
 	}
 	idle, progressed, err := consumer.Consume(stream.Stdout)
-	mu.Lock()
-	stopped := stopping
-	mu.Unlock()
-	if stopped {
+	if stop.isStopping() {
 		return true, progressed, nil
 	}
 	return idle, progressed, err

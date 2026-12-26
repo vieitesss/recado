@@ -17,13 +17,6 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-func setSenderCheckInterval(t *testing.T, d time.Duration) {
-	t.Helper()
-	old := senderCheckInterval
-	senderCheckInterval = d
-	t.Cleanup(func() { senderCheckInterval = old })
-}
-
 func relayPID(t *testing.T, path string) int {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -45,10 +38,10 @@ func waitGone(t *testing.T, pid int) {
 }
 
 func TestRelayChecksSendersWhileTheConnectionStaysOpen(t *testing.T) {
-	setSenderCheckInterval(t, 100*time.Millisecond)
 	rig := newLogRig(t, `echo '{"offset":0,"caught_up":true}'
 sh -c "echo \$\$ > '$dir/child'; exec sleep 300" &
 wait`)
+	rig.relay.SenderCheckInterval = 100 * time.Millisecond
 	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
@@ -106,11 +99,11 @@ func (h *blockingHarness) Push(store.Agent, harness.Outgoing) error {
 }
 
 func TestRelayDoesNotExitInTheMiddleOfADelivery(t *testing.T) {
-	setSenderCheckInterval(t, 100*time.Millisecond)
 	rig := newLogRig(t, `printf '{"offset":1,"envelope":%s}\n' "$(cat "$dir/envelope")"
 echo '{"offset":1,"caught_up":true}'
 sh -c "echo \$\$ > '$dir/child'; exec sleep 300" &
 wait`)
+	rig.relay.SenderCheckInterval = 100 * time.Millisecond
 	push := &blockingHarness{started: make(chan struct{}), release: make(chan struct{})}
 	rig.relay.Delivery.Harnesses = harness.Set{push}
 	rig.envelopeFor(t, "manager")
