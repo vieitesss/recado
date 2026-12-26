@@ -193,7 +193,10 @@ func replaceFile(path, line string) error {
 	return atomicfile.Write(path, []byte(line+"\n"), store.FileMode)
 }
 
-const defaultSenderCheckInterval = 30 * time.Second
+const (
+	defaultSenderCheckInterval = 30 * time.Second
+	skippedCursorSaveInterval  = time.Second
+)
 
 var errRelayStopping = errors.New("relay stopping")
 
@@ -506,7 +509,7 @@ func (s *pullStop) signal(ctx context.Context, stopWatch <-chan struct{}) {
 	s.cancel()
 }
 
-func (s *pullStop) checkExit(mayExit func() (bool, error)) bool {
+func (s *pullStop) checkExit(mayExit func() (bool, error), flush func() error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping {
@@ -514,6 +517,11 @@ func (s *pullStop) checkExit(mayExit func() (bool, error)) bool {
 	}
 	if s.delivering {
 		return false
+	}
+	if flush != nil {
+		if err := flush(); err != nil {
+			return false
+		}
 	}
 	exit, err := mayExit()
 	if err != nil || !exit {
@@ -538,6 +546,89 @@ func (s *pullStop) caughtUp(mayExit func() (bool, error)) (bool, error) {
 		s.stopping = true
 	}
 	return exit, nil
+}
+
+// pendingCursor keeps the skipped position while it waits for a periodic or
+// explicit save, and serializes saves from the pull and sender-check goroutines.
+type pendingCursor struct {
+	mu       sync.Mutex
+	save     func(n int64) error
+	interval time.Duration
+	lastSave time.Time
+	pending  bool
+	at       int64
+	saved    int64
+	wrote    bool
+}
+
+func newPendingCursor(save func(n int64) error, interval time.Duration, initial int64, now time.Time) *pendingCursor {
+	return &pendingCursor{save: save, interval: interval, lastSave: now, saved: initial}
+}
+
+func (c *pendingCursor) persistLocked(n int64) error {
+	if err := c.save(n); err != nil {
+		return err
+	}
+	c.saved = n
+	c.wrote = true
+	return nil
+}
+
+func (c *pendingCursor) saveSkipped(n int64, now func() time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pending = true
+	c.at = n
+	at := now()
+	if at.Sub(c.lastSave) < c.interval {
+		return nil
+	}
+	if err := c.persistLocked(n); err != nil {
+		return err
+	}
+	c.pending = false
+	c.lastSave = at
+	return nil
+}
+
+func (c *pendingCursor) saveNow(n int64, now func() time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.persistLocked(n); err != nil {
+		return err
+	}
+	c.pending = false
+	c.lastSave = now()
+	return nil
+}
+
+func (c *pendingCursor) flush(now func() time.Time) (int64, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.pending {
+		return 0, false, nil
+	}
+	n := c.at
+	if err := c.persistLocked(n); err != nil {
+		return n, false, err
+	}
+	c.pending = false
+	if now != nil {
+		c.lastSave = now()
+	}
+	return n, true, nil
+}
+
+func (c *pendingCursor) lastSaved() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.saved
+}
+
+func (c *pendingCursor) hasSaved() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.wrote
 }
 
 // puller is what a Relay process keeps from one pull of its Machine's Outbox to
@@ -570,6 +661,11 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	}
 	defer stream.Close()
 	stop := newPullStop(cancelStream)
+	saveCursor := p.saveCursor
+	if saveCursor == nil {
+		saveCursor = writeCursor
+	}
+	cursors := newPendingCursor(func(n int64) error { return saveCursor(p.base, n) }, skippedCursorSaveInterval, p.cursor, p.now())
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
 	go func() {
@@ -590,7 +686,10 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 				stop.signal(ctx, stopWatch)
 				return
 			case <-ticker.C:
-				if stop.checkExit(mayExit) {
+				if stop.checkExit(mayExit, func() error {
+					_, _, err := cursors.flush(nil)
+					return err
+				}) {
 					return
 				}
 			}
@@ -611,10 +710,6 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	outboxID, err := readOutboxID(p.base)
 	if err != nil {
 		return false, false, err
-	}
-	saveCursor := p.saveCursor
-	if saveCursor == nil {
-		saveCursor = writeCursor
 	}
 	deliverFrame := func(env envelope.Envelope) (skipped bool, err error) {
 		if len(env.Attachments) > 0 {
@@ -668,49 +763,20 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	// the next save instead of rewriting the cursor for every message of a
 	// replay. A delivered or newly recorded one is saved at once. The saved
 	// cursor never passes a message that is not on disk.
-	const skipSaveInterval = time.Second
-	savedCursor := p.cursor
-	lastSave := p.now()
-	var (
-		frameSkipped bool
-		pending      bool
-		pendingAt    int64
-		wrote        bool
-	)
-	persist := func(n int64) error {
-		if err := saveCursor(p.base, n); err != nil {
-			return err
-		}
-		savedCursor = n
-		wrote = true
-		return nil
-	}
-	flushPending := func(at time.Time) error {
-		if !pending {
-			return nil
-		}
-		if err := persist(pendingAt); err != nil {
-			return err
-		}
-		pending = false
-		lastSave = at
-		return nil
-	}
+	var frameSkipped bool
 	defer func() {
-		if pending {
-			n := pendingAt
-			if flushErr := flushPending(p.now()); flushErr != nil {
-				if err == nil {
-					err = flushErr
-				} else {
-					err = fmt.Errorf("%w; save cursor: %v", err, flushErr)
-				}
-				p.cursor = savedCursor
-			} else if p.cursor < n {
-				p.cursor = n
+		n, flushed, flushErr := cursors.flush(p.now)
+		if flushErr != nil {
+			if err == nil {
+				err = flushErr
+			} else {
+				err = fmt.Errorf("%w; save cursor: %v", err, flushErr)
 			}
+			p.cursor = cursors.lastSaved()
+		} else if flushed && p.cursor < n {
+			p.cursor = n
 		}
-		if !wrote {
+		if !cursors.hasSaved() {
 			progressed = false
 		}
 	}()
@@ -736,35 +802,22 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			}
 			defer stop.endDelivery()
 			if frameSkipped {
-				pending = true
-				pendingAt = n
-				now := p.now()
-				if now.Sub(lastSave) < skipSaveInterval {
-					return nil
-				}
-				return flushPending(now)
+				return cursors.saveSkipped(n, p.now)
 			}
-			if err := persist(n); err != nil {
-				return err
-			}
-			pending = false
-			lastSave = p.now()
-			return nil
+			return cursors.saveNow(n, p.now)
 		},
 		AfterFrame: func() {
 			frameSkipped = false
 			stop.endDelivery()
 		},
 		CaughtUp: func() (bool, error) {
-			if pending {
-				if !stop.beginSave() {
-					return false, errRelayStopping
-				}
-				err := flushPending(p.now())
-				stop.endDelivery()
-				if err != nil {
-					return false, err
-				}
+			if !stop.beginSave() {
+				return false, errRelayStopping
+			}
+			_, _, err := cursors.flush(p.now)
+			stop.endDelivery()
+			if err != nil {
+				return false, err
 			}
 			return stop.caughtUp(mayExit)
 		},
