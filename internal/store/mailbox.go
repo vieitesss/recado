@@ -162,7 +162,7 @@ func ensureDirSyncedWith(path string, sync func(string) error) error {
 	return os.Chmod(path, DirMode)
 }
 
-func syncDirEntry(dir string) error {
+var syncDirEntry = func(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
 		return err

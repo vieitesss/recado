@@ -207,25 +207,29 @@ func TestResolveAcceptsUniqueSuffixAndFullID(t *testing.T) {
 
 func TestOpenSyncsCreatedStatePathParents(t *testing.T) {
 	root := filepath.Join(t.TempDir(), ".local", "state", "recado")
+	original := syncDirEntry
+	t.Cleanup(func() { syncDirEntry = original })
 	var synced []string
-	if err := ensureDirSyncedWith(root, func(dir string) error {
+	syncDirEntry = func(dir string) error {
 		rel, err := filepath.Rel(root, dir)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		synced = append(synced, filepath.ToSlash(rel))
 		return nil
-	}); err != nil {
+	}
+	st, err := Open(root)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if st.Root() != root {
+		t.Fatalf("Open root = %q, want %q", st.Root(), root)
 	}
 	if want := []string{"../../..", "../..", ".."}; !slices.Equal(synced, want) {
 		t.Fatalf("creating the state path synced %q, want %q", synced, want)
 	}
 	synced = nil
-	if err := ensureDirSyncedWith(root, func(dir string) error {
-		synced = append(synced, dir)
-		return nil
-	}); err != nil {
+	if _, err := Open(root); err != nil {
 		t.Fatal(err)
 	}
 	if len(synced) != 0 {
