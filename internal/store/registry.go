@@ -63,10 +63,11 @@ func (a Agent) Live() bool {
 	if err := syscall.Kill(a.PID, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false
 	}
-	if processZombie(a.PID) {
+	proc := observeProcess(a.PID)
+	if proc.zombie {
 		return false
 	}
-	return !a.pidReused()
+	return !a.pidReusedFrom(proc)
 }
 
 func (a Agent) samePIDNamespace() bool {
@@ -88,8 +89,13 @@ func (a Agent) ReplacedBy(pid int) bool {
 // entry was registered for. It says no whenever the OS will not tell when that
 // process started.
 func (a Agent) pidReused() bool {
+	return a.pidReusedFrom(observeProcess(a.PID))
+}
+
+// pidReusedFrom is pidReused from an observation already made of a.PID.
+func (a Agent) pidReusedFrom(proc processObservation) bool {
 	if a.ProcStart != "" {
-		current := ProcessStartID(a.PID)
+		current := proc.startID()
 		return current != "" && current != a.ProcStart
 	}
 	// An entry without the identifier: the process it was registered for had
@@ -97,7 +103,7 @@ func (a Agent) pidReused() bool {
 	if a.Started.IsZero() {
 		return false
 	}
-	started, ok := processStartTime(a.PID)
+	started, ok := proc.startTime()
 	return ok && started.After(a.Started.Add(startTolerance))
 }
 

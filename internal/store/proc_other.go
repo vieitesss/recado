@@ -4,13 +4,23 @@ package store
 
 import "time"
 
-// There is no reader of a process start for this OS, so the PID check alone
-// decides whether an agent's process is still there.
+// processObservation is what one look at a process by the OS says about it.
+// This OS does not say anything.
+type processObservation struct{}
 
-func ProcessStartID(int) string { return "" }
+func observeProcess(int) processObservation { return processObservation{} }
+
+func (processObservation) startID() string { return "" }
+
+func (processObservation) startTime() (time.Time, bool) { return time.Time{}, false }
+
+// There is no reader of a process start or state for this OS, so the PID check
+// alone decides whether an agent's process is still there.
+
+func ProcessStartID(pid int) string { return observeProcess(pid).startID() }
 
 func pidNamespace() string { return "" }
 
-func processStartTime(int) (time.Time, bool) { return time.Time{}, false }
+func processStartTime(pid int) (time.Time, bool) { return observeProcess(pid).startTime() }
 
-func processZombie(int) bool { return false }
+func processZombie(pid int) bool { return observeProcess(pid).zombie }
