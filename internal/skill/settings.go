@@ -30,9 +30,11 @@ type Hooks struct {
 	Flat    bool   // events hold flat handler lists instead of matcher/hooks groups
 }
 
-// HookEntry is one hook recado installs: the event it fires on and its command.
+// HookEntry is one hook recado installs: the event it fires on, the matcher
+// of the group it sits in, if the harness matches on one, and its command.
 type HookEntry struct {
 	Event   string
+	Matcher string
 	Command string
 }
 
@@ -264,8 +266,12 @@ func stripOurs(events object, prefix string) (object, []HookEntry, error) {
 					theirs = append(theirs, hook)
 				}
 			}
+			var matcher string
+			if rawMatcher, ok := group.get("matcher"); ok {
+				_ = json.Unmarshal(rawMatcher, &matcher)
+			}
 			for _, command := range mine {
-				removed = append(removed, HookEntry{Event: event, Command: command})
+				removed = append(removed, HookEntry{Event: event, Matcher: matcher, Command: command})
 			}
 			switch {
 			case len(mine) == 0:
@@ -293,7 +299,11 @@ func addEntry(events object, entry HookEntry) (object, error) {
 			return object{}, fmt.Errorf("%s: %w", entry.Event, err)
 		}
 	}
-	group := newObject().set("hooks", hookListOf([]json.RawMessage{commandHook(entry.Command)}))
+	group := newObject()
+	if entry.Matcher != "" {
+		group = group.set("matcher", quote(entry.Matcher))
+	}
+	group = group.set("hooks", hookListOf([]json.RawMessage{commandHook(entry.Command)}))
 	raw, err := group.MarshalJSON()
 	if err != nil {
 		return object{}, err
@@ -354,6 +364,9 @@ func commandHook(command string) json.RawMessage {
 
 func compareEntries(a, b HookEntry) int {
 	if c := cmp.Compare(a.Event, b.Event); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Matcher, b.Matcher); c != 0 {
 		return c
 	}
 	return cmp.Compare(a.Command, b.Command)

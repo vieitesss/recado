@@ -17,6 +17,8 @@ func claudeSettings(path string) Hooks {
 			{Event: "SessionStart", Command: "recado hook claude session-start --store"},
 			{Event: "UserPromptSubmit", Command: "recado hook claude turn-start"},
 			{Event: "Stop", Command: "recado hook claude turn-end --hold"},
+			{Event: "Notification", Matcher: "permission_prompt", Command: "recado hook claude asking"},
+			{Event: "PostToolUse", Command: "recado hook claude resumed"},
 		},
 	}
 }
@@ -43,6 +45,17 @@ const usersSettings = `{
             "type": "command",
             "command": "~/.claude/hooks/gate",
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "idle_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/idle"
           }
         ]
       }
@@ -115,10 +128,13 @@ func TestHooksInstallMergesIntoTheUsersSettings(t *testing.T) {
 	}
 
 	got := readSettings(t, path)
-	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop", "Notification", "PostToolUse"} {
 		if len(commands(t, got)[event]) == 0 {
 			t.Errorf("no %s hook was installed", event)
 		}
+	}
+	if !strings.Contains(readFile(t, path), `"matcher": "permission_prompt"`) {
+		t.Errorf("Notification group has no permission_prompt matcher:\n%s", readFile(t, path))
 	}
 	installed := commands(t, got)
 	for _, entry := range h.Entries {
@@ -131,6 +147,9 @@ func TestHooksInstallMergesIntoTheUsersSettings(t *testing.T) {
 	}
 	if !contains(installed["SessionStart"], "~/.claude/hooks/reminder") {
 		t.Errorf("SessionStart hooks = %q, want the user's reminder kept", installed["SessionStart"])
+	}
+	if !contains(installed["Notification"], "~/.claude/hooks/idle") {
+		t.Errorf("Notification hooks = %q, want the user's idle hook kept", installed["Notification"])
 	}
 
 	if err := h.Install(); err != nil {

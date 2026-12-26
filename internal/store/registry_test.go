@@ -235,33 +235,35 @@ func TestSetState(t *testing.T) {
 	s, root := open(t)
 	register(t, s, "sub-1", os.Getpid())
 
-	if err := s.SetState("sub-1", AgentBusy); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Lookup("sub-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.State != AgentBusy {
-		t.Errorf("state = %q, want %q", got.State, AgentBusy)
-	}
-	if _, err := envelope.ParseTime(got.StateTS); err != nil {
-		t.Errorf("state_ts = %q: %v", got.StateTS, err)
-	}
+	for _, want := range []AgentState{AgentBusy, AgentAsking, AgentIdle} {
+		if err := s.SetState("sub-1", want); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Lookup("sub-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State != want {
+			t.Errorf("state = %q, want %q", got.State, want)
+		}
+		if _, err := envelope.ParseTime(got.StateTS); err != nil {
+			t.Errorf("state_ts = %q: %v", got.StateTS, err)
+		}
 
-	data, err := os.ReadFile(filepath.Join(root, "agents", "sub-1.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := fields["state"]; !ok {
-		t.Errorf("registry %s has no state field after a turn", data)
-	}
-	if _, ok := fields["state_ts"]; !ok {
-		t.Errorf("registry %s has no state_ts field after a turn", data)
+		data, err := os.ReadFile(filepath.Join(root, "agents", "sub-1.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["state"]; !ok {
+			t.Errorf("registry %s has no state field after a turn", data)
+		}
+		if _, ok := fields["state_ts"]; !ok {
+			t.Errorf("registry %s has no state_ts field after a turn", data)
+		}
 	}
 
 	if err := s.SetState("nobody", AgentIdle); !errors.Is(err, ErrUnknownAgent) {

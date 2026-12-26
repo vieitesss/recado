@@ -116,7 +116,7 @@ func BuildRows(list []agents.Agent, now time.Time, home string) []Row {
 			return busyBelow[i] == 1
 		}
 		for _, c := range children[i] {
-			if list[c].State == "busy" || hasBusyDescendant(c) {
+			if list[c].State == "busy" || list[c].State == "asking" || hasBusyDescendant(c) {
 				busyBelow[i] = 1
 				return true
 			}
@@ -125,7 +125,8 @@ func BuildRows(list []agents.Agent, now time.Time, home string) []Row {
 		return false
 	}
 	for i, a := range list {
-		waiting[i] = !subagent[i] && a.Live && a.State == "idle" && !hasBusyDescendant(i)
+		asking := a.State == "asking"
+		waiting[i] = a.Live && (asking || (!subagent[i] && a.State == "idle" && !hasBusyDescendant(i)))
 	}
 
 	less := func(i, j int) bool {

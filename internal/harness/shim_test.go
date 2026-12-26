@@ -326,6 +326,54 @@ switch (scenario) {
 		result({ errors, sends });
 		break;
 	}
+	case "promptState": {
+		const ctx = ctxFor("a-session");
+		const state = () => JSON.parse(recado("agents", "--json")).agents.find((a) => a.id === "a-session")?.state ?? "";
+		const hookAs = (addr, event) => {
+			const run = spawnSync("recado", ["hook", "pi", event, "--json"], {
+				encoding: "utf8",
+				env: { ...process.env, RECADO_ADDR: addr, RECADO_HARNESS: "pi" },
+			});
+			if (run.status !== 0) throw new Error("recado hook " + event + ": " + run.stderr);
+		};
+		await fire("session_start", ctx);
+		const idle = state();
+		await fire("ui_prompt_start", ctx);
+		const idleAfterPrompt = state();
+		await fire("agent_start", ctx);
+		const busy = state();
+		await fire("ui_prompt_end", ctx);
+		const busyAfterEnd = state();
+		await fire("ui_prompt_start", ctx);
+		const asking = state();
+		await fire("ui_prompt_start", ctx);
+		const nestedAsking = state();
+		await fire("ui_prompt_end", ctx);
+		const afterInner = state();
+		await fire("ui_prompt_end", ctx);
+		const resumed = state();
+		await fire("ui_prompt_start", ctx);
+		await fire("agent_start", ctx);
+		const restartedBusy = state();
+		await fire("ui_prompt_start", ctx);
+		const restartedAsking = state();
+		await fire("ui_prompt_end", ctx);
+		const restartedResumed = state();
+		await fire("agent_end", ctx);
+		const ended = state();
+		await fire("agent_start", ctx);
+		await fire("ui_prompt_start", ctx);
+		await fire("ui_prompt_start", ctx);
+		await fire("session_start", ctx);
+		hookAs("a-session", "turn-start");
+		await fire("ui_prompt_start", ctx);
+		const afterSessionResetAsk = state();
+		await fire("ui_prompt_end", ctx);
+		const afterSessionResetEnd = state();
+		await fire("session_shutdown", ctx);
+		result({ idle, idleAfterPrompt, busy, busyAfterEnd, asking, nestedAsking, afterInner, resumed, restartedBusy, restartedAsking, restartedResumed, ended, afterSessionResetAsk, afterSessionResetEnd });
+		break;
+	}
 	case "timeout": {
 		const started = Date.now();
 		await fire("session_start", ctxFor("a-session"));
@@ -770,6 +818,28 @@ func TestPiExtensionCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	}, 10*time.Second)
 	if errors, _ := got["errors"].([]any); len(errors) != 0 {
 		t.Errorf("the lifecycle left notices: %v", errors)
+	}
+}
+
+func TestPiExtensionPromptEventsSetAndClearAskingDuringARun(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	got := runShimIn(t, root, "recado.ts", Extension(), piRunner, map[string]string{
+		"SCENARIO":         "promptState",
+		"RECADO_STATE_DIR": filepath.Join(root, "state"),
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	for key, want := range map[string]string{
+		"idle": "", "idleAfterPrompt": "", "busy": "busy",
+		"busyAfterEnd": "busy", "asking": "asking", "nestedAsking": "asking",
+		"afterInner": "asking", "resumed": "busy", "restartedBusy": "busy",
+		"restartedAsking": "asking", "restartedResumed": "busy", "ended": "idle",
+		"afterSessionResetAsk": "asking", "afterSessionResetEnd": "busy",
+	} {
+		if got[key] != want {
+			t.Errorf("%s = %v, want %s (all: %v)", key, got[key], want, got)
+		}
 	}
 }
 

@@ -64,6 +64,14 @@ exit 0
 	}
 }
 
+func TestIdleDoesNotTreatAskingAsIdle(t *testing.T) {
+	t.Setenv("RECADO_AGENTS_JSON", `{"agents":[{"id":"sub","address":"recado://local/sub","name":"sub","state":"asking"}]}`)
+	installRecadoStub(t, `printf '%s\n' "$RECADO_AGENTS_JSON"`+"\n")
+	if recado.Idle(context.Background(), "sub", "local") {
+		t.Fatal("Idle(asking) = true, want false")
+	}
+}
+
 func TestRegisteredMatchesAddressSuffixOnlyAfterSlash(t *testing.T) {
 	cases := []struct {
 		name    string

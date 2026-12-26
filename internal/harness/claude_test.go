@@ -114,6 +114,9 @@ func TestClaudeHookSettings(t *testing.T) {
 		{Event: "UserPromptSubmit", Command: "recado hook claude turn-start"},
 		{Event: "Stop", Command: "recado hook claude turn-end --hold"},
 		{Event: "StopFailure", Command: "recado hook claude turn-end"},
+		{Event: "Notification", Matcher: "permission_prompt", Command: "recado hook claude asking"},
+		{Event: "PostToolUse", Command: "recado hook claude resumed"},
+		{Event: "PostToolUseFailure", Command: "recado hook claude resumed"},
 		{Event: "Interrupt", Command: "recado hook claude turn-end"},
 	}
 	entries := hooks.Wanted()

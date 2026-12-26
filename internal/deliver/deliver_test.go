@@ -85,9 +85,11 @@ func TestPushDecision(t *testing.T) {
 		wantState  store.MessageState
 	}{
 		{"live harness that queues, busy", true, os.Getpid(), store.AgentBusy, true, store.StateQueued},
+		{"live harness that queues, asking", true, os.Getpid(), store.AgentAsking, true, store.StateQueued},
 		{"live harness that queues, no state", true, os.Getpid(), "", true, store.StateQueued},
 		{"live harness that cannot queue, idle", false, os.Getpid(), store.AgentIdle, true, store.StateQueued},
 		{"live harness that cannot queue, busy", false, os.Getpid(), store.AgentBusy, false, store.StateStored},
+		{"live harness that cannot queue, asking", false, os.Getpid(), store.AgentAsking, false, store.StateStored},
 		{"live harness that cannot queue, no state", false, os.Getpid(), "", false, store.StateStored},
 		{"dead harness that queues", true, deadPID, store.AgentIdle, false, store.StateStored},
 		{"dead harness that cannot queue", false, deadPID, store.AgentIdle, false, store.StateStored},
@@ -691,5 +693,30 @@ func TestDrainLeavesMessagesForABusyNonQueueingHarness(t *testing.T) {
 	}
 	if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != 0 {
 		t.Fatalf("pushes = %d, %v; want none: the harness was busy", len(pushes), err)
+	}
+}
+
+func TestDrainLockedLeavesMessagesForAnAskingNonQueueingHarness(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentAsking)
+	env := f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil)
+	if _, err := f.svc.Deliver(env); err != nil {
+		t.Fatal(err)
+	}
+
+	release, err := f.st.LockDelivery("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drained, err := f.svc.drainLocked("worker")
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(drained.Pushed) != 0 || len(drained.Stored) != 1 {
+		t.Fatalf("drainLocked = %d pushed, %d stored; want the message left for the turn-end hook", len(drained.Pushed), len(drained.Stored))
+	}
+	if pushes, err := f.fake.Pushes(); err != nil || len(pushes) != 0 {
+		t.Fatalf("pushes = %d, %v; want none: the harness was asking", len(pushes), err)
 	}
 }

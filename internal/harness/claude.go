@@ -82,6 +82,22 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 	if err != nil {
 		return HookPlan{}, err
 	}
+	if req.Event == "asking" || req.Event == "resumed" {
+		plan := DefaultHook(req)
+		plan.Silent = true
+		var in struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(input, &in) == nil {
+			if id := shortSessionID(in.SessionID, idHead); addr.ValidID(id) {
+				plan.AgentID = id
+			}
+		}
+		if plan.AgentID == "" {
+			plan.Ignore = true
+		}
+		return plan, nil
+	}
 	plan := DefaultHook(req)
 	var in struct {
 		SessionID string  `json:"session_id"`
@@ -210,6 +226,11 @@ func (c *Claude) HookSettings() (skill.Hooks, error) {
 			{Event: "UserPromptSubmit", Command: hookCommandPrefix + " turn-start"},
 			{Event: "Stop", Command: hookCommandPrefix + " turn-end --hold"},
 			{Event: "StopFailure", Command: hookCommandPrefix + " turn-end"},
+			// Notification's permission_prompt matcher and PostToolUseFailure are
+			// older than minClaudeVersion, so every supported release takes them.
+			{Event: "Notification", Matcher: "permission_prompt", Command: hookCommandPrefix + " asking"},
+			{Event: "PostToolUse", Command: hookCommandPrefix + " resumed"},
+			{Event: "PostToolUseFailure", Command: hookCommandPrefix + " resumed"},
 		},
 		// The version gate is there because an older release does not take a
 		// hook event it does not know well. Claude Code's changelog says that

@@ -46,7 +46,7 @@ func TestHookRejectsUnknownEvent(t *testing.T) {
 	f := setup(t, false)
 	err := f.svc.Hook(store.Agent{ID: "worker"}, harness.HookPlan{Event: "unexpected"}, io.Discard, false, writeStored)
 	var unknown UnknownHookEvent
-	if !errors.As(err, &unknown) || unknown != "unexpected" || err.Error() != `unknown hook event "unexpected": want session-start, turn-start or turn-end` {
+	if !errors.As(err, &unknown) || unknown != "unexpected" || err.Error() != `unknown hook event "unexpected": want session-start, turn-start, turn-end, asking or resumed` {
 		t.Fatalf("unknown event error = %v", err)
 	}
 	if _, err := f.st.Lookup("worker"); !errors.Is(err, store.ErrUnknownAgent) {
@@ -851,5 +851,114 @@ func TestHookSessionStartKeepsOrReplacesTheRecordedModel(t *testing.T) {
 				t.Errorf("launched_by = %q, want %q", got.LaunchedBy, tc.wantLaunched)
 			}
 		})
+	}
+}
+
+func TestHookPromptStateChangesOnlyBetweenBusyAndAsking(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentBusy)
+	res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := res.Message.Envelope.ID
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+	hook := func(event string) store.Agent {
+		t.Helper()
+		var out bytes.Buffer
+		if err := f.svc.Hook(agent, harness.HookPlan{Event: event, Silent: true}, &out, false, writeStored); err != nil {
+			t.Fatal(err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("%s hook wrote %q, want nothing", event, out.String())
+		}
+		got, err := f.st.Lookup("worker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	asking := hook("asking")
+	if asking.State != store.AgentAsking {
+		t.Fatalf("state after asking = %q, want asking", asking.State)
+	}
+	if got := f.state(t, "worker", waiting); got != store.StateStored {
+		t.Errorf("message state after asking = %q, want stored", got)
+	}
+	pushes, err := f.fake.Pushes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pushes) != 0 {
+		t.Errorf("asking delivered %d messages, want none", len(pushes))
+	}
+	if got := hook("asking"); got.State != store.AgentAsking || got.StateTS != asking.StateTS {
+		t.Errorf("second asking = %s at %s, want asking at %s", got.State, got.StateTS, asking.StateTS)
+	}
+	if got := hook("resumed"); got.State != store.AgentBusy {
+		t.Errorf("state after resumed = %q, want busy", got.State)
+	}
+	if got := hook("resumed"); got.State != store.AgentBusy {
+		t.Errorf("resumed on busy = %q, want busy", got.State)
+	}
+	if got := f.state(t, "worker", waiting); got != store.StateStored {
+		t.Errorf("message state after resumed = %q, want stored", got)
+	}
+
+	// An asking event only moves a busy agent: idle stays idle so a push still
+	// reaches it, and the mailbox is not touched.
+	f.register(t, "idle", os.Getpid(), store.AgentIdle)
+	before, err := f.st.Lookup("idle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Hook(store.Agent{ID: "idle", Harness: "fake", PID: os.Getpid()}, harness.HookPlan{Event: "asking", Silent: true}, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	after, err := f.st.Lookup("idle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != store.AgentIdle || after.StateTS != before.StateTS {
+		t.Errorf("asking idle = %s at %s, want idle at %s", after.State, after.StateTS, before.StateTS)
+	}
+
+	// An existing turn-start or turn-end also ends asking.
+	f.register(t, "turns", os.Getpid(), store.AgentAsking)
+	if err := f.svc.Hook(store.Agent{ID: "turns", Harness: "fake", PID: os.Getpid()}, harness.HookPlan{Event: "turn-end", TurnEnd: harness.TurnEndIdle}, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.st.Lookup("turns"); err != nil || got.State != store.AgentIdle {
+		t.Errorf("turn-end on asking = %v, %v; want idle", got.State, err)
+	}
+	if err := f.st.SetState("turns", store.AgentAsking); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Hook(store.Agent{ID: "turns", Harness: "fake", PID: os.Getpid()}, harness.HookPlan{Event: "turn-start"}, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.st.Lookup("turns"); err != nil || got.State != store.AgentBusy {
+		t.Errorf("turn-start on asking = %v, %v; want busy", got.State, err)
+	}
+
+	// Unknown agents are ignored, and a non-silent asking hook answers for
+	// harness shims with an empty drained result.
+	if err := f.svc.Hook(store.Agent{ID: "ghost", Harness: "fake", PID: os.Getpid()}, harness.HookPlan{Event: "asking", Silent: true}, io.Discard, false, writeStored); err != nil {
+		t.Errorf("asking unknown agent = %v, want nil", err)
+	}
+	if _, err := f.st.Lookup("ghost"); !errors.Is(err, store.ErrUnknownAgent) {
+		t.Errorf("asking unknown registered an agent: %v", err)
+	}
+	called := false
+	standard := func(io.Writer, []store.Message, []store.Message, bool) error {
+		called = true
+		return nil
+	}
+	if err := f.svc.Hook(agent, harness.HookPlan{Event: "asking"}, io.Discard, true, standard); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Error("non-silent asking did not pass its empty drain to the harness adapter")
 	}
 }

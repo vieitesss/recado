@@ -89,7 +89,7 @@ func TestUnknownHookEventKeepsErrorAndExitCode(t *testing.T) {
 			if code := exitCode(err); code != tc.code {
 				t.Fatalf("exit code = %d, want %d (error %v)", code, tc.code, err)
 			}
-			const want = `unknown hook event "unknown": want session-start, turn-start or turn-end`
+			const want = `unknown hook event "unknown": want session-start, turn-start, turn-end, asking or resumed`
 			if err == nil || err.Error() != want || out != "" {
 				t.Fatalf("output = %q, error = %v; want no output and %q", out, err, want)
 			}
@@ -103,7 +103,7 @@ func TestUnknownHookEventReportsOriginalDialectEvent(t *testing.T) {
 	t.Setenv("RECADO_HARNESS", "")
 	t.Setenv("RECADO_ADDR", "worker")
 	out, err := exec(t, a, "", "hook", "dialect", "invalid-plan")
-	const want = `unknown hook event "invalid-plan": want session-start, turn-start or turn-end`
+	const want = `unknown hook event "invalid-plan": want session-start, turn-start, turn-end, asking or resumed`
 	if out != "" || err == nil || err.Error() != want || exitCode(err) != 2 {
 		t.Fatalf("output = %q, error = %v, exit = %d; want %q and exit 2", out, err, exitCode(err), want)
 	}
