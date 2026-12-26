@@ -87,10 +87,10 @@ type blockingHarness struct {
 	pushes  atomic.Int32
 }
 
-func (h *blockingHarness) Name() string          { return "block" }
-func (h *blockingHarness) QueuesWhileBusy() bool { return true }
-func (h *blockingHarness) Shims() []harness.Shim { return nil }
-func (h *blockingHarness) Check() error          { return nil }
+func (h *blockingHarness) Name() string                   { return "block" }
+func (h *blockingHarness) QueuesWhileBusy() bool          { return true }
+func (h *blockingHarness) Shims() ([]harness.Shim, error) { return nil, nil }
+func (h *blockingHarness) Check() error                   { return nil }
 func (h *blockingHarness) Push(store.Agent, harness.Outgoing) error {
 	if h.pushes.Add(1) == 1 {
 		close(h.started)
