@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -77,14 +78,19 @@ func pushCount(t *testing.T, fake *harness.Fake) int {
 // notice or waiting failure behind.
 func nothingRepeated(t *testing.T, rig *pullRig, fake *harness.Fake, pushes, records int) {
 	t.Helper()
+	nothingWithNotices(t, rig, fake, pushes, records, records)
+}
+
+func nothingWithNotices(t *testing.T, rig *pullRig, fake *harness.Fake, pushes, records, notices int) {
+	t.Helper()
 	if got := pushCount(t, fake); got != pushes {
 		t.Errorf("%d pushes after the replay, want %d", got, pushes)
 	}
 	if got := rig.records(t); len(got) != records {
 		t.Errorf("%d undeliverable records after the replay, want %d: %+v", len(got), records, got)
 	}
-	if got := rig.notices(t); len(got) != records {
-		t.Errorf("%d notices after the replay, want %d: %+v", len(got), records, got)
+	if got := rig.notices(t); len(got) != notices {
+		t.Errorf("%d notices after the replay, want %d: %+v", len(got), notices, got)
 	}
 	failing, _, err := readFailures(rig.base + ".undeliverable-state")
 	if err != nil || len(failing) != 0 {
@@ -332,7 +338,36 @@ func TestPullSkipsAMessageRecordedByAPullThatThenFailed(t *testing.T) {
 	if got := rig.bodies(t, "d4444444"); len(got) != 0 {
 		t.Fatalf("ghost got %q, want nothing already recorded", got)
 	}
-	nothingRepeated(t, rig, fake, pushes, 1)
+	// The earlier pull sent the notice before it failed to clear the failure.
+	// Nothing records that it was sent, so the replay sends it once more.
+	nothingWithNotices(t, rig, fake, pushes, 1, 2)
+}
+
+func TestPullSendsTheNoticeOfAMessageLeftRecordedAndFailing(t *testing.T) {
+	rig, _ := bossRig(t)
+	lost := appendStreamMessageTo(t, rig.remote, "host", "ghost", "lost")
+	if _, err := rig.pull(t, t0); err == nil {
+		t.Fatal("pull = nil, want the grace period")
+	}
+	// A Relay killed after recording the message undeliverable and before
+	// sending its notice leaves the record and the first failure behind.
+	rec := undeliverableRecord{Envelope: lost, Reason: "unknown agent", Time: envelope.FormatTime(t0.Add(undeliverableGrace))}
+	if _, err := appendUndeliverable(rig.local, rig.base+".undeliverable", rec); err != nil {
+		t.Fatal(err)
+	}
+	rig.newRelay()
+	rig.cursor = 0
+
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("pull done=%v err=%v, want caught up", done, err)
+	}
+	notices := rig.notices(t)
+	if len(notices) != 1 || notices[0].Kind != envelope.KindUndeliverable || !strings.Contains(notices[0].Body, "unknown agent") {
+		t.Fatalf("notices = %+v, want one undeliverable notice", notices)
+	}
+	if failing, _, err := readFailures(rig.base + ".undeliverable-state"); err != nil || len(failing) != 0 {
+		t.Fatalf("still failing after the recovered notice: %v, %v", failing, err)
+	}
 }
 
 func TestPullReplayAfterTheOutboxIDChangesSkipsWhatItDelivered(t *testing.T) {
