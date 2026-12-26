@@ -370,6 +370,85 @@ func TestPullSendsTheNoticeOfAMessageLeftRecordedAndFailing(t *testing.T) {
 	}
 }
 
+func TestPullReplayAfterACrashNoticeHidesRecordedLocalPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, rig *pullRig) (envelope.Envelope, string, []string, string)
+	}{
+		{
+			name: "ambiguous name",
+			setup: func(t *testing.T, rig *pullRig) (envelope.Envelope, string, []string, string) {
+				ambiguousReviewers(t, rig.local)
+				lost := appendStreamMessageTo(t, rig.remote, "host", "reviewer", "lost")
+				if _, err := rig.pull(t, t0); err == nil {
+					t.Fatal("pull = nil, want the grace period")
+				}
+				_, cause := rig.local.ResolveRecipient("reviewer")
+				if cause == nil {
+					t.Fatal("reviewer resolved, want ambiguity")
+				}
+				reason := cause.Error()
+				secrets := []string{"reviewer-one", "reviewer-two", "/work/reviewer-one-dir", "/work/reviewer-two-dir"}
+				for _, secret := range secrets {
+					if !strings.Contains(reason, secret) {
+						t.Fatalf("reason %q does not carry %q", reason, secret)
+					}
+				}
+				return lost, reason, secrets, "matches more than one agent"
+			},
+		},
+		{
+			name: "damaged registry entry",
+			setup: func(t *testing.T, rig *pullRig) (envelope.Envelope, string, []string, string) {
+				damaged := filepath.Join(rig.local.Root(), "agents", "broken-77.json")
+				if err := os.WriteFile(damaged, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				lost := appendStreamMessageTo(t, rig.remote, "host", "broken-77", "lost")
+				if _, err := rig.pull(t, t0); err == nil {
+					t.Fatal("pull = nil, want the grace period")
+				}
+				_, cause := rig.local.ResolveRecipient("broken-77")
+				if cause == nil {
+					t.Fatal("broken-77 resolved, want a damaged entry")
+				}
+				reason := "damaged registry entry: " + cause.Error()
+				secrets := []string{"agents/", "broken-77.json"}
+				for _, secret := range secrets {
+					if !strings.Contains(reason, secret) {
+						t.Fatalf("reason %q does not carry %q", reason, secret)
+					}
+				}
+				return lost, reason, secrets, "the registry entry for agent"
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, _ := bossRig(t)
+			lost, reason, secrets, visible := tc.setup(t, rig)
+			rec := undeliverableRecord{Envelope: lost, Reason: reason, Time: envelope.FormatTime(t0.Add(undeliverableGrace))}
+			if _, err := appendUndeliverable(rig.local, rig.base+".undeliverable", rec); err != nil {
+				t.Fatal(err)
+			}
+			rig.newRelay()
+			rig.cursor = 0
+
+			if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+				t.Fatalf("pull done=%v err=%v, want caught up", done, err)
+			}
+			notices := rig.notices(t)
+			if len(notices) != 1 || notices[0].Kind != envelope.KindUndeliverable || !strings.Contains(notices[0].Body, visible) {
+				t.Fatalf("notices = %+v, want one undeliverable notice with %q", notices, visible)
+			}
+			for _, secret := range secrets {
+				if strings.Contains(notices[0].Body, secret) {
+					t.Fatalf("notice tells the other machine %q: %s", secret, notices[0].Body)
+				}
+			}
+		})
+	}
+}
+
 func TestPullReplayAfterTheOutboxIDChangesSkipsWhatItDelivered(t *testing.T) {
 	rig, fake := bossRig(t)
 	appendStreamMessageTo(t, rig.remote, "host", "boss", "first")
