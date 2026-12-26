@@ -16,6 +16,15 @@ import (
 	"testing"
 )
 
+// resolvedPath returns path with symlinks resolved, or path itself when it
+// cannot be resolved.
+func resolvedPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
 func TestUpdateInstallsOverTheRunningBinaryThenRunsSetup(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "install-it")
 	a, _ := newTestApp(t, false)
@@ -197,7 +206,7 @@ func TestUpdateStopsWhenInstallFails(t *testing.T) {
 
 func TestUpdateInstallsOverANonRecadoBinary(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "install-it")
-	dir := t.TempDir()
+	dir := resolvedPath(t.TempDir())
 	bin := filepath.Join(dir, "recado-dev")
 	if err := writeExecutable(bin, []byte("old-binary"), 0o700); err != nil {
 		t.Fatal(err)
@@ -247,7 +256,7 @@ func TestUpdateInstallsOverANonRecadoBinary(t *testing.T) {
 
 func TestUpdateSaysWhenTheInstallLeftTheBinaryUnchanged(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "old-install")
-	dir := t.TempDir()
+	dir := resolvedPath(t.TempDir())
 	bin := filepath.Join(dir, "recado-dev")
 	if err := writeExecutable(bin, []byte("old-binary"), 0o700); err != nil {
 		t.Fatal(err)
@@ -284,7 +293,7 @@ func TestUpdateSaysWhenTheInstallLeftTheBinaryUnchanged(t *testing.T) {
 
 func TestUpdateReportsInstalledWhenTheSameVersionReplacesTheFile(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "install-same-version")
-	dir := t.TempDir()
+	dir := resolvedPath(t.TempDir())
 	bin := filepath.Join(dir, "recado")
 	if err := writeExecutable(bin, []byte("same-binary"), 0o700); err != nil {
 		t.Fatal(err)
@@ -317,7 +326,7 @@ func TestUpdateReportsInstalledWhenTheSameVersionReplacesTheFile(t *testing.T) {
 
 func TestUpdateMainInstallsOverANonRecadoBinary(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "")
-	dir := t.TempDir()
+	dir := resolvedPath(t.TempDir())
 	bin := filepath.Join(dir, "recado-dev")
 	if err := writeExecutable(bin, []byte("old-binary"), 0o700); err != nil {
 		t.Fatal(err)
