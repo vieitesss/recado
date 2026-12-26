@@ -19,10 +19,8 @@ That PID is the shared `codex app-server`, not the session: since 0.150 the TUI
 is a client of one app-server per `$CODEX_HOME`, and the app-server spawns the
 hooks. Every session therefore records the same parent PID, so `Live()` answers
 "the shared app-server runs" for all of them, and `SingleSession() == false`:
-a new id supersedes nothing and retires nothing. The price is that recado has no
-per-session liveness signal a hook can reach. A session that was closed or
-superseded by `/new` stays listed live, and a push to it makes the app-server
-resume the thread and run an invisible turn. Nothing is lost; the turn is real.
+a new id supersedes nothing and retires nothing. What ends
+a session is its own `SessionEnd` hook.
 
 Messages that arrive mid-turn stay `stored` until the `Stop` hook runs
 `recado hook codex turn-end --hold`. That hook claims them and returns
@@ -31,6 +29,26 @@ messages. Continuation turns started by `Stop` do not fire `UserPromptSubmit`,
 so the registry can briefly report idle during a continuation turn. If a push
 runs then, `codex queue` parks the message until the continuation ends rather
 than injecting it mid-turn.
+
+## SessionEnd marks a session gone
+
+Codex runs `SessionEnd` when it unloads a session: when it is archived or
+deleted, at a clean app-server shutdown, and once its last client has been away
+for 60 seconds (30 minutes on 0.150), a killed one included.
+`recado hook codex session-end` returns the session's queued messages to
+`stored` and marks its entry gone, so nothing is pushed to it. The next
+`SessionStart` or turn hook brings it back.
+
+Codex keeps a queued message on disk until its turn starts, so one that recado
+returned may arrive twice after a resume.
+[ADR 0008](0008-pi-and-opencode-receive-through-a-shim-socket.md) accepts that
+over a loss.
+
+The hook counts only for the thread id the entry records: a launched Codex keeps
+its address across `/new`, and the old thread's end arrives after the new one
+has started. Until `SessionEnd` runs, a closed session still shows as live and a
+push to it runs an invisible turn. It also stays live when Codex cuts the hook
+off, after 1 second.
 
 ## Agent id from the UUID tail
 
@@ -62,7 +80,7 @@ hands the backlog over, the one channel proven end to end.
 
 ## Hook trust stays with the user
 
-`recado skill setup` merges recado's four hook entries into
+`recado skill setup` merges recado's five hook entries into
 `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json` by default, and does not
 write `[hooks.state]` trust hashes into `~/.codex/config.toml`. Codex records
 trust per hook definition by hash and skips untrusted hooks until the user
