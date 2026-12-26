@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestArchiveRemovesOnlyOldLeftoverTemps(t *testing.T) {
@@ -60,6 +62,44 @@ func TestArchiveRemovesOnlyOldLeftoverTemps(t *testing.T) {
 	}
 	for _, path := range append(keep, fresh) {
 		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s was removed: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+func TestArchiveKeepsStaleTempsThatAreDirectoriesOrSymlinks(t *testing.T) {
+	s, root := open(t)
+	dir := filepath.Join(root, "agents")
+	if err := os.MkdirAll(dir, DirMode); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+
+	oldDir := filepath.Join(dir, ".sub-1.json.123")
+	if err := os.Mkdir(oldDir, DirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(oldDir, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(root, "target.txt")
+	if err := os.WriteFile(target, []byte("keep"), FileMode); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, ".sub-2.json.456")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	ts := unix.NsecToTimespec(old.UnixNano())
+	if err := unix.UtimesNanoAt(unix.AT_FDCWD, link, []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		t.Fatal(err)
+	}
+
+	archiveGone(t, s, "")
+
+	for _, path := range []string{oldDir, link, target} {
+		if _, err := os.Lstat(path); err != nil {
 			t.Errorf("%s was removed: %v", filepath.Base(path), err)
 		}
 	}
