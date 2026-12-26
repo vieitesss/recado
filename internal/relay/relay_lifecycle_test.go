@@ -263,6 +263,108 @@ wait`)
 	store.Unlock(successor)
 }
 
+func TestRelayHoldsInstanceLockWhileSavingCursor(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		push   bool
+	}{
+		{
+			name: "delivered envelope",
+			script: `printf '{"offset":1,"envelope":%s}\n' "$(cat "$dir/envelope")"
+echo '{"offset":1,"caught_up":true}'`,
+			push: true,
+		},
+		{
+			name:   "watermark without an envelope",
+			script: `echo '{"offset":1,"caught_up":true}'`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rig := newLogRig(t, tt.script)
+			rig.relay.SenderCheckInterval = 10 * time.Millisecond
+			if tt.push {
+				rig.envelopeFor(t, "manager")
+				releasePush := make(chan struct{})
+				close(releasePush)
+				rig.relay.Delivery.Harnesses = harness.Set{&blockingHarness{started: make(chan struct{}), release: releasePush}}
+			}
+			if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid(), Harness: "block"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+				t.Fatal(err)
+			}
+			saveStarted := make(chan struct{})
+			releaseSave := make(chan struct{})
+			var saveOnce sync.Once
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseSave) }) }
+			rig.relay.saveCursor = func(base string, n int64) error {
+				saveOnce.Do(func() { close(saveStarted) })
+				<-releaseSave
+				return writeCursor(base, n)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			var runErr error
+			runDone := make(chan struct{})
+			go func() {
+				runErr = rig.relay.Run(ctx, "rpi")
+				close(runDone)
+			}()
+			t.Cleanup(func() {
+				release()
+				cancel()
+				select {
+				case <-runDone:
+				case <-time.After(30 * time.Second):
+				}
+			})
+			select {
+			case <-saveStarted:
+			case <-runDone:
+				t.Fatalf("relay ended before saving its cursor: %v", runErr)
+			case <-time.After(30 * time.Second):
+				t.Fatal("relay did not reach its cursor save")
+			}
+			if err := rig.st.Register(store.Agent{ID: "manager", PID: deadPID, Harness: "block"}); err != nil {
+				t.Fatal(err)
+			}
+			// Let sender checks run while the save is held and no Sender is live.
+			time.Sleep(500 * time.Millisecond)
+			successor, err := tryInstanceLock(rig.base + ".lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if successor != nil {
+				store.Unlock(successor)
+				t.Fatal("relay released its instance lock while the cursor save was held")
+			}
+			release()
+			select {
+			case <-runDone:
+				if runErr != nil {
+					t.Fatal(runErr)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("relay did not end after saving its cursor")
+			}
+			if cursor, err := readCursor(rig.base); err != nil || cursor != 1 {
+				t.Fatalf("cursor = %d, %v; want 1", cursor, err)
+			}
+			successor, err = tryInstanceLock(rig.base + ".lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if successor == nil {
+				t.Fatal("relay did not release its instance lock")
+			}
+			store.Unlock(successor)
+		})
+	}
+}
+
 func TestRelayWithNoLiveSenderSkipsTheReconnectDelay(t *testing.T) {
 	rig := newLogRig(t, `if [ "$n" = 5 ]; then
 	rm "$root/agents/manager.json"
