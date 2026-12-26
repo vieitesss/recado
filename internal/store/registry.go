@@ -143,7 +143,7 @@ func (s *Store) Rewrite(a Agent) error {
 	}
 	data = append(data, '\n')
 	// The slow part, the sync, stays outside the lock.
-	pending, err := atomicfile.Prepare(s.entryPath(activeDir, a.ID), data, FileMode)
+	pending, err := atomicfile.PrepareWithSync(s.entryPath(activeDir, a.ID), data, FileMode, s.fsync)
 	if err != nil {
 		return err
 	}

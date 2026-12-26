@@ -49,6 +49,9 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		}
 		return writeHookResponse(plan, out, drainResult{}, json, standard)
 	}
+	if plan.Event == "session-end" {
+		return s.endSession(agent, plan)
+	}
 	configure := plan.Configure
 	plan.Configure = func(agent *store.Agent) error {
 		if configure != nil {
@@ -106,7 +109,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		if err := s.ensureHookAgent(agent, plan.Configure); err != nil {
 			return err
 		}
-		if err := s.turnStart(id, plan.TurnPrompt); err != nil {
+		if err := s.turnStart(id, agent.Harness, plan.ThreadID, plan.TurnPrompt); err != nil {
 			return err
 		}
 	case "turn-end":
@@ -115,13 +118,13 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		}
 		switch plan.TurnEnd {
 		case harness.TurnEndBusy:
-			err = s.markBusy(id)
+			err = s.markBusy(id, agent.Harness, plan.ThreadID)
 		case harness.TurnEndIdle:
-			err = s.markIdle(id)
+			err = s.markIdle(id, agent.Harness, plan.ThreadID)
 		case harness.TurnEndHold:
-			drained, err = s.hold(id)
+			drained, err = s.hold(id, agent.Harness, plan.ThreadID)
 		default:
-			drained, err = s.turnEnd(id)
+			drained, err = s.turnEnd(id, agent.Harness, plan.ThreadID)
 		}
 	default:
 		return UnknownHookEvent(plan.Event)
@@ -143,6 +146,50 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 				return err
 			}
 		} else if err := s.Store.MarkHandedOver(id, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// endSession marks a Codex thread gone and returns everything it queued to
+// stored. An event naming another process, harness, thread or no entry is a
+// no-op so a late end from an old runtime cannot end a resumed session.
+func (s *Service) endSession(agent store.Agent, plan harness.HookPlan) error {
+	release, err := s.Store.LockDelivery(agent.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	old, err := s.Store.Lookup(agent.ID)
+	if isMissingOrDamaged(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if old.Harness != agent.Harness {
+		return nil
+	}
+	if plan.ThreadID == "" || old.Endpoint != plan.ThreadID {
+		return nil
+	}
+	if plan.Process <= 0 || old.ReplacedBy(plan.Process) {
+		return nil
+	}
+	// An entry of another PID namespace cannot be judged as this process's.
+	if !old.Live() && !old.KnownGone() {
+		return nil
+	}
+	// Return queued messages before retiring the entry. If the write fails or
+	// the hook is killed in between, the entry stays live, as before, rather
+	// than a retired thread reviving with its messages marked read.
+	if err := s.Store.ReleaseQueued(agent.ID); err != nil {
+		return err
+	}
+	if !old.Retired {
+		old.Retired = true
+		if err := s.Store.Rewrite(old); err != nil {
 			return err
 		}
 	}

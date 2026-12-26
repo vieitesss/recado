@@ -107,6 +107,7 @@ func TestCodexHookSettings(t *testing.T) {
 		{Event: "UserPromptSubmit", Command: "recado hook codex turn-start"},
 		{Event: "Stop", Command: "recado hook codex turn-end --hold"},
 		{Event: "Interrupt", Command: "recado hook codex interrupt"},
+		{Event: "SessionEnd", Command: "recado hook codex session-end"},
 	}
 	if len(hooks.Entries) != len(wantEntries) {
 		t.Fatalf("Entries = %+v, want %+v", hooks.Entries, wantEntries)
@@ -220,6 +221,121 @@ func TestCodexHookSettingsPreserveTheUsersHooks(t *testing.T) {
 	}
 }
 
+const fourCodexHooks = `{
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "recado hook codex session-start --store"}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "recado hook codex turn-start"}]}
+    ],
+    "Stop": [
+      {"hooks": [
+        {"type": "command", "command": "recado hook codex turn-end --hold"}
+      ]}
+    ],
+    "Interrupt": [
+      {"hooks": [{"type": "command", "command": "recado hook codex interrupt"}]}
+    ],
+    "SessionEnd": [
+      {"hooks": [{"type": "command", "command": "~/.codex/hooks/end-log.sh", "timeout": 5}]}
+    ],
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.codex/hooks/guard.sh", "timeout": 5}]}
+    ]
+  }
+}`
+
+func TestCodexHookSettingsUpgradesAFourEntryFile(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "hooks.json")
+	if err := os.WriteFile(path, []byte(fourCodexHooks), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hooks, err := (&Codex{Home: home}).HookSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := hooks.Inspect(); err != nil || state != skill.Outdated {
+		t.Fatalf("Inspect before upgrade = %v, %v; want outdated", state, err)
+	}
+	if err := hooks.Install(); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := hooks.Inspect(); err != nil || state != skill.Current {
+		t.Fatalf("Inspect after upgrade = %v, %v; want current", state, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+				Timeout int    `json:"timeout"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("hooks.json after upgrade is not JSON: %v\n%s", err, data)
+	}
+	commands := func(event string) []string {
+		var out []string
+		for _, group := range got.Hooks[event] {
+			for _, hook := range group.Hooks {
+				out = append(out, hook.Command)
+			}
+		}
+		return out
+	}
+	for _, cmd := range []string{
+		"recado hook codex session-start --store",
+		"recado hook codex turn-start",
+		"recado hook codex turn-end --hold",
+		"recado hook codex interrupt",
+		"recado hook codex session-end",
+	} {
+		if !strings.Contains(string(data), cmd) {
+			t.Errorf("upgraded hooks.json holds no %q:\n%s", cmd, data)
+		}
+	}
+	if got := commands("SessionEnd"); len(got) != 2 || got[0] != "~/.codex/hooks/end-log.sh" || got[1] != "recado hook codex session-end" {
+		t.Errorf("SessionEnd commands = %q, want the user's end hook then recado's session end", got)
+	}
+	if groups := got.Hooks["PreToolUse"]; len(groups) != 1 || groups[0].Matcher != "Bash" || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Command != "~/.codex/hooks/guard.sh" || groups[0].Hooks[0].Timeout != 5 {
+		t.Errorf("PreToolUse = %+v, want the user's guard untouched", got.Hooks["PreToolUse"])
+	}
+	var oldWithoutTimeout int
+	for _, group := range got.Hooks["Stop"] {
+		for _, hook := range group.Hooks {
+			if hook.Command == "recado hook codex turn-end --hold" {
+				oldWithoutTimeout = hook.Timeout
+			}
+		}
+	}
+	if oldWithoutTimeout != 0 {
+		t.Errorf("the existing Stop hook gained timeout %d; the four old entries must stay unchanged", oldWithoutTimeout)
+	}
+	if removed, err := hooks.Remove(); err != nil || !removed {
+		t.Fatalf("Remove after upgrade = %v, %v; want true, nil", removed, err)
+	}
+	left, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"~/.codex/hooks/end-log.sh", "~/.codex/hooks/guard.sh", `"matcher"`} {
+		if !strings.Contains(string(left), want) {
+			t.Errorf("after remove hooks.json lost %q:\n%s", want, left)
+		}
+	}
+	if strings.Contains(string(left), "recado hook codex") {
+		t.Errorf("after remove hooks.json still holds recado's entries:\n%s", left)
+	}
+}
+
 const codexSessionInput = `{"session_id":"01a2231d-2d78-7922-9df2-27c155547f35","transcript_path":"/tmp/rollout.jsonl","cwd":"/tmp/my-project","hook_event_name":"SessionStart","model":"gpt-6-luna","permission_mode":"bypassPermissions","source":"startup"}`
 
 func TestCodexHookPlanForEveryEvent(t *testing.T) {
@@ -231,6 +347,7 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 		wantKeep     bool
 		wantTurnEnd  TurnEnd
 		wantResponse HookResponse
+		wantSilent   bool
 	}{
 		{
 			name:      "session start",
@@ -266,6 +383,12 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			wantEvent:   "turn-end",
 			wantTurnEnd: TurnEndBusy,
 		},
+		{
+			name:       "session end is silent",
+			req:        HookRequest{Event: "session-end"},
+			wantEvent:  "session-end",
+			wantSilent: true,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -286,6 +409,9 @@ func TestCodexHookPlanForEveryEvent(t *testing.T) {
 			}
 			if plan.Response != c.wantResponse {
 				t.Errorf("Response = %+v, want %+v", plan.Response, c.wantResponse)
+			}
+			if plan.Silent != c.wantSilent {
+				t.Errorf("Silent = %v, want %v", plan.Silent, c.wantSilent)
 			}
 			if plan.AgentID != "55547f35" {
 				t.Errorf("AgentID = %q, want the session tail 55547f35", plan.AgentID)

@@ -31,6 +31,11 @@ type Pending struct{ tmp, path string }
 // Prepare does the slow part of Write: it writes and syncs a hidden temporary
 // file next to path.
 func Prepare(path string, data []byte, mode os.FileMode) (Pending, error) {
+	return PrepareWithSync(path, data, mode, (*os.File).Sync)
+}
+
+// PrepareWithSync is Prepare with sync in place of the temporary file's Sync.
+func PrepareWithSync(path string, data []byte, mode os.FileMode, sync func(*os.File) error) (Pending, error) {
 	_, base := filepath.Split(path)
 	// macOS refuses a name that is not UTF-8, so drop a rune cut in two.
 	base = strings.ToValidUTF8(base[:min(len(base), MaxTempBase)], "")
@@ -45,7 +50,7 @@ func Prepare(path string, data []byte, mode os.FileMode) (Pending, error) {
 		err = f.Chmod(mode)
 	}
 	if err == nil {
-		err = f.Sync()
+		err = sync(f)
 	}
 	if e := f.Close(); err == nil {
 		err = e
