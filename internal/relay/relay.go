@@ -28,11 +28,12 @@ import (
 // Relay owns Sender enrollment and the Relay lifecycle for each Machine.
 // Start launches a detached relay; nil launches the recado relay command.
 type Relay struct {
-	Delivery *deliver.Service
-	Start    func(machine string) error
-	Now      func() time.Time       // defaults to time.Now; tests inject a clock
-	Hostname func() (string, error) // defaults to os.Hostname; tests inject one
-	StopWait time.Duration          // limit of Replace's waits; zero means the default
+	Delivery   *deliver.Service
+	Start      func(machine string) error
+	Now        func() time.Time       // defaults to time.Now; tests inject a clock
+	Hostname   func() (string, error) // defaults to os.Hostname; tests inject one
+	StopWait   time.Duration          // limit of Replace's waits; zero means the default
+	saveCursor func(base string, n int64) error
 }
 
 func (r Relay) now() time.Time {
@@ -237,7 +238,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		return err
 	}
 	delay := 200 * time.Millisecond
-	p := &puller{svc: r.Delivery, machine: machine, names: names, base: base, cursor: cursor, dealt: &dealtWith{}, log: log, now: now, stopSignals: sigCtx.Done(), exit: instance.releaseForSignal}
+	p := &puller{svc: r.Delivery, machine: machine, names: names, base: base, cursor: cursor, dealt: &dealtWith{}, log: log, now: now, stopSignals: sigCtx.Done(), exit: instance.releaseForSignal, saveCursor: r.saveCursor}
 	caughtUp := func() (bool, error) {
 		exit, err := instance.mayExitAtWatermark()
 		if err == nil {
@@ -441,6 +442,7 @@ type puller struct {
 	now         func() time.Time
 	stopSignals <-chan struct{}
 	exit        func()
+	saveCursor  func(base string, n int64) error
 }
 
 // pull reads the Outbox from the cursor and delivers what it holds, until the
@@ -537,6 +539,10 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	if err != nil {
 		return false, false, err
 	}
+	saveCursor := p.saveCursor
+	if saveCursor == nil {
+		saveCursor = writeCursor
+	}
 	consumer := store.OutboxConsumer{
 		Cursor:       &p.cursor,
 		OutboxID:     outboxID,
@@ -595,7 +601,7 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			}
 			return handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
 		},
-		SaveCursor: func(n int64) error { return writeCursor(p.base, n) },
+		SaveCursor: func(n int64) error { return saveCursor(p.base, n) },
 		CaughtUp: func() (bool, error) {
 			mu.Lock()
 			defer mu.Unlock()
