@@ -326,9 +326,12 @@ func (s *Service) markBusy(id, harnessName, thread string) error {
 	return s.Store.SetState(id, store.AgentBusy)
 }
 
-// restoreThreadLocked brings a retired entry back when a Codex turn hook names
-// the thread it was retired under. Other harnesses never set a thread id, so
-// an entry retired in a single-session harness stays retired.
+// restoreThreadLocked brings a retired entry of the same harness back when a
+// turn hook names a thread: a Codex session that kept its address across /new
+// and whose session-start was skipped or cut off. The hook's thread becomes
+// the endpoint, so a late session-end of the old thread cannot end it. A live
+// entry keeps its endpoint, and harnesses that do not set a thread id leave
+// their retired entries alone.
 func (s *Service) restoreThreadLocked(id, harnessName, thread string) error {
 	if thread == "" {
 		return nil
@@ -340,10 +343,11 @@ func (s *Service) restoreThreadLocked(id, harnessName, thread string) error {
 	if err != nil {
 		return err
 	}
-	if !old.Retired || old.Harness != harnessName || old.Endpoint != thread {
+	if !old.Retired || old.Harness != harnessName {
 		return nil
 	}
 	old.Retired = false
+	old.Endpoint = thread
 	return s.Store.Rewrite(old)
 }
 
