@@ -326,6 +326,27 @@ switch (scenario) {
 		result({ errors, sends });
 		break;
 	}
+	case "promptState": {
+		const ctx = ctxFor("a-session");
+		const state = () => JSON.parse(recado("agents", "--json")).agents.find((a) => a.id === "a-session")?.state ?? "";
+		await fire("session_start", ctx);
+		const idle = state();
+		await fire("ui_prompt_start", ctx);
+		const idleAfterPrompt = state();
+		await fire("agent_start", ctx);
+		const busy = state();
+		await fire("ui_prompt_end", ctx);
+		const busyAfterEnd = state();
+		await fire("ui_prompt_start", ctx);
+		const asking = state();
+		await fire("ui_prompt_end", ctx);
+		const resumed = state();
+		await fire("agent_end", ctx);
+		const ended = state();
+		await fire("session_shutdown", ctx);
+		result({ idle, idleAfterPrompt, busy, busyAfterEnd, asking, resumed, ended });
+		break;
+	}
 	case "timeout": {
 		const started = Date.now();
 		await fire("session_start", ctxFor("a-session"));
@@ -770,6 +791,25 @@ func TestPiExtensionCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	}, 10*time.Second)
 	if errors, _ := got["errors"].([]any); len(errors) != 0 {
 		t.Errorf("the lifecycle left notices: %v", errors)
+	}
+}
+
+func TestPiExtensionPromptEventsSetAndClearAskingDuringARun(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	got := runShimIn(t, root, "recado.ts", Extension(), piRunner, map[string]string{
+		"SCENARIO":         "promptState",
+		"RECADO_STATE_DIR": filepath.Join(root, "state"),
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	for key, want := range map[string]string{
+		"idle": "", "idleAfterPrompt": "", "busy": "busy",
+		"busyAfterEnd": "busy", "asking": "asking", "resumed": "busy", "ended": "idle",
+	} {
+		if got[key] != want {
+			t.Errorf("%s = %v, want %s (all: %v)", key, got[key], want, got)
+		}
 	}
 }
 

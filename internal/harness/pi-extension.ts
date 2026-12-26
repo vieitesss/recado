@@ -71,6 +71,7 @@ export default function (pi: ExtensionAPI) {
 	let sock = "";
 	let server: net.Server | undefined;
 	let running = false;
+	let prompting = false;
 	const queued: waiting[] = [];
 	const submitted = new Set<string>();
 
@@ -125,6 +126,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		prompting = false;
 		process.env.RECADO_ADDR = agentID(ctx);
 		process.env.RECADO_HARNESS = "pi";
 		const dir = path.join(stateDir(), "run");
@@ -188,10 +190,22 @@ export default function (pi: ExtensionAPI) {
 			await report(ctx, "turn-end", sock);
 		} finally {
 			running = false;
+			prompting = false;
 		}
+	});
+	pi.on("ui_prompt_start", (_event, ctx) => {
+		if (!running || prompting) return;
+		prompting = true;
+		return report(ctx, "asking", sock);
+	});
+	pi.on("ui_prompt_end", (_event, ctx) => {
+		if (!prompting) return;
+		prompting = false;
+		return report(ctx, "resumed", sock);
 	});
 
 	pi.on("session_shutdown", () => {
+		prompting = false;
 		if (launcherAddr === undefined) delete process.env.RECADO_ADDR;
 		else process.env.RECADO_ADDR = launcherAddr;
 		if (startHarness === undefined) delete process.env.RECADO_HARNESS;
