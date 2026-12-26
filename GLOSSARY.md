@@ -87,8 +87,8 @@ there. The Relay runs while one of its Senders is live.
 _Avoid_: subscriber, client
 
 **Upstream**:
-The machine that reached this one through a command prefix. Replies to it go
-through the Outbox.
+A machine that reached this one through a command prefix and is not a **Peer**.
+Replies to it go through the **Outbox**, where its **Relay** pulls them.
 _Avoid_: parent, origin
 
 **Outbox**:
@@ -172,6 +172,7 @@ the recipient's **Mailbox**, so it is not yet stored.
 _Avoid_: waiting (an agent waits for its owner), pending, stored
 
 **Undeliverable**:
-A message brought back by the **Relay** whose recipient can't be resolved. It
-leaves the queue, and its sender gets a notice.
+A message that can never reach its recipient: the recipient can't be resolved,
+the **Peer** refused it, or its machine was removed. It leaves the queue, and its
+sender gets a notice.
 _Avoid_: bounced, dead letter, failed
