@@ -230,7 +230,7 @@ export default {
 
 		async function report(sessionID, event, data) {
 			await ensure(sessionID, data)
-			const pending = await hook(event, sessionID)
+			const pending = await hook(event, sessionID, sock)
 			if (pending === undefined) {
 				console.error(`recado: hook ${event} failed for ${sessionID}`)
 				return

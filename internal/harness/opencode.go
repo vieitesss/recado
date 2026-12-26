@@ -104,7 +104,7 @@ func (o *OpenCode) configDir() (string, error) {
 //go:embed opencode-plugin.js
 var opencodePlugin string
 
-const openCodeShimVersion = "11"
+const openCodeShimVersion = "12"
 
 // Plugin is the file `recado skill setup` installs into OpenCode, version-stamped
 // on its first line.
@@ -157,6 +157,7 @@ func (o *OpenCode) FailOpen() bool { return false }
 // same session. Only session-start reads the directory and move flags.
 func (o *OpenCode) PrepareHook(req HookRequest) (HookPlan, error) {
 	plan := DefaultHook(req)
+	plan.Process = os.Getppid()
 	if req.Event != "session-start" {
 		return plan, nil
 	}

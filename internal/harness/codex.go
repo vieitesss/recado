@@ -116,6 +116,7 @@ func (c *Codex) PrepareHook(req HookRequest) (HookPlan, error) {
 		Event:      req.Event,
 		KeepStored: req.Event == "session-start" && req.Store,
 		Configure:  func(agent *store.Agent) error { return c.start(agent, in) },
+		Process:    os.Getppid(),
 	}
 	if id := shortSessionID(strings.ToLower(strings.TrimSpace(in.SessionID)), idTail); addr.ValidID(id) {
 		plan.AgentID = id

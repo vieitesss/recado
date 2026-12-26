@@ -57,6 +57,15 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	if err := s.refuseForeignAgent(agent); err != nil {
 		return err
 	}
+	if plan.Event == "turn-start" || plan.Event == "turn-end" {
+		handled, err := s.replaceTurnProcess(agent, plan, out, json, standard)
+		if err != nil {
+			return err
+		}
+		if handled {
+			return nil
+		}
+	}
 	var drained drainResult
 	var err error
 	switch plan.Event {
@@ -198,6 +207,40 @@ func writeStopDecision(w io.Writer, response harness.HookResponse, stored []stor
 	}
 	_, err = fmt.Fprintln(w, string(out))
 	return err
+}
+
+// replaceTurnProcess compares the process a turn hook comes from with the one
+// its entry names. Another live process means this hook comes from a replaced
+// session: nothing changes and the harness gets the empty hand-over answer. A
+// dead registered process means the turn comes from a new session, so it is
+// registered like a session start first, returning queued messages to stored.
+// It reports whether it answered the hook itself.
+func (s *Service) replaceTurnProcess(agent store.Agent, plan harness.HookPlan, out io.Writer, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) (bool, error) {
+	if plan.Process <= 0 {
+		return false, nil
+	}
+	old, err := s.Store.Lookup(agent.ID)
+	if errors.Is(err, store.ErrUnknownAgent) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if old.PID <= 0 || !old.ReplacedBy(plan.Process) {
+		return false, nil
+	}
+	if old.Live() {
+		return true, writeHookResponse(plan, out, drainResult{}, json, standard)
+	}
+	if plan.Configure != nil {
+		if err := plan.Configure(&agent); err != nil {
+			return false, err
+		}
+	}
+	if err := s.register(agent, false); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 func (s *Service) refuseForeignAgent(agent store.Agent) error {

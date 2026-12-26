@@ -49,6 +49,9 @@ func adapterStopOutput(t *testing.T, h harness.Harness, req harness.HookRequest,
 		t.Fatal(err)
 	}
 	agent := store.Agent{ID: agentID, Harness: h.Name(), PID: os.Getpid()}
+	if plan.Process > 0 {
+		agent.PID = plan.Process
+	}
 	if err := st.Register(agent); err != nil {
 		t.Fatal(err)
 	}

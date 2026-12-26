@@ -91,8 +91,9 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 		Prompt    *string `json:"prompt"`
 		Model     string  `json:"model"`
 	}
+	var pid int
 	configure := func(agent *store.Agent) error {
-		if err := c.start(agent, req.Env); err != nil {
+		if err := c.startIn(agent, req.Env, pid); err != nil {
 			return err
 		}
 		if in.Model != "" {
@@ -131,6 +132,10 @@ func (c *Claude) PrepareHook(req HookRequest) (HookPlan, error) {
 			// user interrupted one, or against a failing API.
 			plan.TurnEnd = TurnEndIdle
 		}
+	}
+	if !plan.Ignore {
+		pid = claudePID()
+		plan.Process = pid
 	}
 	return plan, nil
 }
@@ -237,13 +242,17 @@ func claudeVersion() (string, error) {
 }
 
 func (c *Claude) start(agent *store.Agent, env []string) error {
+	return c.startIn(agent, env, claudePID())
+}
+
+func (c *Claude) startIn(agent *store.Agent, env []string, pid int) error {
 	if endpoint, ok := lookupEnv(env, "CLAUDE_CODE_MESSAGING_SOCKET"); ok {
 		agent.Endpoint = endpoint
 	}
 	if token, ok := lookupEnv(env, "CLAUDE_CODE_MESSAGING_TOKEN"); ok {
 		agent.Token = token
 	}
-	if pid := claudePID(); pid > 0 {
+	if pid > 0 {
 		agent.PID = pid
 	}
 	agent.State = store.AgentIdle
