@@ -138,6 +138,8 @@ func TestHookTurnRevivesRetiredCodexThreadOnly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Pin the hook's process so a real claude running the tests cannot replace the entry.
+		plan.Process = os.Getpid()
 		agent := store.Agent{ID: claudeID, Harness: "claude", PID: os.Getpid()}
 		if err := svc.Hook(agent, plan, io.Discard, false, writeStored); err != nil {
 			t.Fatal(err)
@@ -324,5 +326,210 @@ func TestHookCodexLateSessionEndOnArchivedEntryLeavesOneGoneEntry(t *testing.T) 
 	}
 	if msg.State != store.StateStored {
 		t.Errorf("queued message after late session-end = %q, want stored", msg.State)
+	}
+}
+
+func codexPushLog(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "codex.log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CODEX_LOG\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CODEX_LOG", log)
+	return log
+}
+
+func TestHookCodexTurnRevivesRetiredEntryForAnotherThread(t *testing.T) {
+	svc, st, codex := codexSessionHarness(t)
+	const (
+		oldThread = "01a22336-0000-7000-8000-969a76713fa4"
+		newThread = "01a22336-1111-7111-8111-969a1234abcd"
+		id        = "76713fa4"
+	)
+	if err := st.Register(store.Agent{
+		ID:       id,
+		Harness:  "codex",
+		Endpoint: oldThread,
+		PID:      os.Getppid(),
+		State:    store.AgentIdle,
+		Retired:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agent := store.Agent{ID: id, Harness: "codex", Endpoint: newThread, PID: os.Getppid()}
+	start, err := codex.PrepareHook(harness.HookRequest{
+		Event: "turn-start",
+		Input: strings.NewReader(`{"session_id":"` + newThread + `"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Hook(agent, start, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Lookup(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Retired || !got.Live() {
+		t.Fatalf("entry after the new thread's turn-start = %+v, want live again", got)
+	}
+	if got.Endpoint != newThread {
+		t.Errorf("endpoint after the new thread's turn-start = %q, want %q", got.Endpoint, newThread)
+	}
+
+	env, err := envelope.New(addr.Local("asker"), addr.Local(id), envelope.KindMessage, "waiting", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Append(id, env, true); err != nil {
+		t.Fatal(err)
+	}
+	lateEnd, err := codex.PrepareHook(harness.HookRequest{
+		Event: "session-end",
+		Input: strings.NewReader(`{"session_id":"` + oldThread + `","reason":"other"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Hook(agent, lateEnd, io.Discard, false, writeStored); err != nil {
+		t.Fatalf("old thread's late session-end = %v, want nil", err)
+	}
+	got, err = st.Lookup(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Retired || !got.Live() {
+		t.Errorf("entry after the old thread's late session-end = %+v, want the new thread still live", got)
+	}
+	if got.Endpoint != newThread {
+		t.Errorf("endpoint after the old thread's late session-end = %q, want %q", got.Endpoint, newThread)
+	}
+	msg, err := st.Resolve(id, env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.State != store.StateQueued {
+		t.Errorf("message after the old thread's late session-end = %q, want queued", msg.State)
+	}
+
+	log := codexPushLog(t)
+	end, err := codex.PrepareHook(harness.HookRequest{
+		Event: "turn-end",
+		Input: strings.NewReader(`{"session_id":"` + newThread + `"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Hook(agent, end, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	pushed, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := string(pushed)
+	if !strings.Contains(args, "--thread\n"+newThread+"\n") {
+		t.Errorf("codex push args = %q, want the new thread %q", args, newThread)
+	}
+	if strings.Contains(args, oldThread) {
+		t.Errorf("codex push args = %q, want nothing queued into the old thread %q", args, oldThread)
+	}
+}
+
+func TestHookCodexTurnOnLiveEntryKeepsItsEndpoint(t *testing.T) {
+	svc, st, codex := codexSessionHarness(t)
+	const (
+		thread = "01a22336-0000-7000-8000-969a76713fa4"
+		other  = "01a22336-1111-7111-8111-969a1234abcd"
+		id     = "76713fa4"
+	)
+	if err := st.Register(store.Agent{
+		ID:       id,
+		Harness:  "codex",
+		Endpoint: thread,
+		PID:      os.Getppid(),
+		State:    store.AgentIdle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := codex.PrepareHook(harness.HookRequest{
+		Event: "turn-start",
+		Input: strings.NewReader(`{"session_id":"` + other + `"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := store.Agent{ID: id, Harness: "codex", Endpoint: thread, PID: os.Getppid()}
+	if err := svc.Hook(agent, plan, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Lookup(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Retired || got.Endpoint != thread {
+		t.Errorf("entry after a turn hook naming another thread = %+v, want it live with endpoint %q", got, thread)
+	}
+}
+
+func TestHookCodexSessionEndLeavesEntryOfAnotherPIDNamespace(t *testing.T) {
+	svc, st, codex := codexSessionHarness(t)
+	const (
+		thread           = "01a22336-0000-7000-8000-969a76713fa4"
+		id               = "76713fa4"
+		foreignNamespace = "pid:[foreign-namespace]"
+	)
+	if err := st.Register(store.Agent{
+		ID:       id,
+		Harness:  "codex",
+		Endpoint: thread,
+		PID:      os.Getppid(),
+		State:    store.AgentIdle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := st.Lookup(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign.PIDNamespace = foreignNamespace
+	if err := st.Rewrite(foreign); err != nil {
+		t.Fatal(err)
+	}
+	env, err := envelope.New(addr.Local("asker"), addr.Local(id), envelope.KindMessage, "waiting", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Append(id, env, true); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := codex.PrepareHook(harness.HookRequest{
+		Event: "session-end",
+		Input: strings.NewReader(`{"session_id":"` + thread + `","reason":"other"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := store.Agent{ID: id, Harness: "codex", Endpoint: thread, PID: os.Getppid()}
+	if err := svc.Hook(agent, plan, io.Discard, false, writeStored); err != nil {
+		t.Fatalf("session-end over a foreign namespace = %v, want nil", err)
+	}
+	got, err := st.Lookup(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Retired || got.State != store.AgentIdle || got.PIDNamespace != foreignNamespace {
+		t.Errorf("entry after session-end = %+v, want the foreign namespace entry still live and idle", got)
+	}
+	msg, err := st.Resolve(id, env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.State != store.StateQueued {
+		t.Errorf("queued message after session-end = %q, want queued", msg.State)
 	}
 }
