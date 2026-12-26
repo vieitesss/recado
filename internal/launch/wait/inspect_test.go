@@ -20,4 +20,10 @@ func TestHarnessErrorLineMatchesQuotaDialogTitleAtLineStart(t *testing.T) {
 	if got := QuotaDialogLine("Working... Quota limit reached  (Google AI Pro)"); got != "" {
 		t.Fatalf("QuotaDialogLine mid-line = %q, want empty", got)
 	}
+	if got := HarnessErrorLine(line + "\n"); got != "" {
+		t.Fatalf("HarnessErrorLine lone title = %q, want empty", got)
+	}
+	if got := QuotaDialogLine(line + "\n"); got != "" {
+		t.Fatalf("QuotaDialogLine lone title = %q, want empty", got)
+	}
 }

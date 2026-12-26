@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -147,4 +148,44 @@ esac`, newMarker, newGatePath, lsMarker, lsGatePath))
 			t.Fatalf("holder waited for the launch lock timeout instead of bounding its work:\n%s", res.stderr)
 		}
 	})
+}
+
+func TestLaunchLockReleasedBeforeRemotePromptCleanup(t *testing.T) {
+	rf := newRemoteFixture(t)
+	rf.writeFixtureFile("rex-window-new-fail", "Error: cannot open window\n")
+	marker := filepath.Join(rf.root, "ssh-rm-started")
+	gatePath := filepath.Join(rf.root, "ssh-rm-gate")
+	releaseGate := newFIFOGate(t, gatePath)
+	defer releaseGate()
+	wrapSSH(t, rf, fmt.Sprintf(`
+case "$*" in
+  *subagent-prompt.*"rm -f "*)
+    : > %q
+    read _ < %q || true
+    exit 1
+    ;;
+esac`, marker, gatePath))
+
+	done := startLaunchAsync(t, rf.fixture, rf.workRepo, "Build the remote widget.\n", nil,
+		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	waitForMarkerOrDone(t, done, marker, "remote prompt cleanup ssh")
+
+	lockPath := filepath.Join(rf.stateDir, "subagent", "launch.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("open launch lock: %v", err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lockFile.Close()
+		t.Fatalf("launch still holds launch.lock while remote prompt cleanup ssh is blocked: %v", err)
+	}
+	_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	_ = lockFile.Close()
+
+	releaseGate()
+	res := waitLaunchResult(t, done, "remote launch after prompt cleanup")
+	if res.code == 0 {
+		t.Fatalf("launch succeeded despite rex window new failure; stdout:\n%s", res.stdout)
+	}
+	assertContains(t, res.stderr, "cannot open window")
 }
