@@ -175,10 +175,9 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 		return Appended{}, err
 	}
 	at := slices.IndexFunc(envs, func(e envelope.Envelope) bool { return e.ID == env.ID })
+	var storedErr error
 	if at >= 0 {
-		if err := s.SyncStored(f.Name()); err != nil {
-			return Appended{}, err
-		}
+		storedErr = s.SyncStored(f.Name())
 	} else {
 		if err := s.AppendLines(f, line, Synced); err != nil {
 			return Appended{}, err
@@ -190,11 +189,14 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 		}
 		at, envs = len(envs), append(envs, written)
 	}
-	msgs, err := s.withStates(id, envs)
-	if err != nil {
-		return Appended{}, err
+	msgs, stateErr := s.withStates(id, envs)
+	got := Appended{}
+	if len(msgs) == len(envs) {
+		got.Message = msgs[at]
 	}
-	got := Appended{Message: msgs[at]}
+	if err := errors.Join(storedErr, stateErr); err != nil {
+		return got, err
+	}
 	if !claim {
 		return got, nil
 	}
@@ -817,14 +819,13 @@ func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
 // withStates gives each envelope of id's mailbox its current state and short id.
 func (s *Store) withStates(id string, envs []envelope.Envelope) ([]Message, error) {
 	states, err := s.states(id)
-	if err != nil {
-		return nil, err
-	}
 	msgs := make([]Message, len(envs))
 	for i, env := range envs {
-		rec, ok := states[env.ID]
-		if !ok {
-			rec = receiptState{state: StateStored}
+		rec := receiptState{state: StateStored}
+		if err == nil {
+			if known, ok := states[env.ID]; ok {
+				rec = known
+			}
 		}
 		msgs[i] = Message{Envelope: env, State: rec.state, claimed: rec.claimed}
 	}
@@ -846,7 +847,7 @@ func (s *Store) withStates(id string, envs []envelope.Envelope) ([]Message, erro
 			}
 		}
 	}
-	return msgs, nil
+	return msgs, err
 }
 
 // MailboxPath is the file that holds agent id's messages.

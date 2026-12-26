@@ -135,6 +135,10 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 	live := agent.Live()
 	got, err := s.Store.Append(id, env, ok && live && (h.QueuesWhileBusy() || agent.State == store.AgentIdle))
 	if err != nil {
+		if got.Message.Envelope.ID != "" {
+			cleanupFiles = false
+			return Result{Message: got.Message, Gone: !live}, err
+		}
 		return Result{}, err
 	}
 	cleanupFiles = false
@@ -148,7 +152,7 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 	pushed, rest := s.push(agent, h, got.Claimed)
 	released, err := s.release(id, rest)
 	if err != nil {
-		return Result{}, err
+		return res, err
 	}
 	for _, msg := range pushed {
 		if msg.Envelope.ID == env.ID {

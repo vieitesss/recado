@@ -1054,6 +1054,57 @@ func TestSendToAPrefixOfSeveralGoneAgentsListsMatches(t *testing.T) {
 	}
 }
 
+func TestLocalSendReportsStoredWhenDeliveryFailsAfterStoring(t *testing.T) {
+	t.Run("unreadable receipts", func(t *testing.T) {
+		a, _ := newTestApp(t, false)
+		writeAgent(t, a, "worker", fmt.Sprintf(`{"harness":"fake","pid":%d}`, deadPID))
+		dir := filepath.Join(a.Root, "mail", "worker")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "receipts.jsonl"), []byte("garbage\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("RECADO_ADDR", "manager")
+
+		stdout, stderr, err := execStreams(t, a, "", "send", "worker", "hi")
+		if err != nil || exitCode(err) != 0 {
+			t.Fatalf("send: exit %d, err %v", exitCode(err), err)
+		}
+		if strings.TrimSpace(stdout) == "" || strings.ContainsAny(stdout, " \t") {
+			t.Errorf("stdout = %q, want only the short id", stdout)
+		}
+		if !strings.Contains(stderr, "warning: message stored") || !strings.Contains(stderr, "receipts") {
+			t.Errorf("stderr = %q, want a warning that the message is stored and the receipts failure", stderr)
+		}
+		inbox, readErr := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
+		if readErr != nil || !strings.Contains(string(inbox), "hi") {
+			t.Errorf("inbox = %q, %v; want the message stored", inbox, readErr)
+		}
+	})
+
+	t.Run("message not stored", func(t *testing.T) {
+		a, _ := newTestApp(t, false)
+		writeAgent(t, a, "worker", fmt.Sprintf(`{"harness":"fake","pid":%d}`, deadPID))
+		dir := filepath.Join(a.Root, "mail", "worker")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "inbox.jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("RECADO_ADDR", "manager")
+
+		stdout, _, err := execStreams(t, a, "", "send", "worker", "hi")
+		if err == nil || exitCode(err) != 1 {
+			t.Fatalf("send: exit %d, err %v; want failure", exitCode(err), err)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want nothing reported sent", stdout)
+		}
+	})
+}
+
 func TestInboxAsMailboxIDWinsOverAnotherAgentsName(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	namedAgent(t, a, "sub-4123", "collide", "/work/one", os.Getpid())
