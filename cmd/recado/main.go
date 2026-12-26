@@ -95,7 +95,8 @@ type app struct {
 	execCmd    func(*osexec.Cmd) error
 	executable func() (string, error)
 	rex        agents.Rex
-	stopWait   time.Duration // relay.Relay.StopWait
+	stopWait   time.Duration        // relay.Relay.StopWait
+	fsync      func(*os.File) error // tests inject Store.Fsync
 }
 
 func newApp() *app { return &app{Harnesses: harness.Default()} }
@@ -155,7 +156,12 @@ func (a *app) store() (*store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return store.Open(root)
+	st, err := store.Open(root)
+	if err != nil {
+		return nil, err
+	}
+	st.Fsync = a.fsync
+	return st, nil
 }
 
 func skipEndpointCapture(cmd *cobra.Command) bool {

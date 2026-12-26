@@ -429,6 +429,22 @@ func TestDeliverFromStdin(t *testing.T) {
 	}
 }
 
+func TestDeliverDoesNotReportStoredMessageWhenASyncFails(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	writeAgent(t, a, "worker", fmt.Sprintf(`{"harness":"fake","pid":%d}`, deadPID))
+	line := envelopeLine(t, "worker")
+	mustExec(t, a, line, "deliver", "--json")
+
+	a.fsync = func(*os.File) error { return errors.New("sync failed") }
+	stdout, stderr, err := execStreams(t, a, line, "deliver", "--json")
+	if err == nil || exitCode(err) != 1 {
+		t.Fatalf("deliver: exit %d, err %v; want failure", exitCode(err), err)
+	}
+	if stdout != "" || stderr != "" {
+		t.Errorf("deliver printed stdout %q and stderr %q, want nothing reported stored", stdout, stderr)
+	}
+}
+
 func TestHookRegistersAgent(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	startSession(t, a, "sub-1")

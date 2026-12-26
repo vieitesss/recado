@@ -175,9 +175,10 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 		return Appended{}, err
 	}
 	at := slices.IndexFunc(envs, func(e envelope.Envelope) bool { return e.ID == env.ID })
-	var storedErr error
 	if at >= 0 {
-		storedErr = s.SyncStored(f.Name())
+		if err := s.SyncStored(f.Name()); err != nil {
+			return Appended{}, err
+		}
 	} else {
 		if err := s.AppendLines(f, line, Synced); err != nil {
 			return Appended{}, err
@@ -189,14 +190,15 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 		}
 		at, envs = len(envs), append(envs, written)
 	}
-	msgs, stateErr := s.withStates(id, envs)
-	got := Appended{}
-	if len(msgs) == len(envs) {
-		got.Message = msgs[at]
-	}
-	if err := errors.Join(storedErr, stateErr); err != nil {
+	msgs, err := s.withStates(id, envs)
+	if err != nil {
+		got := Appended{}
+		if len(msgs) == len(envs) {
+			got.Message = msgs[at]
+		}
 		return got, err
 	}
+	got := Appended{Message: msgs[at]}
 	if !claim {
 		return got, nil
 	}
