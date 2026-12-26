@@ -42,12 +42,12 @@ func (p *Pi) QueuesWhileBusy() bool { return true }
 func (p *Pi) SingleSession() bool { return true }
 
 // Shims is the extension `recado skill setup` installs for Pi.
-func (p *Pi) Shims() []Shim {
+func (p *Pi) Shims() ([]Shim, error) {
 	f, err := p.shim()
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return []Shim{{Path: f.Path, Content: f.Content, Mode: f.Mode}}
+	return []Shim{{Path: f.Path, Content: f.Content, Mode: f.Mode}}, nil
 }
 
 // Check reports whether this machine can receive messages in Pi: the binary is
