@@ -125,7 +125,7 @@ Run "recado skill subagents" for the guide to launching and managing Subagents.`
 						return err
 					}
 					if removed {
-						fmt.Fprintf(cmd.OutOrStdout(), "%-20s removed    %s\n", t.Agents, t.Dir)
+						fmt.Fprintf(cmd.OutOrStdout(), "%-20s removed    %s%s\n", t.Agents, t.Dir, symlinkNote(t.Path()))
 					}
 					return nil
 				}),
@@ -135,7 +135,7 @@ Run "recado skill subagents" for the guide to launching and managing Subagents.`
 						return err
 					}
 					if removed {
-						fmt.Fprintf(cmd.OutOrStdout(), "%-20s removed    %s\n", label, f.Path)
+						fmt.Fprintf(cmd.OutOrStdout(), "%-20s removed    %s%s\n", label, f.Path, symlinkNote(f.Path))
 					}
 					return nil
 				}),
@@ -175,7 +175,12 @@ func (a *app) eachShim(fn func(cmd *cobra.Command, label string, f skill.File) e
 	return func(cmd *cobra.Command, _ []string) error {
 		var errs []error
 		for _, h := range a.Harnesses {
-			for _, shim := range h.Shims() {
+			shims, err := h.Shims()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", harnessLabel(h, "extension"), err))
+				continue
+			}
+			for _, shim := range shims {
 				f := skill.File{Path: shim.Path, Content: shim.Content, Mode: shim.Mode, Marker: skill.MarkerShim}
 				errs = append(errs, fn(cmd, harnessLabel(h, "extension"), f))
 			}
@@ -201,6 +206,14 @@ func (a *app) eachHooks(fn func(cmd *cobra.Command, label string, hooks skill.Ho
 		}
 		return errors.Join(errs...)
 	}
+}
+
+func symlinkNote(path string) string {
+	info, err := os.Lstat(path)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return " (symlink left)"
+	}
+	return ""
 }
 
 func harnessLabel(h harness.Harness, part string) string {

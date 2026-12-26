@@ -94,6 +94,43 @@ func TestRemoveKeepsOtherFiles(t *testing.T) {
 	requireState(t, tg, Missing)
 }
 
+func TestRemoveWritesThroughASymlink(t *testing.T) {
+	dir := t.TempDir()
+	tg := target(t)
+	linkedSkill := filepath.Join(dir, "dotfiles", "SKILL.md")
+	if err := os.MkdirAll(tg.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link(t, linkedSkill, tg.installed().Path)
+	if err := Install(tg); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := Remove(tg)
+	if err != nil || !removed {
+		t.Fatalf("Remove = %v, %v; want true, nil", removed, err)
+	}
+	wantLink(t, tg.installed().Path, linkedSkill)
+	if _, err := os.Stat(linkedSkill); !os.IsNotExist(err) {
+		t.Errorf("the linked skill is still there: %v", err)
+	}
+
+	shimPath := filepath.Join(dir, "home", "extensions", "recado.ts")
+	linkedShim := filepath.Join(dir, "dotfiles", "recado.ts")
+	link(t, linkedShim, shimPath)
+	f := shim(shimPath)
+	if err := f.Install(); err != nil {
+		t.Fatal(err)
+	}
+	removed, err = f.Remove()
+	if err != nil || !removed {
+		t.Fatalf("Remove = %v, %v; want true, nil", removed, err)
+	}
+	wantLink(t, shimPath, linkedShim)
+	if _, err := os.Stat(linkedShim); !os.IsNotExist(err) {
+		t.Errorf("the linked shim is still there: %v", err)
+	}
+}
+
 func TestFileInstallInspectRemove(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pi", "recado.ts")
 	f := File{Path: path, Content: []byte("// recado-shim: \"1\"\nexport default 1;\n"), Mode: 0o644, Marker: MarkerShim}
