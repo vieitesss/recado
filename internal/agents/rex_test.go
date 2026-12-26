@@ -1,10 +1,14 @@
 package agents
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/vieitesss/recado/internal/store"
 )
 
 func TestRunRexGivesUpWaitingForStdoutAfterTimeout(t *testing.T) {
@@ -23,5 +27,37 @@ func TestRunRexGivesUpWaitingForStdoutAfterTimeout(t *testing.T) {
 	}
 	if waited := time.Since(start); waited > rexTimeout+2*time.Second {
 		t.Errorf("run waited %s for stdout, want it to give up near rexTimeout=%s", waited, rexTimeout)
+	}
+}
+
+func TestRexInspectsASharedBlockOnce(t *testing.T) {
+	var calls atomic.Int32
+	rex := Rex(func(args ...string) ([]byte, error) {
+		calls.Add(1)
+		if len(args) != 4 || args[0] != "session" || args[1] != "inspect" || args[2] != "block-1" || args[3] != "--json" {
+			return nil, fmt.Errorf("unexpected rex call %q", args)
+		}
+		return []byte(`{"session_id":"session:shared","label":"shared"}`), nil
+	})
+	got := rex.rexSessions([]store.Agent{
+		{ID: "one", PID: os.Getpid(), RexBlock: "block-1"},
+		{ID: "two", PID: os.Getpid(), RexBlock: "block-1"},
+	})
+	if n := calls.Load(); n != 1 {
+		t.Errorf("rex inspected the shared block %d times, want once", n)
+	}
+	for _, id := range []string{"one", "two"} {
+		if got[id].ID != "session:shared" || got[id].Label != "shared" {
+			t.Errorf("%s rex session = %+v, want session:shared (shared)", id, got[id])
+		}
+	}
+}
+
+func TestRexRejectsAnEmptySessionID(t *testing.T) {
+	rex := Rex(func(...string) ([]byte, error) {
+		return []byte(`{"session_id":"","label":"ghost"}`), nil
+	})
+	if session, ok := rex.blockSession("block-1"); ok {
+		t.Errorf("blockSession accepted %+v, want empty session_id rejected", session)
 	}
 }

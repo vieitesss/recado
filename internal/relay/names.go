@@ -75,7 +75,7 @@ func (n *upstreamNames) skipped(others map[string]int) error {
 			noun = "message"
 		}
 		_, _ = fmt.Fprintf(n.log, "%s: warning: outbox on machine %q holds %d %s for upstream %q, not this installation (id %s); this relay does not deliver them\n",
-			n.now().UTC().Format(time.RFC3339), n.machine, count, noun, name, n.id)
+			formatTime(n.now()), n.machine, count, noun, name, n.id)
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -99,6 +100,45 @@ func TestPiPushFailsInsteadOfDropping(t *testing.T) {
 	agent := store.Agent{ID: "worker", Harness: "pi", Endpoint: sock}
 	if err := (&Pi{}).Push(agent, Outgoing{Text: "hi"}); err == nil {
 		t.Fatal("Push to a socket nobody listens on succeeded")
+	}
+}
+
+// Push must give up when the shim accepts the connection but never
+// acknowledges the line, within the package's Pi timeout.
+func TestPiPushGivesUpWhenTheShimNeverAnswers(t *testing.T) {
+	sock := filepath.Join(socketDir(t), "silent.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		_ = ln.Close()
+	})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = bufio.NewReader(conn).ReadString('\n')
+		<-release
+	}()
+
+	const wantTimeout = 2 * time.Second
+	if piTimeout != wantTimeout {
+		t.Fatalf("piTimeout = %s, want %s", piTimeout, wantTimeout)
+	}
+	start := time.Now()
+	agent := store.Agent{ID: "worker", Harness: "pi", Endpoint: sock}
+	err = (&Pi{}).Push(agent, Outgoing{Text: "hi"})
+	took := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "did not acknowledge") {
+		t.Fatalf("Push to a silent shim = %v, want the acknowledgement timeout", err)
+	}
+	if took < wantTimeout/2 || took > wantTimeout+2*time.Second {
+		t.Errorf("Push gave up after %s, want near %s", took, wantTimeout)
 	}
 }
 

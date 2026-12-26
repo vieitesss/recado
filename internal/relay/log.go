@@ -123,7 +123,7 @@ func endLine(s string) string {
 	return s
 }
 
-func (l *relayLog) timestamp() string { return l.now().UTC().Format(time.RFC3339) }
+func (l *relayLog) timestamp() string { return formatTime(l.now()) }
 
 // The parts of an entry that differ between tries of one failure: times, the
 // age of an undeliverable message and the random names of temporary files, as

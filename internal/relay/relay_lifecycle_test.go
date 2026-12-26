@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -163,6 +166,393 @@ wait`)
 	if err != nil || len(messages) != 1 {
 		t.Fatalf("messages = %d, %v; want 1", len(messages), err)
 	}
+	waitGone(t, child)
+}
+
+func TestRelaySavesSkippedCursorBeforeReleasingTheInstanceLockAfterSignal(t *testing.T) {
+	rig := newLogRig(t, `printf '{"offset":1,"outbox_id":"ob1","envelope":%s}\n' "$(cat "$dir/envelope")"
+sh -c "echo \$\$ > '$dir/child'; exec sleep 300" &
+wait`)
+	rig.relay.Now = func() time.Time { return t0 }
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := addr.Parse("recado+upstream://" + host + "/manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := envelope.New(addr.Local("worker"), to, envelope.KindMessage, "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid(), Harness: "block"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.st.Append("manager", env, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.dir, "envelope"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+
+	inbox := rig.st.MailboxPath("manager")
+	synced := make(chan struct{})
+	releaseSync := make(chan struct{})
+	var syncOnce sync.Once
+	rig.st.Fsync = func(f *os.File) error {
+		if f.Name() == inbox {
+			syncOnce.Do(func() { close(synced) })
+			<-releaseSync
+			return nil
+		}
+		return f.Sync()
+	}
+	saveStarted := make(chan struct{})
+	releaseSave := make(chan struct{})
+	var saveOnce sync.Once
+	var releaseSaveOnce sync.Once
+	release := func() { releaseSaveOnce.Do(func() { close(releaseSave) }) }
+	rig.relay.saveCursor = func(base string, n int64) error {
+		saveOnce.Do(func() { close(saveStarted) })
+		<-releaseSave
+		return writeCursor(base, n)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	var runErr error
+	runDone := make(chan struct{})
+	go func() {
+		runErr = rig.relay.Run(ctx, "rpi")
+		close(runDone)
+	}()
+	var releaseSyncOnce sync.Once
+	releaseInbox := func() { releaseSyncOnce.Do(func() { close(releaseSync) }) }
+	t.Cleanup(func() {
+		releaseInbox()
+		release()
+		cancel()
+		select {
+		case <-runDone:
+		case <-time.After(30 * time.Second):
+		}
+	})
+	select {
+	case <-synced:
+	case <-runDone:
+		t.Fatalf("relay ended before syncing the skipped mailbox: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not sync the skipped mailbox")
+	}
+	eventually(t, 30*time.Second, "the transport child", func() bool {
+		_, err := os.Stat(filepath.Join(rig.dir, "child"))
+		return err == nil
+	})
+	child := relayPID(t, filepath.Join(rig.dir, "child"))
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	releaseInbox()
+	select {
+	case <-saveStarted:
+	case <-runDone:
+		t.Fatalf("relay ended before saving its cursor: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not save its skipped cursor on stop")
+	}
+	successor, err := tryInstanceLock(rig.base + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successor != nil {
+		store.Unlock(successor)
+		t.Fatal("relay released its instance lock before saving its skipped cursor")
+	}
+	release()
+	select {
+	case <-runDone:
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not end after saving its skipped cursor")
+	}
+	if cursor, err := readCursor(rig.base); err != nil || cursor != 1 {
+		t.Fatalf("cursor = %d, %v; want 1", cursor, err)
+	}
+	waitGone(t, child)
+}
+
+func TestRelayHoldsInstanceLockWhileSavingSkippedCursorBeforeNoSenderExit(t *testing.T) {
+	rig := newLogRig(t, `printf '{"offset":1,"outbox_id":"ob1","envelope":%s}\n' "$(cat "$dir/envelope")"
+sh -c "echo \$\$ > '$dir/child'; exec sleep 300" &
+wait`)
+	rig.relay.SenderCheckInterval = 10 * time.Millisecond
+	rig.relay.Now = func() time.Time { return t0 }
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := addr.Parse("recado+upstream://" + host + "/manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := envelope.New(addr.Local("worker"), to, envelope.KindMessage, "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.st.Append("manager", env, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.dir, "envelope"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+
+	inbox := rig.st.MailboxPath("manager")
+	synced := make(chan struct{})
+	releaseSync := make(chan struct{})
+	var syncOnce sync.Once
+	var releaseSyncOnce sync.Once
+	releaseInbox := func() { releaseSyncOnce.Do(func() { close(releaseSync) }) }
+	rig.st.Fsync = func(f *os.File) error {
+		if f.Name() == inbox {
+			syncOnce.Do(func() { close(synced) })
+			<-releaseSync
+			return nil
+		}
+		return f.Sync()
+	}
+	saveStarted := make(chan struct{})
+	releaseSave := make(chan struct{})
+	var saveOnce sync.Once
+	var releaseSaveOnce sync.Once
+	release := func() { releaseSaveOnce.Do(func() { close(releaseSave) }) }
+	rig.relay.saveCursor = func(base string, n int64) error {
+		saveOnce.Do(func() { close(saveStarted) })
+		<-releaseSave
+		return writeCursor(base, n)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	var runErr error
+	runDone := make(chan struct{})
+	go func() {
+		runErr = rig.relay.Run(ctx, "rpi")
+		close(runDone)
+	}()
+	t.Cleanup(func() {
+		releaseInbox()
+		release()
+		cancel()
+		select {
+		case <-runDone:
+		case <-time.After(30 * time.Second):
+		}
+	})
+	select {
+	case <-synced:
+	case <-runDone:
+		t.Fatalf("relay ended before syncing the skipped mailbox: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not sync the skipped mailbox")
+	}
+	eventually(t, 30*time.Second, "the transport child", func() bool {
+		_, err := os.Stat(filepath.Join(rig.dir, "child"))
+		return err == nil
+	})
+	child := relayPID(t, filepath.Join(rig.dir, "child"))
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err := os.Remove(filepath.Join(rig.st.Root(), "agents", "manager.json")); err != nil {
+		t.Fatal(err)
+	}
+	releaseInbox()
+	select {
+	case <-saveStarted:
+	case <-runDone:
+		t.Fatalf("relay ended before saving its skipped cursor: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not save its skipped cursor before exiting for no live sender")
+	}
+	successor, err := tryInstanceLock(rig.base + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successor != nil {
+		store.Unlock(successor)
+		t.Fatal("relay released its instance lock while its skipped cursor save was held")
+	}
+	release()
+	select {
+	case <-runDone:
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not end after saving its skipped cursor")
+	}
+	if cursor, err := readCursor(rig.base); err != nil || cursor != 1 {
+		t.Fatalf("cursor = %d, %v; want 1", cursor, err)
+	}
+	successor, err = tryInstanceLock(rig.base + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successor == nil {
+		t.Fatal("relay did not release its instance lock after saving its skipped cursor")
+	}
+	store.Unlock(successor)
+	waitGone(t, child)
+}
+
+func TestRelayKeepsInstanceLockWhenSkippedCursorSaveFailsOnSenderCheck(t *testing.T) {
+	rig := newLogRig(t, `printf '{"offset":1,"outbox_id":"ob1","envelope":%s}\n' "$(cat "$dir/envelope")"
+sh -c "echo \$\$ > '$dir/child'; exec sleep 300" &
+wait`)
+	rig.relay.SenderCheckInterval = 10 * time.Millisecond
+	rig.relay.Now = func() time.Time { return t0 }
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := addr.Parse("recado+upstream://" + host + "/manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := envelope.New(addr.Local("worker"), to, envelope.KindMessage, "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.st.Append("manager", env, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.dir, "envelope"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+
+	inbox := rig.st.MailboxPath("manager")
+	synced := make(chan struct{})
+	releaseSync := make(chan struct{})
+	var syncOnce sync.Once
+	var releaseSyncOnce sync.Once
+	releaseInbox := func() { releaseSyncOnce.Do(func() { close(releaseSync) }) }
+	rig.st.Fsync = func(f *os.File) error {
+		if f.Name() == inbox {
+			syncOnce.Do(func() { close(synced) })
+			<-releaseSync
+			return nil
+		}
+		return f.Sync()
+	}
+	attempts := make(chan struct{}, 2)
+	var saves atomic.Int32
+	rig.relay.saveCursor = func(base string, n int64) error {
+		if saves.Add(1) <= 2 {
+			select {
+			case attempts <- struct{}{}:
+			default:
+			}
+			return errors.New("disk full")
+		}
+		return writeCursor(base, n)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	var runErr error
+	runDone := make(chan struct{})
+	go func() {
+		runErr = rig.relay.Run(ctx, "rpi")
+		close(runDone)
+	}()
+	t.Cleanup(func() {
+		releaseInbox()
+		cancel()
+		select {
+		case <-runDone:
+		case <-time.After(30 * time.Second):
+		}
+	})
+	select {
+	case <-synced:
+	case <-runDone:
+		t.Fatalf("relay ended before syncing the skipped mailbox: %v", runErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not sync the skipped mailbox")
+	}
+	eventually(t, 30*time.Second, "the transport child", func() bool {
+		_, err := os.Stat(filepath.Join(rig.dir, "child"))
+		return err == nil
+	})
+	child := relayPID(t, filepath.Join(rig.dir, "child"))
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err := os.Remove(filepath.Join(rig.st.Root(), "agents", "manager.json")); err != nil {
+		t.Fatal(err)
+	}
+	releaseInbox()
+	for i := 1; i <= 2; i++ {
+		select {
+		case <-attempts:
+		case <-runDone:
+			t.Fatalf("relay ended after save attempt %d: %v", i-1, runErr)
+		case <-time.After(30 * time.Second):
+			t.Fatalf("relay did not retry the skipped cursor save after attempt %d", i-1)
+		}
+		successor, err := tryInstanceLock(rig.base + ".lock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if successor != nil {
+			store.Unlock(successor)
+			t.Fatalf("relay released its instance lock after failed save attempt %d", i)
+		}
+	}
+	cancel()
+	select {
+	case <-runDone:
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("relay did not end after its context was cancelled")
+	}
+	if cursor, err := readCursor(rig.base); err != nil || cursor != 1 {
+		t.Fatalf("cursor = %d, %v; want 1", cursor, err)
+	}
+	successor, err := tryInstanceLock(rig.base + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successor == nil {
+		t.Fatal("relay did not release its instance lock on cancel")
+	}
+	store.Unlock(successor)
 	waitGone(t, child)
 }
 

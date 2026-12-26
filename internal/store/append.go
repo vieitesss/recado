@@ -65,20 +65,35 @@ func (s *Store) SyncStored(path string) error {
 }
 
 // syncDirs syncs the directory of the file at path and each one above it, up to
-// the one that holds the state root: any of them may have just been created.
+// the one that holds the state root's top directory: any of them may have just
+// been created. A default state path also created ~/.local and ~/.local/state.
 func (s *Store) syncDirs(path string) error {
+	top := syncBoundary(s.root)
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
 		rel, err := filepath.Rel(s.root, dir)
 		inRoot := err == nil && filepath.IsLocal(rel)
-		// The root may be in a directory that cannot be synced, which must not
-		// stop every send.
+		// Directories above the state root may not be recado's to open, which
+		// must not stop every send.
 		if err := s.syncDir(dir); err != nil && (inRoot || !cannotSync(err)) {
 			return err
 		}
-		if !inRoot || dir == filepath.Dir(dir) {
+		if dir == top || dir == filepath.Dir(dir) {
 			return nil
 		}
 	}
+}
+
+// syncBoundary is the highest directory whose entry must be synced for the
+// state root's own path to be durable. For the default ~/.local/state/recado
+// path that is the home directory; for any other root, its parent.
+func syncBoundary(root string) string {
+	root = filepath.Clean(root)
+	state := filepath.Dir(root)
+	local := filepath.Dir(state)
+	if filepath.Base(root) == "recado" && filepath.Base(state) == "state" && filepath.Base(local) == ".local" {
+		return filepath.Dir(local)
+	}
+	return filepath.Dir(root)
 }
 
 // cannotSync reports whether err says that a directory is not recado's to open,
