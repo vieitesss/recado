@@ -241,7 +241,7 @@ func cutKey(s string) (path []string, rest string, err error) {
 		} else {
 			// Looser than TOML's bare keys, so that a bad machine name is
 			// reported as one.
-			end := strings.IndexAny(s, ".=[]#\"' \t")
+			end := strings.IndexAny(s, ".=[]#\"' \t\r\n")
 			if end < 0 {
 				end = len(s)
 			}
