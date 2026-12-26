@@ -323,11 +323,20 @@ func (r Relay) thawRelay(machine, base string) {
 		return
 	}
 	pid, err := findRelay(machine, lockPath)
-	if err != nil || pid <= 0 || !checkRelay(pid, machine, lockPath) {
+	if err != nil || pid <= 0 {
 		return
 	}
 	stopped, err := threadsStopped(pid)
 	if err != nil || !stopped {
+		return
+	}
+	resumeRelay(machine, lockPath, pid)
+}
+
+// resumeRelay resumes a verified stopped Relay and waits until none of it is
+// still stopped.
+func resumeRelay(machine, lockPath string, pid int) {
+	if !checkRelay(pid, machine, lockPath) {
 		return
 	}
 	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
@@ -358,16 +367,7 @@ func (r Relay) thawRelayForEnroll(machine, base string) {
 		return
 	}
 	defer unlock()
-	if !checkRelay(pid, machine, lockPath) {
-		return
-	}
-	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
-		return
-	}
-	_ = waitFor(freezeWait, func() (bool, error) {
-		stopped, err := threadsStopped(pid)
-		return !stopped, err
-	})
+	resumeRelay(machine, lockPath, pid)
 }
 
 // freezeAndKill freezes the Relay, so that what it is seen doing is what it dies
