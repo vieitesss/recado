@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // OnParse reports the name of every mailbox file s parses.
@@ -19,6 +20,18 @@ func OnEntryRead(s *Store, saw func()) {
 // OnOutboxIDRead reports every time s decodes the outbox's first record.
 func OnOutboxIDRead(s *Store, saw func()) {
 	s.outboxRead = saw
+}
+
+// OnOutboxIDBytes reports how many outbox bytes s reads to decide its id.
+func OnOutboxIDBytes(s *Store, saw func(n int64)) {
+	s.outboxBytes = saw
+}
+
+// SetOutboxClock sets the time cachedOutboxID compares mtimes against.
+func SetOutboxClock(s *Store, now func() time.Time) (restore func()) {
+	old := s.now
+	s.now = now
+	return func() { s.now = old }
 }
 
 // FailReceiptWrites makes every later receipt write fail.

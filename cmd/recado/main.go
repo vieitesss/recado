@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -305,6 +306,9 @@ func (a *app) target(as string) (addr.Address, error) {
 		return addr.Address{}, err
 	}
 	found, statErr := st.HasMailbox(t.Agent)
+	if errors.Is(statErr, syscall.ENAMETOOLONG) {
+		return addr.Address{}, err
+	}
 	if statErr != nil {
 		return addr.Address{}, statErr
 	}

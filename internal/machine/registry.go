@@ -70,6 +70,10 @@ func Default() (*Registry, error) {
 	return &Registry{Path: path, Kinds: DefaultKinds()}, nil
 }
 
+// maxNameLen leaves room for a machine's longest relay state file name suffix
+// within the 255-byte file name limit. The relay uses the name as given.
+const maxNameLen = 255 - len(".undeliverable-state")
+
 func (r *Registry) validate(m Machine) error {
 	if m.Name == addr.LocalMachine {
 		return fmt.Errorf("machine name %q is reserved", m.Name)
@@ -301,6 +305,9 @@ func (r *Registry) Add(name, kind, target string) error {
 		return err
 	}
 	defer store.Unlock(lock)
+	if len(name) > maxNameLen {
+		return fmt.Errorf("%w: machine name too long (%d bytes; at most %d fit its relay state files)", ErrInvalidMachine, len(name), maxNameLen)
+	}
 	m := Machine{name, kind, target}
 	if err := r.validate(m); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidMachine, err)

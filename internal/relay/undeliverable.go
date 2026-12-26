@@ -153,6 +153,12 @@ func undeliverableNotice(env envelope.Envelope, machine string, cause error, now
 		// other machine's to know. The Relay's own record keeps them.
 		reason = fmt.Sprintf("%v %q: it matches more than one agent; send to the agent's full id", store.ErrAmbiguousName, env.To.Agent)
 	}
+	var damaged *store.DamagedError
+	if errors.As(cause, &damaged) {
+		// The cause names the local registry file, which is not the other
+		// machine's to know. The Relay's own record keeps it.
+		reason = fmt.Sprintf("the registry entry for agent %q is damaged", env.To.Agent)
+	}
 	body := fmt.Sprintf("Message %s to %s is undeliverable: %s", env.ID, env.To, reason)
 	notice, err := envelope.New(
 		addr.Local(env.To.Agent),

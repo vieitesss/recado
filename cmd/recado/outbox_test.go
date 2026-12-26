@@ -228,3 +228,37 @@ func TestOutboxFollowStreamsNewLines(t *testing.T) {
 		t.Fatal("follow did not stop")
 	}
 }
+
+func TestOutboxSkipsADamagedLineWithOneWarning(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "worker")
+	mustExec(t, a, "", "send", "recado+upstream://host/one", "first")
+	mustExec(t, a, "", "send", "recado+upstream://host/one", "second")
+	path := filepath.Join(a.Root, "outbox.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[0] = '!'
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := execStreams(t, a, "", "outbox", "--host", "host", "--json")
+	if err != nil {
+		t.Fatalf("outbox = %v", err)
+	}
+	if !strings.Contains(out, `"body":"second"`) || strings.Contains(out, `"body":"first"`) {
+		t.Fatalf("outbox = %q, want the record behind the damaged line", out)
+	}
+	if got := strings.Count(stderr, "warning:"); got != 1 {
+		t.Fatalf("stderr = %q, want one warning", stderr)
+	}
+	for _, want := range []string{"outbox.jsonl", "line 1", "byte 0", "skipping damaged record"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(data) {
+		t.Fatalf("outbox changed: %q, %v", got, err)
+	}
+}

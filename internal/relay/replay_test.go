@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -332,4 +333,34 @@ func TestPullSkipsAMessageRecordedByAPullThatThenFailed(t *testing.T) {
 		t.Fatalf("ghost got %q, want nothing already recorded", got)
 	}
 	nothingRepeated(t, rig, fake, pushes, 1)
+}
+
+func TestPullReplayAfterTheOutboxIDChangesSkipsWhatItDelivered(t *testing.T) {
+	rig, fake := bossRig(t)
+	appendStreamMessageTo(t, rig.remote, "host", "boss", "first")
+	rig.settle(t, t0)
+	path := filepath.Join(rig.remote.Root(), "outbox.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[0] = '!'
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second := appendStreamMessageTo(t, rig.remote, "host", "boss", "second")
+	rig.newRelay()
+
+	if done, err := rig.pull(t, t0.Add(time.Hour)); !errors.Is(err, store.ErrOutboxReset) {
+		t.Fatalf("pull after the id changed done=%v err=%v, want a reset", done, err)
+	}
+	rig.settle(t, t0.Add(2*time.Hour))
+
+	if got := rig.bodies(t, bossID); !slices.Equal(got, []string{"first", "second"}) {
+		t.Fatalf("boss got %q, want both messages once", got)
+	}
+	if _, id := rig.saved(t); id != second.ID {
+		t.Fatalf("saved outbox id = %q, want %q", id, second.ID)
+	}
+	nothingRepeated(t, rig, fake, 2, 0)
 }

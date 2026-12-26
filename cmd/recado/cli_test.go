@@ -1480,3 +1480,14 @@ func TestInboxAsADamagedAgentFails(t *testing.T) {
 		t.Errorf("inbox --as broken-77: exit %d, output %q: %v", exitCode(err), out, err)
 	}
 }
+
+func TestSendToOverlongAgentIDIsAnUnknownAddress(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	registerNamed(t, a, "worker", "worker", "/work/worker")
+	t.Setenv("RECADO_ADDR", "worker")
+	long := strings.Repeat("a", 300)
+	_, err := exec(t, a, "", "send", long, "hello")
+	if !errors.Is(err, store.ErrUnknownAgent) || exitCode(err) != 2 {
+		t.Fatalf("send to overlong id = %v, exit %d; want unknown agent as usage", err, exitCode(err))
+	}
+}

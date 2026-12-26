@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -360,5 +361,24 @@ func TestLookupInALoopingDirectoryIsNotDamage(t *testing.T) {
 	var damaged *DamagedError
 	if !errors.Is(err, syscall.ELOOP) || errors.As(err, &damaged) {
 		t.Errorf("Lookup error = %#v, want a symlink loop and no DamagedError", err)
+	}
+}
+
+func TestLookupOverlongAgentIDIsUnknown(t *testing.T) {
+	s, _ := open(t)
+	// The registry directory exists once any agent registered.
+	register(t, s, "short", os.Getpid())
+	long := strings.Repeat("a", 300)
+	if _, err := s.Lookup(long); !errors.Is(err, ErrUnknownAgent) {
+		t.Errorf("Lookup(long id) = %v, want ErrUnknownAgent", err)
+	}
+	if _, err := s.ResolveRecipient(long); !errors.Is(err, ErrUnknownAgent) {
+		t.Errorf("ResolveRecipient(long id) = %v, want ErrUnknownAgent", err)
+	}
+	// An id whose entry file name fits is still usable.
+	max := strings.Repeat("b", 250)
+	register(t, s, max, os.Getpid())
+	if _, err := s.Lookup(max); err != nil {
+		t.Errorf("Lookup(max id) = %v", err)
 	}
 }

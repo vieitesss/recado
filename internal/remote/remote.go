@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
@@ -243,6 +244,16 @@ func (c Client) OutboxStream(ctx context.Context, machineName string, names []st
 		if err != nil {
 			return nil, nil, err
 		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+				return cmd.Process.Kill()
+			}
+			return nil
+		}
 		cmd.Stderr, cmd.WaitDelay = stderr, streamWaitDelay
 		out, err := cmd.StdoutPipe()
 		if err != nil {
@@ -270,7 +281,7 @@ func (c Client) OutboxStream(ctx context.Context, machineName string, names []st
 		defer pw.Close()
 		n, copyErr := io.Copy(pw, stdout)
 		waitErr := cmd.Wait()
-		if n == 0 && watch.oldFlag(waitErr) {
+		if n == 0 && ctx.Err() == nil && watch.oldFlag(waitErr) {
 			next, nextOut, err := start(false, stderr)
 			if err != nil {
 				_ = pw.CloseWithError(err)
