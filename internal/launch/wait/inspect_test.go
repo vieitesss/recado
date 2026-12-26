@@ -2,36 +2,43 @@ package wait
 
 import "testing"
 
-func TestHarnessErrorLineMatchesQuotaDialogTitleAtLineStart(t *testing.T) {
+func TestHarnessError(t *testing.T) {
 	line := "Quota limit reached  (Google AI Pro)"
-	screen := "Working...\n" + line + "\n> Upgrade to AI Ultra\n"
-	if got := HarnessErrorLine(screen); got != line {
-		t.Fatalf("HarnessErrorLine = %q, want %q", got, line)
-	}
-	if got := QuotaDialogLine(screen); got != line {
-		t.Fatalf("QuotaDialogLine = %q, want %q", got, line)
-	}
-	if !IsQuotaDialogLine(line) {
-		t.Fatalf("IsQuotaDialogLine(%q) = false", line)
-	}
-	if got := HarnessErrorLine("Working... Quota limit reached  (Google AI Pro)"); got != "" {
-		t.Fatalf("HarnessErrorLine mid-line = %q, want empty", got)
-	}
-	if got := QuotaDialogLine("Working... Quota limit reached  (Google AI Pro)"); got != "" {
-		t.Fatalf("QuotaDialogLine mid-line = %q, want empty", got)
-	}
-	if got := HarnessErrorLine(line + "\n"); got != "" {
-		t.Fatalf("HarnessErrorLine lone title = %q, want empty", got)
-	}
-	if got := QuotaDialogLine(line + "\n"); got != "" {
-		t.Fatalf("QuotaDialogLine lone title = %q, want empty", got)
-	}
-}
+	dialog := "Working...\n" + line + "\n> Upgrade to AI Ultra\n"
 
-func TestHarnessErrorLinePrefersQuotaDialogOverEarlierErrorLine(t *testing.T) {
-	line := "Quota limit reached  (Google AI Pro)"
-	screen := "API error: rate limit exceeded\nWorking...\n" + line + "\n> Upgrade to AI Ultra\n"
-	if got := HarnessErrorLine(screen); got != line {
-		t.Fatalf("HarnessErrorLine = %q, want %q", got, line)
-	}
+	t.Run("quota dialog at line start", func(t *testing.T) {
+		got, immediate := HarnessError(dialog)
+		if got != line || !immediate {
+			t.Fatalf("HarnessError = %q, %v, want %q, true", got, immediate, line)
+		}
+	})
+
+	t.Run("quota dialog wins over an older error line", func(t *testing.T) {
+		screen := "API error: rate limit exceeded\n" + dialog
+		got, immediate := HarnessError(screen)
+		if got != line || !immediate {
+			t.Fatalf("HarnessError = %q, %v, want %q, true", got, immediate, line)
+		}
+	})
+
+	t.Run("ordinary error line is not immediate", func(t *testing.T) {
+		got, immediate := HarnessError("Working...\nAPI error: rate limit exceeded\n")
+		if got != "API error: rate limit exceeded" || immediate {
+			t.Fatalf("HarnessError = %q, %v, want the error line, false", got, immediate)
+		}
+	})
+
+	t.Run("quota dialog mid-line is not a match", func(t *testing.T) {
+		got, immediate := HarnessError("Working... Quota limit reached  (Google AI Pro)")
+		if got != "" || immediate {
+			t.Fatalf("HarnessError mid-line = %q, %v, want empty, false", got, immediate)
+		}
+	})
+
+	t.Run("lone quota title is not a dialog", func(t *testing.T) {
+		got, immediate := HarnessError(line + "\n")
+		if got != "" || immediate {
+			t.Fatalf("HarnessError lone title = %q, %v, want empty, false", got, immediate)
+		}
+	})
 }

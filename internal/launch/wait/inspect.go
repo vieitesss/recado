@@ -27,28 +27,24 @@ var harnessErrorPattern = regexp.MustCompile(
 var quotaDialogPattern = regexp.MustCompile(`(?i)^[[:space:]]*quota limit reached([[:space:]]|$)`)
 var quotaUpgradePattern = regexp.MustCompile(`(?i)^[[:space:]]*>[[:space:]]*upgrade to([[:space:]]|$)`)
 
-// HarnessErrorLine returns the first matching harness error line within the last
+// HarnessError returns the matching harness error line within the last
 // HarnessErrorLines lines of screenText, or empty string when none matches.
-func HarnessErrorLine(screenText string) string {
-	lines := lastHarnessLines(screenText)
-	for i, line := range lines {
-		if harnessErrorPattern.MatchString(line) || quotaDialogAt(lines, i) {
-			return line
-		}
-	}
-	return ""
-}
-
-// QuotaDialogLine returns the Antigravity quota dialog title within the last
-// HarnessErrorLines lines of screenText when followed by its upgrade option.
-func QuotaDialogLine(screenText string) string {
+// immediate is true when the line is an open Antigravity quota dialog, which
+// ends the wait at once regardless of agent state. An open quota dialog wins
+// over any other error line on screen.
+func HarnessError(screenText string) (line string, immediate bool) {
 	lines := lastHarnessLines(screenText)
 	for i, line := range lines {
 		if quotaDialogAt(lines, i) {
-			return line
+			return line, true
 		}
 	}
-	return ""
+	for _, line := range lines {
+		if harnessErrorPattern.MatchString(line) {
+			return line, false
+		}
+	}
+	return "", false
 }
 
 func quotaDialogAt(lines []string, i int) bool {
@@ -65,11 +61,6 @@ func quotaDialogAt(lines []string, i int) bool {
 		}
 	}
 	return false
-}
-
-// IsQuotaDialogLine reports whether line is the Antigravity quota dialog title.
-func IsQuotaDialogLine(line string) bool {
-	return quotaDialogPattern.MatchString(strings.TrimRight(line, "\r"))
 }
 
 func lastHarnessLines(screenText string) []string {
