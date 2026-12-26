@@ -2,6 +2,21 @@ package addr
 
 import "testing"
 
+func TestIsLocalMachine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"", true},
+		{LocalMachine, true},
+		{"rpi", false},
+	} {
+		if got := IsLocalMachine(tc.name); got != tc.want {
+			t.Errorf("IsLocalMachine(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	cases := []struct {
 		in      string

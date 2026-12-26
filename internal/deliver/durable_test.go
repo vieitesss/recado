@@ -212,6 +212,7 @@ func TestSendAndTheDirectoryAboveTheStateRoot(t *testing.T) {
 		{err: os.ErrPermission},
 		{err: syscall.EINVAL},
 		{err: syscall.ENOTSUP},
+		{err: syscall.EOPNOTSUPP},
 		{err: syscall.EIO, fails: true},
 	} {
 		t.Run(tc.err.Error(), func(t *testing.T) {

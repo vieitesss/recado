@@ -44,6 +44,9 @@ func (r Relay) now() time.Time {
 	return time.Now()
 }
 
+// formatTime is the RFC 3339 UTC timestamp relay logs use.
+func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
 func paths(root, machine string) (string, error) {
 	if _, err := addr.Parse("recado://" + machine + "/agent"); err != nil || machine == "local" {
 		return "", fmt.Errorf("invalid machine %q", machine)
@@ -190,7 +193,10 @@ func replaceFile(path, line string) error {
 	return atomicfile.Write(path, []byte(line+"\n"), store.FileMode)
 }
 
-const defaultSenderCheckInterval = 30 * time.Second
+const (
+	defaultSenderCheckInterval = 30 * time.Second
+	skippedCursorSaveInterval  = time.Second
+)
 
 var errRelayStopping = errors.New("relay stopping")
 
@@ -503,7 +509,7 @@ func (s *pullStop) signal(ctx context.Context, stopWatch <-chan struct{}) {
 	s.cancel()
 }
 
-func (s *pullStop) checkExit(mayExit func() (bool, error)) bool {
+func (s *pullStop) checkExit(mayExit func() (bool, error), flush func() error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping {
@@ -511,6 +517,11 @@ func (s *pullStop) checkExit(mayExit func() (bool, error)) bool {
 	}
 	if s.delivering {
 		return false
+	}
+	if flush != nil {
+		if err := flush(); err != nil {
+			return false
+		}
 	}
 	exit, err := mayExit()
 	if err != nil || !exit {
@@ -535,6 +546,89 @@ func (s *pullStop) caughtUp(mayExit func() (bool, error)) (bool, error) {
 		s.stopping = true
 	}
 	return exit, nil
+}
+
+// pendingCursor keeps the skipped position while it waits for a periodic or
+// explicit save, and serializes saves from the pull and sender-check goroutines.
+type pendingCursor struct {
+	mu       sync.Mutex
+	save     func(n int64) error
+	interval time.Duration
+	lastSave time.Time
+	pending  bool
+	at       int64
+	saved    int64
+	wrote    bool
+}
+
+func newPendingCursor(save func(n int64) error, interval time.Duration, initial int64, now time.Time) *pendingCursor {
+	return &pendingCursor{save: save, interval: interval, lastSave: now, saved: initial}
+}
+
+func (c *pendingCursor) persistLocked(n int64) error {
+	if err := c.save(n); err != nil {
+		return err
+	}
+	c.saved = n
+	c.wrote = true
+	return nil
+}
+
+func (c *pendingCursor) saveSkipped(n int64, now func() time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pending = true
+	c.at = n
+	at := now()
+	if at.Sub(c.lastSave) < c.interval {
+		return nil
+	}
+	if err := c.persistLocked(n); err != nil {
+		return err
+	}
+	c.pending = false
+	c.lastSave = at
+	return nil
+}
+
+func (c *pendingCursor) saveNow(n int64, now func() time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.persistLocked(n); err != nil {
+		return err
+	}
+	c.pending = false
+	c.lastSave = now()
+	return nil
+}
+
+func (c *pendingCursor) flush(now func() time.Time) (int64, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.pending {
+		return 0, false, nil
+	}
+	n := c.at
+	if err := c.persistLocked(n); err != nil {
+		return n, false, err
+	}
+	c.pending = false
+	if now != nil {
+		c.lastSave = now()
+	}
+	return n, true, nil
+}
+
+func (c *pendingCursor) lastSaved() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.saved
+}
+
+func (c *pendingCursor) hasSaved() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.wrote
 }
 
 // puller is what a Relay process keeps from one pull of its Machine's Outbox to
@@ -567,6 +661,11 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	}
 	defer stream.Close()
 	stop := newPullStop(cancelStream)
+	saveCursor := p.saveCursor
+	if saveCursor == nil {
+		saveCursor = writeCursor
+	}
+	cursors := newPendingCursor(func(n int64) error { return saveCursor(p.base, n) }, skippedCursorSaveInterval, p.cursor, p.now())
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
 	go func() {
@@ -587,7 +686,10 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 				stop.signal(ctx, stopWatch)
 				return
 			case <-ticker.C:
-				if stop.checkExit(mayExit) {
+				if stop.checkExit(mayExit, func() error {
+					_, _, err := cursors.flush(nil)
+					return err
+				}) {
 					return
 				}
 			}
@@ -601,15 +703,15 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	if err != nil {
 		return false, false, err
 	}
+	// A file synced once in this pull already holds every message this pull
+	// read from it; syncing it again for each of them only slows a replay.
+	// Deliveries made during the pull sync their own appends.
+	syncedFiles := map[string]bool{}
 	outboxID, err := readOutboxID(p.base)
 	if err != nil {
 		return false, false, err
 	}
-	saveCursor := p.saveCursor
-	if saveCursor == nil {
-		saveCursor = writeCursor
-	}
-	deliverFrame := func(env envelope.Envelope) error {
+	deliverFrame := func(env envelope.Envelope) (skipped bool, err error) {
 		if len(env.Attachments) > 0 {
 			if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
 				env.Attachments = nil
@@ -618,23 +720,33 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		}
 		file, err := p.dealt.holder(p.svc.Store, p.base+".undeliverable", env.ID, p.log, p.now())
 		if err != nil {
-			return err
+			return false, err
 		}
 		if file != "" {
 			// The cursor passes the message once this returns nil, so it has
 			// to be on disk. A file removed since it was read holds nothing
 			// to wait for.
-			if err := p.svc.Store.SyncStored(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+			if !syncedFiles[file] {
+				err := p.svc.Store.SyncStored(file)
+				if err == nil {
+					syncedFiles[file] = true
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return false, err
+				}
 			}
-			return failures.clear(env.ID)
+			if file == p.base+".undeliverable" {
+				if err := deliverRecordedNotice(p.svc, failures, p.machine, p.base, env, p.now()); err != nil {
+					return false, err
+				}
+			}
+			return true, failures.clear(env.ID)
 		}
 		err = p.deliver(accepted, env)
 		if err == nil {
 			if err := failures.clear(env.ID); err != nil {
-				return err
+				return false, err
 			}
-			return nil
+			return false, nil
 		}
 		unresolved := errors.Is(err, store.ErrUnknownAgent) || errors.Is(err, store.ErrAmbiguousName)
 		var damaged *store.DamagedError
@@ -643,10 +755,31 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			err = fmt.Errorf("damaged registry entry: %w", err)
 		}
 		if !unresolved {
-			return err
+			return false, err
 		}
-		return handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
+		return false, handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
 	}
+	// A skipped message is one already on disk, so its position can wait for
+	// the next save instead of rewriting the cursor for every message of a
+	// replay. A delivered or newly recorded one is saved at once. The saved
+	// cursor never passes a message that is not on disk.
+	var frameSkipped bool
+	defer func() {
+		n, flushed, flushErr := cursors.flush(p.now)
+		if flushErr != nil {
+			if err == nil {
+				err = flushErr
+			} else {
+				err = fmt.Errorf("%w; save cursor: %v", err, flushErr)
+			}
+			p.cursor = cursors.lastSaved()
+		} else if flushed && p.cursor < n {
+			p.cursor = n
+		}
+		if !cursors.hasSaved() {
+			progressed = false
+		}
+	}()
 	consumer := store.OutboxConsumer{
 		Cursor:       &p.cursor,
 		OutboxID:     outboxID,
@@ -655,10 +788,12 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			if !stop.beginDelivery() {
 				return errRelayStopping
 			}
-			if err := deliverFrame(env); err != nil {
+			skipped, err := deliverFrame(env)
+			if err != nil {
 				stop.endDelivery()
 				return err
 			}
+			frameSkipped = skipped
 			return nil
 		},
 		SaveCursor: func(n int64) error {
@@ -666,10 +801,24 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 				return errRelayStopping
 			}
 			defer stop.endDelivery()
-			return saveCursor(p.base, n)
+			if frameSkipped {
+				return cursors.saveSkipped(n, p.now)
+			}
+			return cursors.saveNow(n, p.now)
 		},
-		AfterFrame: stop.endDelivery,
+		AfterFrame: func() {
+			frameSkipped = false
+			stop.endDelivery()
+		},
 		CaughtUp: func() (bool, error) {
+			if !stop.beginSave() {
+				return false, errRelayStopping
+			}
+			_, _, err := cursors.flush(p.now)
+			stop.endDelivery()
+			if err != nil {
+				return false, err
+			}
 			return stop.caughtUp(mayExit)
 		},
 		Others: p.names.skipped,

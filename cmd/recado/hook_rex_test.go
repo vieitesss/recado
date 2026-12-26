@@ -64,3 +64,57 @@ func TestTurnHooksRunRexOnlyToRegisterTheirAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestHookKeepsARecordedRexSessionWithoutAskingRex(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	calls := 0
+	a.rex = func(args ...string) ([]byte, error) {
+		calls++
+		return []byte(`{"session_id":"session:other"}`), nil
+	}
+	t.Setenv("REX_SESSION", "session:recorded")
+	t.Setenv("REX_BLOCK", "block-1")
+	startSession(t, a, "worker")
+
+	if calls != 0 {
+		t.Errorf("hook ran rex %d times for a recorded session, want 0", calls)
+	}
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.RexSession != "session:recorded" || agent.RexBlock != "block-1" {
+		t.Errorf("records rex_session %q, rex_block %q; want session:recorded, block-1", agent.RexSession, agent.RexBlock)
+	}
+}
+
+func TestHookWithoutRexBlockDoesNotRunRex(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	calls := 0
+	a.rex = func(...string) ([]byte, error) {
+		calls++
+		return []byte(`{"session_id":"session:unexpected"}`), nil
+	}
+	t.Setenv("REX_SESSION", "")
+	t.Setenv("REX_BLOCK", "")
+	startSession(t, a, "worker")
+
+	if calls != 0 {
+		t.Errorf("hook ran rex %d times without REX_BLOCK, want 0", calls)
+	}
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.RexSession != "" || agent.RexBlock != "" {
+		t.Errorf("records rex_session %q, rex_block %q; want both empty", agent.RexSession, agent.RexBlock)
+	}
+}

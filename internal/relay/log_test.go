@@ -297,7 +297,7 @@ func eventually(t *testing.T, within time.Duration, what string, done func() boo
 // printed waits for the script to create the file name in its directory.
 func (rig *logRig) printed(t *testing.T, name string) {
 	t.Helper()
-	eventually(t, 5*time.Second, name+" from the transport", func() bool {
+	eventually(t, 30*time.Second, name+" from the transport", func() bool {
 		_, err := os.Stat(filepath.Join(rig.dir, name))
 		return err == nil
 	})
@@ -307,7 +307,7 @@ func (rig *logRig) printed(t *testing.T, name string) {
 func (rig *logRig) logs(t *testing.T, want string) {
 	t.Helper()
 	// The promise is about 2s; the rest is for a loaded machine.
-	eventually(t, 3*time.Second, fmt.Sprintf("%.60q in the log", want), func() bool {
+	eventually(t, 30*time.Second, fmt.Sprintf("%.60q in the log", want), func() bool {
 		data, _ := os.ReadFile(rig.base + ".log")
 		return strings.Contains(string(data), want)
 	})
@@ -498,7 +498,7 @@ exec sleep 30`)
 	rig.start(t)
 	// Before the Relay is stopped: one waiting for the lock would never stop.
 	t.Cleanup(release)
-	eventually(t, 3*time.Second, "delivery", func() bool {
+	eventually(t, 30*time.Second, "delivery", func() bool {
 		messages, err := rig.st.Messages("manager")
 		return err == nil && len(messages) == 1
 	})

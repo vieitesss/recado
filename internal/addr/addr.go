@@ -61,6 +61,10 @@ func Parse(s string) (Address, error) {
 	return a, nil
 }
 
+// IsLocalMachine reports whether name, empty for the default, names this
+// machine.
+func IsLocalMachine(name string) bool { return name == "" || name == LocalMachine }
+
 // IsLocal reports whether a names an agent on this machine.
 func (a Address) IsLocal() bool { return !a.Upstream && a.Machine == LocalMachine }
 

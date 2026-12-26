@@ -162,7 +162,7 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 					Agents []agents.Agent `json:"agents"`
 				}{matching})
 			}
-			return printAgents(cmd.OutOrStdout(), matching, machine == "" || machine == addr.LocalMachine)
+			return printAgents(cmd.OutOrStdout(), matching, addr.IsLocalMachine(machine))
 		}),
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "also list agents whose session is gone")
