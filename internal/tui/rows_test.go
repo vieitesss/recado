@@ -66,6 +66,29 @@ func TestRowsMarkWhoWaitsOnTheOwner(t *testing.T) {
 	}
 }
 
+func TestRowsShowAskingAgentsAsWaitingEvenSubagents(t *testing.T) {
+	parent := liveAgent("parent", "/w/parent", "busy", 1)
+	sub := liveAgent("sub", "/w/sub", "asking", 2)
+	sub.LaunchedBy = "recado://local/parent"
+	idleParent := liveAgent("idle-parent", "/w/idle", "idle", 1)
+	askingChild := liveAgent("asking-child", "/w/child", "asking", 2)
+	askingChild.LaunchedBy = "recado://local/idle-parent"
+	rows := BuildRows([]agents.Agent{parent, sub, idleParent, askingChild}, testNow, "/w")
+
+	if r := rowByID(t, rows, "sub"); !r.Waiting || r.State != "WAITING" {
+		t.Errorf("asking Subagent = %+v, want WAITING", r)
+	}
+	if r := rowByID(t, rows, "parent"); r.Waiting || r.State != "busy" {
+		t.Errorf("parent of asking Subagent = %+v, want busy and not waiting", r)
+	}
+	if r := rowByID(t, rows, "idle-parent"); r.Waiting || r.State != "idle" {
+		t.Errorf("idle parent of asking Subagent = %+v, want idle and not waiting", r)
+	}
+	if got := WaitingCount(rows); got != 2 {
+		t.Errorf("WaitingCount = %d, want 2", got)
+	}
+}
+
 func TestRowsNestSubagentsAtAnyDepth(t *testing.T) {
 	top := liveAgent("top", "/w/top", "busy", 1)
 	mid := liveAgent("mid", "/w/mid", "busy", 1)
