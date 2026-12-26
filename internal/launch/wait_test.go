@@ -120,6 +120,109 @@ if [ "$calls" -ge 4 ]; then
 fi`, calls, calls, calls, editPath, report, procFile))
 }
 
+func TestWaitAfterCompletion(t *testing.T) {
+	t.Parallel()
+
+	t.Run("--after ignores completions up to the id and completes on a later one", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "afterlater")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		from := "recado://local/" + name
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"old1","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"old2","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}}
+		]}`, from, report, from, report))
+
+		done := f.runAsync("wait", window, "--after", "old2", "--idle-seconds", "60")
+		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "inbox --peek --all", 3)
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited at the anchor or an earlier completion: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+
+		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
+			{"short":"old1","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"old2","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}},
+			{"short":"other3","state":"stored","envelope":{"from":"recado://local/other","kind":"complete","meta":{"report":%q}}},
+			{"short":"later3","state":"stored","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}}
+		]}`, from, report, from, report, report, from, report))
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "complete" || resp.Message != "later3" {
+				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("wait did not complete on the later completion")
+		}
+	})
+
+	t.Run("--after keeps idle waiting for idle-seconds", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "afteridle")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		from := "recado://local/" + name
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, from, "complete", report))
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"idle"}]}`, name))
+
+		done := f.runAsync("wait", window, "--after", "0001", "--idle-seconds", "30")
+		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "agents --json", 2)
+		select {
+		case res := <-done:
+			t.Fatalf("wait returned before idle-seconds elapsed: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+	})
+
+	t.Run("--after id matching no completion is an error", func(t *testing.T) {
+		f := newFixture(t)
+		window, _, name, report := seedWaitRecord(t, f, "afterunknown")
+		from := "recado://local/" + name
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, from, "complete", report))
+		_, stderr, code := f.run("wait", window, "--after", "missing")
+		if code == 0 {
+			t.Fatal("expected non-zero exit for unknown --after id")
+		}
+		assertContains(t, stderr, "--after missing")
+		assertContains(t, stderr, "matches no completion")
+
+		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/other", "complete", report))
+		_, stderr, code = f.run("wait", window, "--after", "0001")
+		if code == 0 {
+			t.Fatal("expected non-zero exit for --after id from another Subagent")
+		}
+		assertContains(t, stderr, "--after 0001")
+		assertContains(t, stderr, "matches no completion")
+	})
+}
+
+func waitForLogCountOrEarlyExit(t *testing.T, done <-chan runResult, log func() string, needle string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited before %d %q lines: exit %d; stdout:\n%s stderr:\n%s", n, needle, res.code, res.stdout, res.stderr)
+		default:
+		}
+		if strings.Count(log(), needle) >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("wait did not log %d %q lines", n, needle)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 	t.Parallel()
 
@@ -1155,6 +1258,7 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 		if code != 0 || !strings.Contains(stdout, "subagent wait") {
 			t.Fatalf("wait --help failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
+		assertContains(t, stdout, "--after ID")
 
 		cases := []struct {
 			args []string
@@ -1162,6 +1266,8 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 		}{
 			{[]string{"wait"}, "wait needs a WINDOW"},
 			{[]string{"wait", "--idle-seconds"}, "wait: --idle-seconds needs a value"},
+			{[]string{"wait", "--after"}, "wait: --after needs a value"},
+			{[]string{"wait", "--after="}, "wait: --after needs a value"},
 			{[]string{"wait", "--idle-seconds", "-1", "win-1"}, "wait: --idle-seconds takes a non-negative integer, not -1"},
 			{[]string{"wait", "--stall-seconds", "abc", "win-1"}, "wait: --stall-seconds takes a non-negative integer, not abc"},
 			{[]string{"wait", "--idle-seconds", "9223372037", "win-1"}, "wait: --idle-seconds must be at most 9223372036 seconds, not 9223372037"},

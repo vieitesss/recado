@@ -32,3 +32,16 @@ func TestSubagentsGuideDocumentsQuotaDialog(t *testing.T) {
 		}
 	}
 }
+
+func TestSubagentsGuideDocumentsWaitAfter(t *testing.T) {
+	for _, want := range []string{
+		"--after ID",
+		"up to and including ID",
+		"matching no completion",
+		"existing report",
+	} {
+		if !strings.Contains(SubagentsGuide, want) {
+			t.Errorf("SubagentsGuide does not contain %q", want)
+		}
+	}
+}
