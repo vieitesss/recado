@@ -140,3 +140,116 @@ func TestInsideDirMatchesNonASCIIAndResolvedSymlink(t *testing.T) {
 		}
 	})
 }
+
+func TestPathInside(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		path, dir string
+		want      bool
+	}{
+		{name: "exact", path: "/tmp/wt", dir: "/tmp/wt", want: true},
+		{name: "child", path: "/tmp/wt/x", dir: "/tmp/wt", want: true},
+		{name: "sibling with same prefix", path: "/tmp/wt2", dir: "/tmp/wt", want: false},
+		{name: "sibling child with same prefix", path: "/tmp/wt2/x", dir: "/tmp/wt", want: false},
+		{name: "empty dir", path: "/tmp/wt", dir: "", want: false},
+		{name: "empty path and dir", path: "", dir: "", want: false},
+		{name: "root exact", path: "/", dir: "/", want: true},
+		{name: "below root", path: "/tmp/wt", dir: "/", want: true},
+		{name: "relative path below root", path: "tmp/wt", dir: "/", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PathInside(tc.path, tc.dir); got != tc.want {
+				t.Errorf("PathInside(%q, %q) = %v, want %v", tc.path, tc.dir, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestInsideDirBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, dir string
+		want             bool
+	}{
+		{name: "exact", field: "/tmp/wt", dir: "/tmp/wt", want: true},
+		{name: "child", field: "/tmp/wt/x", dir: "/tmp/wt", want: true},
+		{name: "sibling with same prefix", field: "/tmp/wt2", dir: "/tmp/wt", want: false},
+		{name: "sibling child with same prefix", field: "/tmp/wt2/x", dir: "/tmp/wt", want: false},
+		{name: "empty dir", field: "/tmp/wt", dir: "", want: false},
+		{name: "empty field and dir", field: "", dir: "", want: false},
+		{name: "root exact", field: "/", dir: "/", want: true},
+		{name: "below root", field: "/tmp/wt", dir: "/", want: true},
+		{name: "relative path below root", field: "tmp/wt", dir: "/", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := InsideDir(tc.field, tc.dir); got != tc.want {
+				t.Errorf("InsideDir(%q, %q) = %v, want %v", tc.field, tc.dir, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestInsideDirMatchesPrintedPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, dir string
+		want             bool
+	}{
+		{name: "plain caret with non-ASCII", field: `/tmp/^A\xc3\xa9/x`, dir: "/tmp/^Aé", want: true},
+		{name: "plain caret with control byte", field: `/tmp/^A^B/x`, dir: "/tmp/^A\x02", want: true},
+		{name: "plain caret with non-ASCII ending in caret", field: `/tmp/^A\xc3\xa9^`, dir: "/tmp/^Aé^", want: true},
+		{name: "trailing caret", field: "/tmp/caret^", dir: "/tmp/caret^", want: true},
+		{name: "trailing caret before child", field: "/tmp/caret^/x", dir: "/tmp/caret^", want: true},
+		{name: "cut-off hex escape", field: `/tmp/a\x4`, dir: `/tmp/a\x4`, want: false},
+		{name: "cut-off hex escape before child", field: `/tmp/a\x4/x`, dir: `/tmp/a\x4`, want: false},
+		{name: "trailing backslash", field: `/tmp/a\`, dir: `/tmp/a\`, want: false},
+		{name: "hex escape against A", field: `/tmp/\x41/x`, dir: "/tmp/A", want: true},
+		{name: "hex escape is not a literal backslash", field: `/tmp/\x41/x`, dir: `/tmp/\x41`, want: false},
+		{name: "escaped literal backslash hex", field: `/tmp/\\x41/x`, dir: `/tmp/\x41`, want: true},
+		{name: "non-ASCII escape is not literal bytes", field: `/tmp/\xc3\xa9/x`, dir: `/tmp/\xc3\xa9`, want: false},
+		{name: "escaped literal non-ASCII bytes", field: `/tmp/\\xc3\\xa9/x`, dir: `/tmp/\xc3\xa9`, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := InsideDir(tc.field, tc.dir); got != tc.want {
+				t.Errorf("InsideDir(%q, %q) = %v, want %v", tc.field, tc.dir, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSameFileRejectsUnprintableNames(t *testing.T) {
+	dir := t.TempDir()
+	literalPath := filepath.Join(dir, `\x41`)
+	if err := os.WriteFile(literalPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	literalInfo, err := os.Stat(literalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aPath := filepath.Join(dir, "A")
+	if err := os.WriteFile(aPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aInfo, err := os.Stat(aPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	printed := filepath.Join(dir, `\x41`)
+	if SameFile(printed, literalInfo) {
+		t.Errorf("SameFile(%q, literal \\x41) = true, want false", printed)
+	}
+
+	cutPath := filepath.Join(dir, `a\x4`)
+	if err := os.WriteFile(cutPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cutInfo, err := os.Stat(cutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if SameFile(filepath.Join(dir, `a\x4`), cutInfo) {
+		t.Errorf("SameFile cut-off escape = true, want false")
+	}
+	if !SameFile(printed, aInfo) {
+		t.Errorf("SameFile(%q, A) = false, want true", printed)
+	}
+}
