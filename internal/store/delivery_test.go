@@ -208,6 +208,6 @@ func TestSendingAStoredIDAgainAddsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(store.AgentIdle, false, store.StateRead, 1)
-	// A send to a busy or gone recipient reports stored, whatever the mailbox holds.
-	send(store.AgentBusy, false, store.StateStored, 1)
+	// A send to a busy or gone recipient reports the message's current state, whatever it is.
+	send(store.AgentBusy, false, store.StateRead, 1)
 }

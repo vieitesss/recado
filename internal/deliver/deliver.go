@@ -141,7 +141,7 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 	if releaseFiles != nil {
 		releaseFiles()
 	}
-	res = Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: store.StateStored}, Gone: !live}
+	res = Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: got.Message.State}, Gone: !live}
 	if !got.ClaimRecorded {
 		return res, nil
 	}
