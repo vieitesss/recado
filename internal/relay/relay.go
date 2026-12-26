@@ -616,7 +616,7 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	if saveCursor == nil {
 		saveCursor = writeCursor
 	}
-	deliverFrame := func(env envelope.Envelope) error {
+	deliverFrame := func(env envelope.Envelope) (skipped bool, err error) {
 		if len(env.Attachments) > 0 {
 			if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
 				env.Attachments = nil
@@ -625,7 +625,7 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		}
 		file, err := p.dealt.holder(p.svc.Store, p.base+".undeliverable", env.ID, p.log, p.now())
 		if err != nil {
-			return err
+			return false, err
 		}
 		if file != "" {
 			// The cursor passes the message once this returns nil, so it has
@@ -636,22 +636,22 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 				if err == nil {
 					syncedFiles[file] = true
 				} else if !errors.Is(err, os.ErrNotExist) {
-					return err
+					return false, err
 				}
 			}
 			if file == p.base+".undeliverable" {
 				if err := deliverRecordedNotice(p.svc, failures, p.machine, p.base, env, p.now()); err != nil {
-					return err
+					return false, err
 				}
 			}
-			return failures.clear(env.ID)
+			return true, failures.clear(env.ID)
 		}
 		err = p.deliver(accepted, env)
 		if err == nil {
 			if err := failures.clear(env.ID); err != nil {
-				return err
+				return false, err
 			}
-			return nil
+			return false, nil
 		}
 		unresolved := errors.Is(err, store.ErrUnknownAgent) || errors.Is(err, store.ErrAmbiguousName)
 		var damaged *store.DamagedError
@@ -660,10 +660,60 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			err = fmt.Errorf("damaged registry entry: %w", err)
 		}
 		if !unresolved {
+			return false, err
+		}
+		return false, handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
+	}
+	// A skipped message is one already on disk, so its position can wait for
+	// the next save instead of rewriting the cursor for every message of a
+	// replay. A delivered or newly recorded one is saved at once. The saved
+	// cursor never passes a message that is not on disk.
+	const skipSaveInterval = time.Second
+	savedCursor := p.cursor
+	lastSave := p.now()
+	var (
+		frameSkipped bool
+		pending      bool
+		pendingAt    int64
+		wrote        bool
+	)
+	persist := func(n int64) error {
+		if err := saveCursor(p.base, n); err != nil {
 			return err
 		}
-		return handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
+		savedCursor = n
+		wrote = true
+		return nil
 	}
+	flushPending := func(at time.Time) error {
+		if !pending {
+			return nil
+		}
+		if err := persist(pendingAt); err != nil {
+			return err
+		}
+		pending = false
+		lastSave = at
+		return nil
+	}
+	defer func() {
+		if pending {
+			n := pendingAt
+			if flushErr := flushPending(p.now()); flushErr != nil {
+				if err == nil {
+					err = flushErr
+				} else {
+					err = fmt.Errorf("%w; save cursor: %v", err, flushErr)
+				}
+				p.cursor = savedCursor
+			} else if p.cursor < n {
+				p.cursor = n
+			}
+		}
+		if !wrote {
+			progressed = false
+		}
+	}()
 	consumer := store.OutboxConsumer{
 		Cursor:       &p.cursor,
 		OutboxID:     outboxID,
@@ -672,10 +722,12 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			if !stop.beginDelivery() {
 				return errRelayStopping
 			}
-			if err := deliverFrame(env); err != nil {
+			skipped, err := deliverFrame(env)
+			if err != nil {
 				stop.endDelivery()
 				return err
 			}
+			frameSkipped = skipped
 			return nil
 		},
 		SaveCursor: func(n int64) error {
@@ -683,10 +735,37 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 				return errRelayStopping
 			}
 			defer stop.endDelivery()
-			return saveCursor(p.base, n)
+			if frameSkipped {
+				pending = true
+				pendingAt = n
+				now := p.now()
+				if now.Sub(lastSave) < skipSaveInterval {
+					return nil
+				}
+				return flushPending(now)
+			}
+			if err := persist(n); err != nil {
+				return err
+			}
+			pending = false
+			lastSave = p.now()
+			return nil
 		},
-		AfterFrame: stop.endDelivery,
+		AfterFrame: func() {
+			frameSkipped = false
+			stop.endDelivery()
+		},
 		CaughtUp: func() (bool, error) {
+			if pending {
+				if !stop.beginSave() {
+					return false, errRelayStopping
+				}
+				err := flushPending(p.now())
+				stop.endDelivery()
+				if err != nil {
+					return false, err
+				}
+			}
 			return stop.caughtUp(mayExit)
 		},
 		Others: p.names.skipped,
