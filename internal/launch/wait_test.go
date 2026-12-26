@@ -818,6 +818,29 @@ fi`, calls, idleMarker, name, name))
 		}
 	})
 
+	t.Run("Antigravity quota dialog below an older error line returns harness-error while agent busy", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "200")
+		window, _, name, _ := seedWaitRecord(t, f, "agyquotaolder")
+		line := "Quota limit reached  (Google AI Pro)"
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"busy"}]}`, name))
+		f.writeFixtureFile("rex-capture", "API error: rate limit exceeded\nWorking...\n"+line+"\n> Upgrade to AI Ultra\n")
+		done := f.runAsync("wait", window)
+		select {
+		case res := <-done:
+			if res.code != 0 {
+				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
+			}
+			resp := parseWaitJSON(t, res.stdout)
+			if resp.Reason != "harness-error" || resp.Line != line {
+				t.Fatalf("unexpected resp: %+v", resp)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("wait did not end at once for an open quota dialog below an older error line")
+		}
+	})
+
 	t.Run("Antigravity quota dialog after report returns harness-error", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")

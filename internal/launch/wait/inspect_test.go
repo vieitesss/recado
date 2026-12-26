@@ -27,3 +27,11 @@ func TestHarnessErrorLineMatchesQuotaDialogTitleAtLineStart(t *testing.T) {
 		t.Fatalf("QuotaDialogLine lone title = %q, want empty", got)
 	}
 }
+
+func TestHarnessErrorLinePrefersQuotaDialogOverEarlierErrorLine(t *testing.T) {
+	line := "Quota limit reached  (Google AI Pro)"
+	screen := "API error: rate limit exceeded\nWorking...\n" + line + "\n> Upgrade to AI Ultra\n"
+	if got := HarnessErrorLine(screen); got != line {
+		t.Fatalf("HarnessErrorLine = %q, want %q", got, line)
+	}
+}
