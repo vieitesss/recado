@@ -247,12 +247,15 @@ func (s *Service) drainLocked(id string) (drainResult, error) {
 	return drainResult{Pushed: pushed}, nil
 }
 
-func (s *Service) hold(id string) (drainResult, error) {
+func (s *Service) hold(id, harnessName, thread string) (drainResult, error) {
 	release, err := s.Store.LockDelivery(id)
 	if err != nil {
 		return drainResult{}, err
 	}
 	defer release()
+	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
+		return drainResult{}, err
+	}
 	if _, err := s.Store.Lookup(id); err != nil {
 		return drainResult{}, err
 	}
@@ -266,12 +269,15 @@ func (s *Service) hold(id string) (drainResult, error) {
 	return drainResult{}, s.Store.SetState(id, store.AgentIdle)
 }
 
-func (s *Service) turnStart(id string, prompt *string) error {
+func (s *Service) turnStart(id, harnessName, thread string, prompt *string) error {
 	release, err := s.Store.LockDelivery(id)
 	if err != nil {
 		return err
 	}
 	defer release()
+	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
+		return err
+	}
 	if err := s.Store.SetState(id, store.AgentBusy); err != nil {
 		return err
 	}
@@ -281,34 +287,64 @@ func (s *Service) turnStart(id string, prompt *string) error {
 	return s.Store.MarkQueuedRead(id)
 }
 
-func (s *Service) turnEnd(id string) (drainResult, error) {
+func (s *Service) turnEnd(id, harnessName, thread string) (drainResult, error) {
 	release, err := s.Store.LockDelivery(id)
 	if err != nil {
 		return drainResult{}, err
 	}
 	defer release()
+	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
+		return drainResult{}, err
+	}
 	if err := s.Store.SetState(id, store.AgentIdle); err != nil {
 		return drainResult{}, err
 	}
 	return s.drainLocked(id)
 }
 
-func (s *Service) markIdle(id string) error {
+func (s *Service) markIdle(id, harnessName, thread string) error {
 	release, err := s.Store.LockDelivery(id)
 	if err != nil {
 		return err
 	}
 	defer release()
+	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
+		return err
+	}
 	return s.Store.SetState(id, store.AgentIdle)
 }
 
-func (s *Service) markBusy(id string) error {
+func (s *Service) markBusy(id, harnessName, thread string) error {
 	release, err := s.Store.LockDelivery(id)
 	if err != nil {
 		return err
 	}
 	defer release()
+	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
+		return err
+	}
 	return s.Store.SetState(id, store.AgentBusy)
+}
+
+// restoreThreadLocked brings a retired entry back when a Codex turn hook names
+// the thread it was retired under. Other harnesses never set a thread id, so
+// an entry retired in a single-session harness stays retired.
+func (s *Service) restoreThreadLocked(id, harnessName, thread string) error {
+	if thread == "" {
+		return nil
+	}
+	old, err := s.Store.Lookup(id)
+	if isMissingOrDamaged(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !old.Retired || old.Harness != harnessName || old.Endpoint != thread {
+		return nil
+	}
+	old.Retired = false
+	return s.Store.Rewrite(old)
 }
 
 // changePromptState moves an agent between busy and asking. Asking only

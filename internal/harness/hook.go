@@ -55,8 +55,9 @@ const (
 // HookPlan describes how to handle an invocation without giving adapters
 // access to the store. A zero Response uses the standard shim report.
 type HookPlan struct {
-	Event      string // session-start, turn-start, turn-end, asking or resumed
+	Event      string // session-start, turn-start, turn-end, session-end, asking or resumed
 	AgentID    string // fallback when neither RECADO_ADDR nor the harness's own session signal names it
+	ThreadID   string // full session id a hook names, when the adapter records one to match a revived thread
 	Configure  func(*store.Agent) error
 	KeepStored bool // release messages a session start cannot hand over
 	// KeepSession marks a session-start of a session that goes on: its recorded

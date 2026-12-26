@@ -66,8 +66,9 @@ func (c *Codex) QueuesWhileBusy() bool { return false }
 
 // SingleSession reports that a process of this harness runs one session. Codex
 // runs them all: hooks are spawned by the shared `codex app-server`, so every
-// session's hook records the same parent pid, and a new session id supersedes
-// nothing.
+// session's hook records the same parent pid. Starting one session retires
+// none of the others; each thread is marked gone only by its own SessionEnd,
+// and a turn hook of that thread brings it back.
 func (c *Codex) SingleSession() bool { return false }
 
 // FailOpen reports that a broken hook must not block the user's Codex session.
@@ -92,6 +93,7 @@ func (c *Codex) HookSettings() (skill.Hooks, error) {
 			{Event: "UserPromptSubmit", Command: codexHookCommandPrefix + " turn-start"},
 			{Event: "Stop", Command: codexHookCommandPrefix + " turn-end --hold"},
 			{Event: "Interrupt", Command: codexHookCommandPrefix + " interrupt"},
+			{Event: "SessionEnd", Command: codexHookCommandPrefix + " session-end"},
 		},
 	}, nil
 }
@@ -112,13 +114,15 @@ func (c *Codex) PrepareHook(req HookRequest) (HookPlan, error) {
 	var in codexHookInput
 	_ = json.Unmarshal(input, &in)
 
+	threadID := strings.TrimSpace(in.SessionID)
 	plan := HookPlan{
 		Event:      req.Event,
+		ThreadID:   threadID,
 		KeepStored: req.Event == "session-start" && req.Store,
 		Configure:  func(agent *store.Agent) error { return c.start(agent, in) },
 		Process:    os.Getppid(),
 	}
-	if id := shortSessionID(strings.ToLower(strings.TrimSpace(in.SessionID)), idTail); addr.ValidID(id) {
+	if id := shortSessionID(strings.ToLower(threadID), idTail); addr.ValidID(id) {
 		plan.AgentID = id
 	}
 	switch {
@@ -131,6 +135,12 @@ func (c *Codex) PrepareHook(req HookRequest) (HookPlan, error) {
 	case req.Event == "turn-end" && req.Hold:
 		plan.TurnEnd = TurnEndHold
 		plan.Response = blockHandover
+	case req.Event == "session-end":
+		plan.Event = "session-end"
+		plan.Silent = true
+		if threadID == "" {
+			plan.Ignore = true
+		}
 	}
 	return plan, nil
 }
