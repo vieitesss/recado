@@ -6,8 +6,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"strconv"
-	"strings"
 )
 
 func cwdPIDs(dir string, pids []int) (map[int]bool, error) {
@@ -40,54 +38,4 @@ func findLsof() (string, error) {
 		return "/usr/sbin/lsof", nil
 	}
 	return "", errors.New("lsof not found")
-}
-
-// parseLsofCWD matches lsof -Fpn output against dir encoded using lsof's escape rules.
-func parseLsofCWD(raw, dir string) map[int]bool {
-	encodedDir := encodeLsofPath(dir)
-	inside := make(map[int]bool)
-	curPID := 0
-	for _, line := range strings.Split(raw, "\n") {
-		if len(line) < 2 {
-			continue
-		}
-		switch line[0] {
-		case 'p':
-			pid, err := strconv.Atoi(line[1:])
-			if err != nil || pid <= 0 {
-				curPID = 0
-				continue
-			}
-			curPID = pid
-		case 'n':
-			if curPID > 0 && pathInsideDir(line[1:], encodedDir) {
-				inside[curPID] = true
-			}
-		}
-	}
-	return inside
-}
-
-func encodeLsofPath(dir string) string {
-	var b strings.Builder
-	b.Grow(len(dir))
-	for i := 0; i < len(dir); i++ {
-		switch dir[i] {
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\b':
-			b.WriteString(`\b`)
-		case '\f':
-			b.WriteString(`\f`)
-		default:
-			b.WriteByte(dir[i])
-		}
-	}
-	return b.String()
 }

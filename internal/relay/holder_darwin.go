@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/vieitesss/recado/internal/lsof"
 )
 
-// lsof ships with macOS.
-const lsof = "/usr/sbin/lsof"
+// lsofBin ships with macOS.
+const lsofBin = "/usr/sbin/lsof"
 
 func processUID(pid int) (int, bool) {
 	proc, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
@@ -84,7 +86,11 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("list the files of process %d: %w", pid, err)
 	}
-	var wanted []os.FileInfo
+	type wantedLock struct {
+		path string
+		info os.FileInfo
+	}
+	var wanted []wantedLock
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -93,7 +99,7 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		wanted = append(wanted, info)
+		wanted = append(wanted, wantedLock{path: path, info: info})
 	}
 	// Each name is on its own line, after an n.
 	for line := range strings.Lines(string(out)) {
@@ -101,11 +107,9 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 		if !ok {
 			continue
 		}
-		info, err := os.Stat(name)
-		if err != nil {
-			continue // not a file, so not one of paths
-		}
-		if slices.ContainsFunc(wanted, func(want os.FileInfo) bool { return os.SameFile(info, want) }) {
+		if slices.ContainsFunc(wanted, func(want wantedLock) bool {
+			return lsof.SameFile(name, want.path, want.info)
+		}) {
 			return true, nil
 		}
 	}
@@ -115,7 +119,7 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 func runLsof(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, lsof, args...).Output()
+	return exec.CommandContext(ctx, lsofBin, args...).Output()
 }
 
 // lockOpeners returns the processes that have lockPath open.

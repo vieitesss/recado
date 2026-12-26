@@ -225,17 +225,6 @@ func inspectPIDs(pids []int) map[int]pidInfo {
 	return infos
 }
 
-func pathInsideDir(path, dir string) bool {
-	if dir == "" {
-		return false
-	}
-	if dir == "/" {
-		return strings.HasPrefix(path, "/")
-	}
-	dir = strings.TrimRight(dir, "/")
-	return path == dir || strings.HasPrefix(path, dir+"/")
-}
-
 func candidatePIDs(candidates []Candidate) []int {
 	pids := make([]int, len(candidates))
 	for i, c := range candidates {

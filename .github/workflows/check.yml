@@ -18,6 +18,12 @@ jobs:
         with:
           go-version-file: go.mod
       - run: scripts/check
+      - name: Process start survives a clock step
+        if: runner.os == 'macOS'
+        run: RECADO_TEST_CLOCK_STEP=1 go test ./internal/store -run '^TestProcessStartSurvivesAClockStep$' -count=1 -v
+      - name: Time a synced send
+        if: runner.os == 'macOS'
+        run: go test ./internal/store -run '^$' -bench '^BenchmarkAppendSynced$' -count=1
   race:
     runs-on: ubuntu-latest
     steps:
