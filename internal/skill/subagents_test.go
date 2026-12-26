@@ -17,3 +17,18 @@ func TestSubagentsGuideDocumentsSessionFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestSubagentsGuideDocumentsQuotaDialog(t *testing.T) {
+	for _, want := range []string{
+		"Quota limit reached",
+		"rex send-key -b BLOCK escape",
+		"never press Enter",
+		"paid upgrade",
+		"type a line in its terminal",
+		"do not reach it there",
+	} {
+		if !strings.Contains(SubagentsGuide, want) {
+			t.Errorf("SubagentsGuide does not contain %q", want)
+		}
+	}
+}

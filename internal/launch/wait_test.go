@@ -577,6 +577,62 @@ fi`, calls, idleMarker, name, name))
 		}
 	})
 
+	t.Run("Antigravity quota dialog before report returns harness-error while agent busy", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "200")
+		window, block, name, _ := seedWaitRecord(t, f, "agyquota")
+		line := "Quota limit reached  (Google AI Pro)"
+		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"busy"}]}`, name))
+		f.writeFixtureFile("rex-capture", line+"\n> Upgrade to AI Ultra\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "harness-error" || resp.Line != line {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
+	t.Run("Antigravity quota dialog after report returns harness-error", func(t *testing.T) {
+		f := newFixture(t)
+		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
+		window, block, _, report := seedWaitRecord(t, f, "agyquotaafter")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		line := "Quota limit reached  (Google AI Pro)"
+		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n> Upgrade to AI Ultra\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "harness-error" || resp.Line != line {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
+	t.Run("other harness error line after report keeps exited reason", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, _, report := seedWaitRecord(t, f, "othererrorafter")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.writeFixtureFile("rex-capture", "Error: No API key found for opencode-go.\n")
+		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "exited" || resp.Line != "" {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
 	t.Run("source code and report mentioning no API key keeps polling", func(t *testing.T) {
 		f := newFixture(t)
 		window, block, _, _ := seedWaitRecord(t, f, "watch")
