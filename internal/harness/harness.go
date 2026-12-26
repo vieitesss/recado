@@ -89,7 +89,7 @@ type Harness interface {
 	// Push hands one message to the agent as a new user turn.
 	Push(agent store.Agent, msg Outgoing) error
 	// Shims are the files `recado skill setup` installs for this harness.
-	Shims() []Shim
+	Shims() ([]Shim, error)
 	// Check reports version and install health.
 	Check() error
 }

@@ -143,7 +143,7 @@ func (c *Claude) FailOpen() bool { return true }
 
 // Shims is empty: Claude Code is installed by merging hook entries into its
 // settings file, not by copying a file. See HookSettings.
-func (c *Claude) Shims() []Shim { return nil }
+func (c *Claude) Shims() ([]Shim, error) { return nil, nil }
 
 // HookSettings is the hook configuration `recado skill setup` merges into
 // ~/.claude/settings.json for the claude on PATH.

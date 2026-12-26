@@ -93,8 +93,8 @@ func TestDefaultRegistersClaude(t *testing.T) {
 	if h.QueuesWhileBusy() {
 		t.Error("Claude Code must never be pushed to mid-turn: its socket delivers inside the running turn")
 	}
-	if shims := h.Shims(); len(shims) != 0 {
-		t.Errorf("Shims = %d files, want none: Claude Code is installed through its settings file", len(shims))
+	if shims, err := h.Shims(); err != nil || len(shims) != 0 {
+		t.Errorf("Shims = %d files, %v; want none: Claude Code is installed through its settings file", len(shims), err)
 	}
 }
 

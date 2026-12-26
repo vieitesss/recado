@@ -175,7 +175,12 @@ func (a *app) eachShim(fn func(cmd *cobra.Command, label string, f skill.File) e
 	return func(cmd *cobra.Command, _ []string) error {
 		var errs []error
 		for _, h := range a.Harnesses {
-			for _, shim := range h.Shims() {
+			shims, err := h.Shims()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", harnessLabel(h, "extension"), err))
+				continue
+			}
+			for _, shim := range shims {
 				f := skill.File{Path: shim.Path, Content: shim.Content, Mode: shim.Mode, Marker: skill.MarkerShim}
 				errs = append(errs, fn(cmd, harnessLabel(h, "extension"), f))
 			}
