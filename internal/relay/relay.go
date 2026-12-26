@@ -280,7 +280,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		if progressed {
 			delay = 200 * time.Millisecond
 		}
-		if exit, err := instance.mayExitAtWatermark(); err != nil {
+		if exit, err := instance.mayExitBeforePull(); err != nil {
 			return err
 		} else if exit {
 			return nil
