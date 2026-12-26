@@ -79,7 +79,13 @@ func parseZombie(stat string) bool {
 		return false
 	}
 	fields := strings.Fields(stat[end+1:]) // fields[0] is the state, the 3rd field
-	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+	if len(fields) <= 17 || (fields[0] != "Z" && fields[0] != "X") {
+		return false
+	}
+	// A thread group leader whose main thread ended shows state Z while its
+	// other threads still run; it is a zombie only when no thread is left.
+	threads, err := strconv.Atoi(fields[17])
+	return err == nil && threads == 1
 }
 
 // parseStartTicks returns the starttime field, the 22nd, of a /proc/PID/stat
