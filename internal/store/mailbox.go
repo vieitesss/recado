@@ -116,6 +116,9 @@ func Open(root string) (*Store, error) {
 	return &Store{root: root}, nil
 }
 
+// At returns the store rooted at root without creating it or changing its mode.
+func At(root string) *Store { return &Store{root: root} }
+
 func ensureDir(path string) error {
 	if err := os.MkdirAll(path, DirMode); err != nil {
 		return err

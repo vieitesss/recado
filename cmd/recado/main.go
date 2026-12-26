@@ -254,6 +254,14 @@ func (a *app) whoami() (addr.Address, error) {
 	return self, nil
 }
 
+func (a *app) storeForLookup() (*store.Store, error) {
+	root, err := a.storeRoot()
+	if err != nil {
+		return nil, err
+	}
+	return store.At(root), nil
+}
+
 func (a *app) target(as string) (addr.Address, error) {
 	if as == "" {
 		return a.whoami()
@@ -265,7 +273,7 @@ func (a *app) target(as string) (addr.Address, error) {
 	if !t.IsLocal() {
 		return addr.Address{}, usagef("%s: machines not supported yet", t)
 	}
-	st, err := a.store()
+	st, err := a.storeForLookup()
 	if err != nil {
 		return addr.Address{}, err
 	}

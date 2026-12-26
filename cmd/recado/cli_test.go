@@ -1090,6 +1090,24 @@ func TestInboxAsUnregisteredIDReadsItsMailbox(t *testing.T) {
 	}
 }
 
+func TestInboxAsUnknownNameWithNoStateDirectoryCreatesNothing(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "manager")
+	parent := filepath.Dir(a.Root)
+	before := tree(t, parent)
+
+	_, err := exec(t, a, "", "inbox", "--as", "typo")
+	if exitCode(err) != 2 || !errors.Is(err, store.ErrUnknownAgent) {
+		t.Fatalf("inbox --as typo: exit %d, want 2 with unknown agent (%v)", exitCode(err), err)
+	}
+	if _, statErr := os.Stat(a.Root); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("state directory stat = %v, want it not created", statErr)
+	}
+	if after := tree(t, parent); !slices.Equal(before, after) {
+		t.Errorf("parent entries = %v, want unchanged from %v", after, before)
+	}
+}
+
 func TestInboxAsUnknownIDCreatesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
