@@ -26,6 +26,9 @@ var ErrRemoteUsage = errors.New("remote recado rejected input")
 // Client runs recado operations on Machines from a machine registry.
 type Client struct {
 	Machines *machine.Registry
+	// Stderr, when set, receives the remote command's stderr after it succeeds.
+	// A failed command reports its stderr in the error instead.
+	Stderr io.Writer
 }
 
 func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
@@ -49,7 +52,7 @@ func (c Client) commandContext(ctx context.Context, machineName string, args ...
 	return exec.CommandContext(ctx, prefix[0], argv...), nil
 }
 
-func run(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool) ([]byte, error) {
+func run(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool, forward io.Writer) ([]byte, error) {
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -58,6 +61,11 @@ func run(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool) ([]b
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, failure(machineName, err, stderr.String(), attachments)
+	}
+	if forward != nil {
+		if _, err := forward.Write(stderr.Bytes()); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -142,7 +150,7 @@ func (c Client) Deliver(env envelope.Envelope, from, to addr.Address) (Delivered
 	if err != nil {
 		return Delivered{}, err
 	}
-	out, err := run(machineName, cmd, line, hasAttachments)
+	out, err := run(machineName, cmd, line, hasAttachments, c.Stderr)
 	if err != nil {
 		return Delivered{}, err
 	}
@@ -308,7 +316,7 @@ func (c Client) Agents(machineName string, withGone bool, out any) error {
 	if err != nil {
 		return err
 	}
-	data, err := run(machineName, cmd, nil, false)
+	data, err := run(machineName, cmd, nil, false, c.Stderr)
 	if err != nil {
 		return err
 	}

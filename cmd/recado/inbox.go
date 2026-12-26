@@ -137,7 +137,7 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 			if state != "" && !store.AgentState(state).Valid() {
 				return usagef("unknown --state %q: want busy or idle", state)
 			}
-			lister := agents.Lister{Root: a.Root, Machines: a.Machines, Rex: a.rex}
+			lister := agents.Lister{Root: a.Root, Machines: a.Machines, Rex: a.rex, Stderr: cmd.ErrOrStderr()}
 			list, damaged, err := lister.List(machine, all)
 			if err != nil {
 				return err

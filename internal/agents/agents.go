@@ -4,6 +4,7 @@ package agents
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -38,6 +39,7 @@ type Lister struct {
 	Root     string            // state directory; empty is store.DefaultRoot
 	Machines *machine.Registry // nil is machine.Default
 	Rex      Rex
+	Stderr   io.Writer // receives warnings from a remote agents command
 }
 
 // List returns the agents of the Machine named machineName, where "" and
@@ -117,7 +119,7 @@ func (l Lister) remote(machineName string, withGone bool) ([]Agent, error) {
 	var response struct {
 		Agents []Agent `json:"agents"`
 	}
-	if err := (remote.Client{Machines: registry}).Agents(machineName, withGone, &response); err != nil {
+	if err := (remote.Client{Machines: registry, Stderr: l.Stderr}).Agents(machineName, withGone, &response); err != nil {
 		return nil, err
 	}
 	for i := range response.Agents {
