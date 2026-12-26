@@ -51,6 +51,10 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 			}
 		}
 		agent.Model = strings.TrimSpace(agent.Model)
+		if plan.Event == "turn-start" {
+			// The turn is already running when its registration is written.
+			agent.State = store.AgentBusy
+		}
 		return nil
 	}
 	id := agent.ID
@@ -220,7 +224,7 @@ func (s *Service) replaceTurnProcess(agent store.Agent, plan harness.HookPlan, o
 		return false, nil
 	}
 	old, err := s.Store.Lookup(agent.ID)
-	if errors.Is(err, store.ErrUnknownAgent) {
+	if isMissingOrDamaged(err) {
 		return false, nil
 	}
 	if err != nil {
@@ -237,7 +241,24 @@ func (s *Service) replaceTurnProcess(agent store.Agent, plan harness.HookPlan, o
 			return false, err
 		}
 	}
-	if err := s.register(agent, false); err != nil {
+	release, err := s.Store.LockDelivery(agent.ID)
+	if err != nil {
+		return false, err
+	}
+	old, err = s.Store.Lookup(agent.ID)
+	if err == nil && old.Live() {
+		release()
+		if old.ReplacedBy(plan.Process) {
+			return true, writeHookResponse(plan, out, drainResult{}, json, standard)
+		}
+		return false, nil
+	}
+	if err := s.registerLocked(agent, false); err != nil {
+		release()
+		return false, err
+	}
+	release()
+	if err := s.retirePrior(agent); err != nil {
 		return false, err
 	}
 	return false, nil
@@ -248,7 +269,7 @@ func (s *Service) refuseForeignAgent(agent store.Agent) error {
 		return nil
 	}
 	owner, err := s.Store.Lookup(agent.ID)
-	if errors.Is(err, store.ErrUnknownAgent) {
+	if isMissingOrDamaged(err) {
 		return nil
 	}
 	if err != nil {
@@ -283,6 +304,10 @@ func (s *Service) register(agent store.Agent, goesOn bool) error {
 		return err
 	}
 	defer release()
+	return s.registerLocked(agent, goesOn)
+}
+
+func (s *Service) registerLocked(agent store.Agent, goesOn bool) error {
 	old, err := s.Store.Lookup(agent.ID)
 	switch {
 	case err == nil:
@@ -301,10 +326,30 @@ func (s *Service) register(agent store.Agent, goesOn bool) error {
 				return err
 			}
 		}
-	case !errors.Is(err, store.ErrUnknownAgent):
+	case isMissingOrDamaged(err):
+		return s.registerReplacing(agent, err)
+	default:
 		return err
 	}
 	return s.Store.Register(agent)
+}
+
+func (s *Service) registerReplacing(agent store.Agent, lookupErr error) error {
+	if isDamaged(lookupErr) {
+		if err := s.Store.ReleaseQueued(agent.ID); err != nil {
+			return err
+		}
+	}
+	return s.Store.Register(agent)
+}
+
+func isDamaged(err error) bool {
+	var damaged *store.DamagedError
+	return errors.As(err, &damaged)
+}
+
+func isMissingOrDamaged(err error) bool {
+	return errors.Is(err, store.ErrUnknownAgent) || isDamaged(err)
 }
 
 // ensureHookAgent registers the agent a turn hook names when no session start
@@ -316,7 +361,7 @@ func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent
 	if err == nil {
 		return nil
 	}
-	if !errors.Is(err, store.ErrUnknownAgent) {
+	if !isMissingOrDamaged(err) {
 		return err
 	}
 	if configure != nil {
@@ -330,8 +375,8 @@ func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent
 	}
 	defer release()
 	_, err = s.Store.Lookup(agent.ID)
-	if errors.Is(err, store.ErrUnknownAgent) {
-		return s.Store.Register(agent)
+	if isMissingOrDamaged(err) {
+		return s.registerReplacing(agent, err)
 	}
 	if err != nil {
 		return err
