@@ -668,6 +668,7 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			defer stop.endDelivery()
 			return saveCursor(p.base, n)
 		},
+		AfterFrame: stop.endDelivery,
 		CaughtUp: func() (bool, error) {
 			return stop.caughtUp(mayExit)
 		},
