@@ -634,6 +634,59 @@ func TestInstallScriptFailsWhenTheTargetIsADirectory(t *testing.T) {
 	}
 }
 
+func TestInstallScriptCleansUpAndExitsOnSignals(t *testing.T) {
+	requireInstallOS(t)
+	script, err := filepath.Abs(filepath.Join("..", "..", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shells := []string{"sh"}
+	if dash, err := osexec.LookPath("dash"); err == nil {
+		shells = append(shells, dash)
+	}
+	for _, shell := range shells {
+		for _, sig := range []struct {
+			name string
+			num  int
+		}{{"INT", 2}, {"TERM", 15}, {"HUP", 1}} {
+			t.Run(filepath.Base(shell)+"/"+sig.name, func(t *testing.T) {
+				payload := []byte(fmt.Sprintf("#!/bin/sh\nkill -%s \"$PPID\"\nexit 0\n", sig.name))
+				fixture := installScriptFixture(t, payload)
+				binDir := t.TempDir()
+				writeInstallCurl(t, binDir)
+				installDir := t.TempDir()
+				tmpRoot := t.TempDir()
+				t.Setenv("RECADO_INSTALL_NAME", "")
+				t.Setenv("RECADO_INSTALL_DIR", installDir)
+				t.Setenv("RECADO_DOWNLOAD_URL", "https://downloads.invalid/releases")
+				t.Setenv("RECADO_VERSION", "")
+				t.Setenv("RECADO_UPDATING", "1")
+				t.Setenv("HOME", t.TempDir())
+				t.Setenv("RECADO_TEST_DOWNLOAD_SOURCE", fixture)
+				t.Setenv("TMPDIR", tmpRoot)
+				t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+				cmd := osexec.Command(shell, script)
+				cmd.Env = os.Environ()
+				out, err := cmd.CombinedOutput()
+				exit, ok := err.(*osexec.ExitError)
+				code := 0
+				if exit != nil {
+					code = exit.ExitCode()
+				}
+				if !ok || code != 128+sig.num {
+					t.Fatalf("install.sh on SIG%s: err %v, exit %d; want %d: %s", sig.name, err, code, 128+sig.num, out)
+				}
+				if entries, readErr := os.ReadDir(installDir); readErr != nil || len(entries) != 0 {
+					t.Errorf("install dir holds %v, %v; want no staged file", entries, readErr)
+				}
+				if entries, readErr := os.ReadDir(tmpRoot); readErr != nil || len(entries) != 0 {
+					t.Errorf("temp dir holds %v, %v; want no temp dir", entries, readErr)
+				}
+			})
+		}
+	}
+}
+
 func TestInstallScriptFailsWhenTheInstalledBinaryDoesNotRun(t *testing.T) {
 	requireInstallOS(t)
 	fixture := installScriptFixture(t, []byte("#!/bin/sh\nexit 1\n"))
