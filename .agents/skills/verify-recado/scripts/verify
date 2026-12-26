@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# Drives a throwaway recado: real binary, real Pi sessions in tmux, stub model.
+#   verify up                          build and start; prints the export line to eval
+#   verify doctor                      read-only check of this run
+#   verify agent NAME [local|remote]   start a Pi session whose address is NAME
+#   verify tui                         open `recado tui` in window "tui"
+#   verify type WINDOW TEXT            type TEXT and press Enter
+#   verify key WINDOW KEY...           send tmux key names (Down, q, C-c)
+#   verify screen WINDOW [LABEL]       print the screen and save it as evidence
+#   verify wait WINDOW TEXT [SECONDS]  wait for TEXT on the screen (default 20)
+#   verify stop WINDOW                 kill that window's session
+#   verify run [--as ID] [--on remote] ARGS...   run recado, logged with its exit code
+#   verify machine                     register the stand-in machine "far"
+#   verify down                        stop everything this run started; keeps evidence
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+repo=$(cd "$here/../../../.." && pwd -P)
+die() { echo "verify: $*" >&2; exit 1; }
+
+cmd=${1:-}
+[ -n "$cmd" ] || { sed -n '2,15p' "$0"; exit 2; }
+shift
+
+if [ "$cmd" = up ]; then
+	for t in go tmux node pi jq; do command -v "$t" >/dev/null || die "$t is not on PATH"; done
+	# Short path: unix socket paths are limited to about 100 bytes.
+	RV=$(mktemp -d /tmp/rv.XXXXXX)
+	trap 'echo "verify: up failed; clean with: RV=$RV $0 down" >&2' ERR
+	touch "$RV/.recado-verify"
+	evidence=/tmp/recado-verify-evidence/$(basename "$RV")
+	mkdir -p "$RV/bin" "$RV/local" "$RV/remote" "$evidence"
+	echo "$evidence" >"$RV/evidence"
+	(cd "$repo" && go build -o "$RV/bin/recado" ./cmd/recado)
+	ln -s "$(node -p process.execPath)" "$RV/bin/node"
+	ln -s "$(command -v pi)" "$RV/bin/pi"
+	# Stand-in for ssh: drops options and the target, then runs the command
+	# through a shell in the remote home, as sshd would.
+	cat >"$RV/bin/ssh" <<SSH
+#!/bin/sh
+while [ "\$#" -gt 0 ]; do
+	case "\$1" in
+	-o) shift 2 ;;
+	-*) shift ;;
+	*) break ;;
+	esac
+done
+shift
+exec env -i HOME=$RV/remote PATH="$RV/bin:/usr/bin:/bin" SHELL=/bin/sh LANG=C.UTF-8 /bin/sh -c "\$*"
+SSH
+	chmod +x "$RV/bin/ssh"
+	nohup node "$here/model-stub.mjs" "$RV/port" "$evidence/model.jsonl" >"$RV/stub.log" 2>&1 </dev/null &
+	echo $! >"$RV/stub.pid"
+	for _ in $(seq 50); do [ -s "$RV/port" ] && break; sleep 0.1; done
+	[ -s "$RV/port" ] || die "model stub did not start: $(cat "$RV/stub.log")"
+	for side in local remote; do
+		mkdir -p "$RV/$side/.pi/agent"
+		cat >"$RV/$side/.pi/agent/models.json" <<JSON
+{"providers":{"stub":{"baseUrl":"http://127.0.0.1:$(cat "$RV/port")/v1","api":"openai-completions","apiKey":"stub","models":[{"id":"stub"}]}}}
+JSON
+		env -i HOME="$RV/$side" PATH="$RV/bin:/usr/bin:/bin" "$RV/bin/recado" skill setup >"$evidence/setup-$side.txt" 2>&1
+	done
+	trap - ERR
+	echo "export RV=$RV"
+	exit 0
+fi
+
+[ -n "${RV:-}" ] || die 'RV is not set: eval "$(verify up)" first'
+[ -f "$RV/.recado-verify" ] || die "$RV is not a verify run"
+evidence=$(cat "$RV/evidence")
+tm() { env -u TMUX tmux -L "$(basename "$RV")" -f /dev/null "$@"; }
+cleanenv() { # SIDE: sets e to the clean environment every recado and Pi runs in
+	e=(env -i "HOME=$RV/$1" "PATH=$RV/bin:/usr/bin:/bin" SHELL=/bin/sh LANG=C.UTF-8 \
+		TERM=xterm-256color PI_OFFLINE=1)
+}
+owned() { # processes running this run's own binary, by its unique path
+	ps -axo pid=,args= | awk -v b="$RV/bin/recado" '$2 == b {print $1}'
+	# One started through PATH shows only "recado" in args; Linux still knows its file.
+	local p
+	for p in /proc/[0-9]*; do
+		if [ "$(readlink "$p/exe" 2>/dev/null)" = "$RV/bin/recado" ]; then echo "${p#/proc/}"; fi
+	done
+}
+open() { # WINDOW DIR COMMAND...
+	local w=$1 dir=$2
+	shift 2
+	if tm has-session -t "=$w" 2>/dev/null; then die "window $w already exists"; fi
+	tm new-session -d -s "$w" -x 140 -y 45 -c "$dir" "$@"
+}
+
+case "$cmd" in
+doctor)
+	bad=0
+	check() { if "${@:2}" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1"; bad=1; fi; }
+	cleanenv local
+	check "binary runs: $("${e[@]}" recado --version 2>&1)" "${e[@]}" recado --version
+	check "binary is newer than every Go source" test -z "$(find "$repo/cmd" "$repo/internal" -type f -newer "$RV/bin/recado" ! -name '*_test.go' | head -1)"
+	check "model stub is ours and alive" sh -c "ps -p $(cat "$RV/stub.pid") -o args= | grep -qF '$RV/port'"
+	check "pi runs: $("${e[@]}" pi --version 2>&1)" "${e[@]}" pi --version
+	check "Pi shim installed and current" sh -c "$(printf '%q ' "${e[@]}") recado skill status | grep -E '^Pi extension +current'"
+	echo "     windows: $(tm ls -F '#S' 2>/dev/null | tr '\n' ' ')"
+	echo "     evidence: $evidence"
+	exit $bad
+	;;
+agent)
+	name=${1:?NAME} side=${2:-local}
+	mkdir -p "$RV/$side/work/$name"
+	cleanenv "$side"
+	open "$name" "$RV/$side/work/$name" "${e[@]}" "RECADO_ADDR=$name" pi --model stub/stub --tui-mode regular
+	for _ in $(seq 100); do
+		if "${e[@]}" recado agents --json 2>/dev/null | jq -e --arg n "$name" '.. | objects | select(.id? == $n)' >/dev/null; then
+			echo "$name is live on $side"
+			exit 0
+		fi
+		sleep 0.2
+	done
+	tm capture-pane -p -t "=$name:" >&2 || true
+	die "$name did not register within 20s"
+	;;
+tui)
+	cleanenv local
+	open tui "$RV/local" "${e[@]}" recado tui
+	;;
+type)
+	tm send-keys -t "=${1:?WINDOW}:" -l "${2:?TEXT}"
+	sleep 0.3
+	tm send-keys -t "=$1:" Enter
+	printf '\n$ [type into %s] %s\n' "$1" "$2" >>"$evidence/transcript.txt"
+	;;
+key)
+	w=${1:?WINDOW}
+	shift
+	tm send-keys -t "=$w:" "$@"
+	printf '\n$ [keys to %s] %s\n' "$w" "$*" >>"$evidence/transcript.txt"
+	;;
+screen)
+	tm capture-pane -p -S -200 -t "=${1:?WINDOW}:" | sed '/^[[:space:]]*$/d' | tee "$evidence/screen-$1${2:+-$2}.txt"
+	;;
+wait)
+	for _ in $(seq $((${3:-20} * 5))); do
+		if tm capture-pane -p -J -S -200 -t "=${1:?WINDOW}:" | grep -qF -- "${2:?TEXT}"; then exit 0; fi
+		sleep 0.2
+	done
+	tm capture-pane -p -t "=$1:" >&2 || true
+	die "\"$2\" did not appear in $1"
+	;;
+stop)
+	pid=$(tm display-message -p -t "=${1:?WINDOW}:" '#{pane_pid}')
+	tm kill-session -t "=$1"
+	for _ in $(seq 50); do ps -p "$pid" >/dev/null || exit 0; sleep 0.1; done
+	die "$1 (pid $pid) is still running"
+	;;
+run)
+	side=local as=()
+	while :; do
+		case "${1:-}" in
+		--as) as=("RECADO_ADDR=$2"); shift 2 ;;
+		--on) side=$2; shift 2 ;;
+		*) break ;;
+		esac
+	done
+	cleanenv "$side"
+	code=0
+	"${e[@]}" ${as[@]+"${as[@]}"} recado "$@" >"$RV/out" 2>"$RV/err" || code=$?
+	{
+		printf '\n$ [%s%s] recado' "$side" "${as[*]:+ ${as[*]}}"
+		printf ' %q' "$@"
+		printf '\n'
+		cat "$RV/out"
+		sed 's/^/stderr: /' "$RV/err"
+		echo "exit: $code"
+	} >>"$evidence/transcript.txt"
+	cat "$RV/out"
+	cat "$RV/err" >&2
+	exit $code
+	;;
+machine)
+	exec "$0" run machine add far ssh far
+	;;
+down)
+	tm kill-server 2>/dev/null || true
+	if [ -s "$RV/stub.pid" ]; then
+		pid=$(cat "$RV/stub.pid")
+		if ps -p "$pid" -o args= | grep -qF "$RV/port"; then kill "$pid"; fi
+	fi
+	# Relays leave by themselves once no Sender is live; stop any that linger.
+	for _ in $(seq 25); do [ -z "$(owned)" ] && break; sleep 0.2; done
+	for pid in $(owned); do kill "$pid" 2>/dev/null || true; done
+	for side in local remote; do
+		if [ -d "$RV/$side/.local/state/recado" ]; then
+			mkdir -p "$evidence/state-$side"
+			cp -R "$RV/$side/.local/state/recado/." "$evidence/state-$side/" 2>/dev/null || true
+		fi
+	done
+	rm -rf "$RV"
+	echo "evidence kept in $evidence"
+	;;
+*) die "unknown command $cmd" ;;
+esac
