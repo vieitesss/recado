@@ -1054,6 +1054,32 @@ func TestSendToAPrefixOfSeveralGoneAgentsListsMatches(t *testing.T) {
 	}
 }
 
+func TestInboxAsMailboxIDWinsOverAnotherAgentsName(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	namedAgent(t, a, "sub-4123", "collide", "/work/one", os.Getpid())
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, body := range map[string]string{"collide": "mailbox", "sub-4123": "named agent"} {
+		env, err := envelope.New(addr.Local("manager"), addr.Local(id), envelope.KindMessage, body, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append(id, env, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("RECADO_ADDR", "manager")
+
+	inbox := decode[struct {
+		Messages []message `json:"messages"`
+	}](t, mustExec(t, a, "", "inbox", "--peek", "--as", "collide", "--json"))
+	if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "mailbox" {
+		t.Errorf("inbox --as collide = %+v, want the message in mailbox collide", inbox.Messages)
+	}
+}
+
 func TestInboxAsAgentNameReadsItsMailbox(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	namedAgent(t, a, "sub-4123", "sb", "/work/recado", os.Getpid())
@@ -1192,7 +1218,14 @@ func TestInboxAsAmbiguousNameFails(t *testing.T) {
 			if _, err := st.Append(tc.query, env, false); err != nil {
 				t.Fatal(err)
 			}
-			t.Run("with a mailbox of that name", fails)
+			t.Run("with a mailbox of that name", func(t *testing.T) {
+				inbox := decode[struct {
+					Messages []message `json:"messages"`
+				}](t, mustExec(t, a, "", "inbox", "--peek", "--as", tc.query, "--json"))
+				if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "hi" {
+					t.Errorf("inbox --as %s = %+v, want the message in that mailbox", tc.query, inbox.Messages)
+				}
+			})
 
 			t.Run("the caller's own exact id", func(t *testing.T) {
 				t.Setenv("RECADO_ADDR", tc.query)

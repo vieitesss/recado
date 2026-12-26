@@ -278,30 +278,36 @@ func (a *app) target(as string) (addr.Address, error) {
 		return addr.Address{}, err
 	}
 	ag, err := st.ResolveRecipient(t.Agent)
-	if err == nil {
+	if err == nil && ag.ID == t.Agent {
 		return addr.Local(ag.ID), nil
 	}
-	if !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
+	if err != nil && !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	// The caller's own mailbox is always readable. Otherwise an ambiguous name
-	// stays an error, and an unknown id is read only if its mailbox exists: a
-	// mistyped one creates nothing.
-	if self, selfErr := a.whoami(); selfErr == nil && self == t {
+	// The caller's own mailbox is always readable. An exact mailbox id wins over
+	// a name that resolves to another agent. Otherwise an ambiguous name stays
+	// an error, and an unknown id is read only if its mailbox exists: a mistyped
+	// one creates nothing.
+	if err != nil {
+		if self, selfErr := a.whoami(); selfErr == nil && self == t {
+			return t, nil
+		}
+	}
+	found, statErr := st.HasMailbox(t.Agent)
+	if found && statErr == nil {
 		return t, nil
+	}
+	if err == nil {
+		return addr.Local(ag.ID), nil
 	}
 	if errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	found, statErr := st.HasMailbox(t.Agent)
 	if errors.Is(statErr, syscall.ENAMETOOLONG) {
 		return addr.Address{}, err
 	}
 	if statErr != nil {
 		return addr.Address{}, statErr
-	}
-	if found {
-		return t, nil
 	}
 	return addr.Address{}, err
 }
