@@ -62,6 +62,9 @@ func (a Agent) Live() bool {
 	if err := syscall.Kill(a.PID, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false
 	}
+	if processZombie(a.PID) {
+		return false
+	}
 	return !a.pidReused()
 }
 

@@ -55,6 +55,23 @@ func startTicks(pid int) (uint64, bool) {
 	return parseStartTicks(string(data))
 }
 
+func processZombie(pid int) bool {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	return parseZombie(string(data))
+}
+
+func parseZombie(stat string) bool {
+	end := strings.LastIndexByte(stat, ')')
+	if end < 0 {
+		return false
+	}
+	fields := strings.Fields(stat[end+1:]) // fields[0] is the state, the 3rd field
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+}
+
 // parseStartTicks returns the starttime field, the 22nd, of a /proc/PID/stat
 // line. The 2nd is the command name in parentheses, which may itself hold spaces
 // and parentheses, so fields are counted from the last ")".

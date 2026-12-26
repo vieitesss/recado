@@ -10,3 +10,5 @@ import "time"
 func ProcessStartID(int) string { return "" }
 
 func processStartTime(int) (time.Time, bool) { return time.Time{}, false }
+
+func processZombie(int) bool { return false }

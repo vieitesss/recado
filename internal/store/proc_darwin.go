@@ -18,6 +18,15 @@ func ProcessStartID(pid int) string {
 	return strconv.FormatInt(started.UnixMicro(), 10)
 }
 
+// processZombie reports whether pid has exited and is waiting to be reaped.
+// macOS calls that state SZOMB, 5 in sys/proc.h.
+const darwinZombie = 5
+
+func processZombie(pid int) bool {
+	proc, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	return err == nil && proc.Proc.P_stat == darwinZombie
+}
+
 // processStartTime is when process pid started.
 func processStartTime(pid int) (time.Time, bool) {
 	proc, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
