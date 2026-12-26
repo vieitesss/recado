@@ -21,12 +21,20 @@ type Identity struct {
 	// this process's parent and the real process table.
 	start     int
 	processes func() map[int]process
+	// KnownAgent, when set, reports whether an agent id has a registry entry.
+	// A CODEX_THREAD_ID naming one wins over RECADO_ADDR in Whoami.
+	KnownAgent func(id string) bool
 }
 
 // Whoami returns the Address the invocation runs as for whoami, send and ask.
 func (i Identity) Whoami() (addr.Address, error) {
 	marker := EnvHarness(i.Env)
 	if marker == "" {
+		if _, hasAddr := lookupEnv(i.Env, "RECADO_ADDR"); hasAddr {
+			if id, ok := i.knownCodexThread(); ok {
+				return addr.Local(id), nil
+			}
+		}
 		pair, ok, err := i.launcherAddr()
 		if err != nil {
 			return addr.Address{}, err
@@ -278,6 +286,21 @@ func (i Identity) chainTable() map[int]process {
 // sees either was started from a Codex command and its RECADO_ADDR belongs to
 // that outer session. A blank value counts as unset, as Codex.SessionID treats
 // it; any non-blank value counts as set even when it names no valid id.
+func (i Identity) knownCodexThread() (string, bool) {
+	if i.KnownAgent == nil {
+		return "", false
+	}
+	thread, ok := lookupEnv(i.Env, "CODEX_THREAD_ID")
+	if !ok {
+		return "", false
+	}
+	id := shortSessionID(strings.ToLower(strings.TrimSpace(thread)), idTail)
+	if !addr.ValidID(id) || !i.KnownAgent(id) {
+		return "", false
+	}
+	return id, true
+}
+
 func hasCodexSessionEnv(env []string) bool {
 	for _, name := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
 		if value, ok := lookupEnv(env, name); ok && strings.TrimSpace(value) != "" {
