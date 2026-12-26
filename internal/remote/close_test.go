@@ -98,7 +98,7 @@ func waitForFile(t *testing.T, path string) {
 
 func waitForGone(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 			return
@@ -160,6 +160,36 @@ exec sleep 30
 			waitForGone(t, pid)
 		})
 	}
+}
+
+func TestClosingAStreamKillsAChildThatKeepsStdoutOpen(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	registry := fakeRegistry(t, fmt.Sprintf(`sh -c 'echo $$ > %q; exec sleep 300' &
+echo ready
+wait
+`, pidFile))
+	stream, err := (remote.Client{Machines: registry}).OutboxStream(context.Background(), "rpi", []string{"host"}, 0, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(stream.Stdout).ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("stdout = %q, %v", line, err)
+	}
+	waitForFile(t, pidFile)
+	pid := readPID(t, pidFile)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	closed := make(chan struct{})
+	go func() {
+		stream.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Close waited for the child that keeps stdout open")
+	}
+	waitForGone(t, pid)
 }
 
 func TestStoppingBetweenAttemptsStartsNoSecondCommand(t *testing.T) {

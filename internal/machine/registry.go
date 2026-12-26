@@ -70,6 +70,10 @@ func Default() (*Registry, error) {
 	return &Registry{Path: path, Kinds: DefaultKinds()}, nil
 }
 
+// maxNameLen leaves room for a machine's longest relay state file name suffix
+// within the 255-byte file name limit. The relay uses the name as given.
+const maxNameLen = 255 - len(".undeliverable-state")
+
 func (r *Registry) validate(m Machine) error {
 	if m.Name == addr.LocalMachine {
 		return fmt.Errorf("machine name %q is reserved", m.Name)
@@ -136,7 +140,7 @@ func (r *Registry) read() (contents, error) {
 	top, inMachines, inMachine := true, false, false
 	for _, st := range stmts {
 		line = st.line
-		s := strings.TrimSpace(st.text)
+		s := st.trimmed()
 		if s == "" || strings.HasPrefix(s, "#") {
 			continue
 		}
@@ -179,10 +183,11 @@ func (r *Registry) read() (contents, error) {
 		}
 		key := path[0]
 		// A machine written as a key would be lost if ignored: machines at the
-		// top level, or under [machines] an inline table or a dotted kind or target.
+		// top level, or under [machines] an inline machine or a dotted kind or target.
 		last := path[len(path)-1]
-		definesMachine := inMachines && (strings.HasPrefix(strings.TrimSpace(value[1:]), "{") ||
-			len(path) > 1 && (last == "kind" || last == "target"))
+		value = strings.TrimSpace(value[1:])
+		definesMachine := inMachines && (len(path) > 1 && (last == "kind" || last == "target") ||
+			strings.HasPrefix(value, "{") && inlineTableHas(value, "kind", "target"))
 		if top && key == "machines" || definesMachine {
 			return fail(fmt.Errorf("invalid key %q: write a [machines.NAME] table", key))
 		}
@@ -196,7 +201,7 @@ func (r *Registry) read() (contents, error) {
 			if len(path) > 1 || selfID != "" {
 				return fail(fmt.Errorf("invalid or duplicate key %q", key))
 			}
-			if selfID, err = parseString(strings.TrimSpace(value[1:])); err != nil {
+			if selfID, err = parseString(value); err != nil {
 				return fail(err)
 			}
 			if _, err := addr.Parse("recado+upstream://" + selfID + "/agent"); err != nil {
@@ -211,7 +216,7 @@ func (r *Registry) read() (contents, error) {
 			return fail(fmt.Errorf("invalid or duplicate key %q", key))
 		}
 		keys[key] = true
-		v, err := parseString(strings.TrimSpace(value[1:]))
+		v, err := parseString(value)
 		if err != nil {
 			return fail(err)
 		}
@@ -261,13 +266,14 @@ func (r *Registry) SelfID() (string, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		data = append(data, '\n')
-	}
+	nl := lineEnding(data)
 	if len(data) > 0 {
-		data = append(data, '\n')
+		if data[len(data)-1] != '\n' {
+			data = append(data, nl...)
+		}
+		data = append(data, nl...)
 	}
-	data = append(data, fmt.Appendf(nil, "[self]\nid = %s\n", strconv.Quote(id))...)
+	data = append(data, fmt.Appendf(nil, "[self]%sid = %s%s", nl, strconv.Quote(id), nl)...)
 	if err := r.write(data); err != nil {
 		return "", err
 	}
@@ -299,6 +305,9 @@ func (r *Registry) Add(name, kind, target string) error {
 		return err
 	}
 	defer store.Unlock(lock)
+	if len(name) > maxNameLen {
+		return fmt.Errorf("%w: machine name too long (%d bytes; at most %d fit its relay state files)", ErrInvalidMachine, len(name), maxNameLen)
+	}
 	m := Machine{name, kind, target}
 	if err := r.validate(m); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidMachine, err)
@@ -319,14 +328,15 @@ func (r *Registry) Add(name, kind, target string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	nl := lineEnding(data)
 	if len(data) > 0 && data[len(data)-1] != '\n' {
-		data = append(data, '\n')
+		data = append(data, nl...)
 	}
 	key := name
 	if strings.Contains(name, ".") {
 		key = strconv.Quote(name)
 	}
-	data = append(data, fmt.Appendf(nil, "\n[machines.%s]\nkind = %s\ntarget = %s\n", key, strconv.Quote(kind), strconv.Quote(target))...)
+	data = append(data, fmt.Appendf(nil, "%s[machines.%s]%skind = %s%starget = %s%s", nl, key, nl, strconv.Quote(kind), nl, strconv.Quote(target), nl)...)
 	return r.write(data)
 }
 
@@ -350,7 +360,7 @@ func (r *Registry) Remove(name string) error {
 	var out strings.Builder
 	skip := false
 	for _, st := range stmts {
-		s := strings.TrimSpace(st.text)
+		s := st.trimmed()
 		if strings.HasPrefix(s, "[") {
 			path, _, err := header(s)
 			if err != nil {
@@ -363,15 +373,41 @@ func (r *Registry) Remove(name string) error {
 			out.WriteString(st.text)
 		}
 	}
-	return r.write([]byte(out.String()))
+	text := out.String()
+	if strings.HasPrefix(string(data), "\ufeff") && !strings.HasPrefix(text, "\ufeff") {
+		text = "\ufeff" + text
+	}
+	return r.write([]byte(text))
+}
+
+// lineEnding is the newline style of the first line in data, or a plain
+// newline when there is none yet.
+func lineEnding(data []byte) string {
+	for i, b := range data {
+		if b == '\n' {
+			if i > 0 && data[i-1] == '\r' {
+				return "\r\n"
+			}
+			return "\n"
+		}
+	}
+	return "\n"
 }
 
 // lock uses a stable file because writing the registry replaces the TOML inode.
+// It sits beside the file a link finally names, so every link to that file
+// shares it.
 func (r *Registry) lock() (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(r.Path), 0o700); err != nil {
-		return nil, err
+	path := atomicfile.FollowLinks(r.Path)
+	var lock *os.File
+	err := os.MkdirAll(atomicfile.Dir(path), 0o700)
+	if err == nil {
+		lock, err = store.LockFile(path+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
 	}
-	return store.LockFile(r.Path+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", r.Path, err)
+	}
+	return lock, nil
 }
 
 // write replaces the file the path finally names, so that a link to it stays.

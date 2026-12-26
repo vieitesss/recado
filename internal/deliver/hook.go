@@ -264,6 +264,27 @@ func (s *Service) replaceTurnProcess(agent store.Agent, plan harness.HookPlan, o
 	return false, nil
 }
 
+func isDamaged(err error) bool {
+	var damaged *store.DamagedError
+	return errors.As(err, &damaged)
+}
+
+func isMissingOrDamaged(err error) bool {
+	return errors.Is(err, store.ErrUnknownAgent) || isDamaged(err)
+}
+
+// registerReplacing registers agent over an unknown or damaged entry. A
+// damaged entry has whatever was queued for its process returned to stored
+// before the new entry takes its place; a failed release keeps the old entry.
+func (s *Service) registerReplacing(agent store.Agent, lookupErr error) error {
+	if isDamaged(lookupErr) {
+		if err := s.Store.ReleaseQueued(agent.ID); err != nil {
+			return err
+		}
+	}
+	return s.Store.Register(agent)
+}
+
 func (s *Service) refuseForeignAgent(agent store.Agent) error {
 	if agent.Harness == "" {
 		return nil
@@ -332,24 +353,6 @@ func (s *Service) registerLocked(agent store.Agent, goesOn bool) error {
 		return err
 	}
 	return s.Store.Register(agent)
-}
-
-func (s *Service) registerReplacing(agent store.Agent, lookupErr error) error {
-	if isDamaged(lookupErr) {
-		if err := s.Store.ReleaseQueued(agent.ID); err != nil {
-			return err
-		}
-	}
-	return s.Store.Register(agent)
-}
-
-func isDamaged(err error) bool {
-	var damaged *store.DamagedError
-	return errors.As(err, &damaged)
-}
-
-func isMissingOrDamaged(err error) bool {
-	return errors.Is(err, store.ErrUnknownAgent) || isDamaged(err)
 }
 
 // ensureHookAgent registers the agent a turn hook names when no session start

@@ -40,3 +40,27 @@ func TestEnrollRepairsSendersBeforeDeduplication(t *testing.T) {
 		})
 	}
 }
+
+func TestEnrollRecognisesACRLFLine(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senders := filepath.Join(root, "relay", "rpi.senders")
+	if err := os.MkdirAll(filepath.Dir(senders), 0700); err != nil {
+		t.Fatal(err)
+	}
+	initial := "other\r\nmanager\r\n"
+	if err := os.WriteFile(senders, []byte(initial), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	if err := r.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(senders)
+	if err != nil || string(data) != initial {
+		t.Fatalf("senders = %q, %v; want %q", data, err, initial)
+	}
+}

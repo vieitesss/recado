@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/machine"
@@ -295,6 +296,131 @@ func TestPullDeliversOnceWhenAnAmbiguousNameBecomesUniqueWithinGrace(t *testing.
 	}
 	if got := rig.bodies(t, "reviewer-two"); got != nil {
 		t.Fatalf("gone reviewer got %q", got)
+	}
+	if records, notices := rig.records(t), rig.notices(t); records != nil || notices != nil {
+		t.Fatalf("records = %+v, notices = %+v; want none", records, notices)
+	}
+}
+
+func TestPullMovesPastAnOverlongRecipientAfterGrace(t *testing.T) {
+	rig, fake := bossRig(t)
+	long := strings.Repeat("a", 300)
+	stuck := appendStreamMessageTo(t, rig.remote, "host", long, "stuck")
+	appendStreamMessageTo(t, rig.remote, "host", "boss", "next")
+
+	if _, err := rig.pull(t, t0); !errors.Is(err, store.ErrUnknownAgent) {
+		t.Fatalf("pull within grace = %v, want unknown agent", err)
+	}
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("pull after grace done=%v err=%v, want caught up", done, err)
+	}
+	if got := rig.bodies(t, bossID); !slices.Equal(got, []string{"next"}) {
+		t.Fatalf("boss got %q, want the message behind the overlong recipient", got)
+	}
+	records := rig.records(t)
+	if !slices.Equal(recordedIDs(records), []string{stuck.ID}) || !strings.Contains(records[0].Reason, "unknown agent") {
+		t.Fatalf("records = %+v, want %s with unknown agent", records, stuck.ID)
+	}
+	notices := rig.notices(t)
+	if len(notices) != 1 || notices[0].Kind != envelope.KindUndeliverable || !strings.Contains(notices[0].Body, "unknown agent") {
+		t.Fatalf("notices = %+v, want one undeliverable notice", notices)
+	}
+	if strings.Contains(notices[0].Body, rig.local.Root()) {
+		t.Fatalf("notice leaks a local path: %s", notices[0].Body)
+	}
+	nothingRepeated(t, rig, fake, 1, 1)
+}
+
+func TestPullMovesPastADamagedRecipientAfterGrace(t *testing.T) {
+	rig, fake := bossRig(t)
+	damaged := filepath.Join(rig.local.Root(), "agents", "broken-77.json")
+	if err := os.WriteFile(damaged, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stuck := appendStreamMessageTo(t, rig.remote, "host", "broken-77", "stuck")
+	appendStreamMessageTo(t, rig.remote, "host", "boss", "next")
+
+	if _, err := rig.pull(t, t0); err == nil {
+		t.Fatal("pull within grace delivered past the damaged registry entry")
+	}
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("pull after grace done=%v err=%v, want caught up", done, err)
+	}
+	if got := rig.bodies(t, bossID); !slices.Equal(got, []string{"next"}) {
+		t.Fatalf("boss got %q, want the message behind the damaged recipient", got)
+	}
+	records := rig.records(t)
+	if !slices.Equal(recordedIDs(records), []string{stuck.ID}) || !strings.Contains(records[0].Reason, "damaged") {
+		t.Fatalf("records = %+v, want %s recorded as damaged", records, stuck.ID)
+	}
+	notices := rig.notices(t)
+	if len(notices) != 1 || notices[0].Kind != envelope.KindUndeliverable || !strings.Contains(notices[0].Body, "damaged") {
+		t.Fatalf("notices = %+v, want one undeliverable notice", notices)
+	}
+	for _, private := range []string{rig.local.Root(), "agents/", "broken-77.json"} {
+		if strings.Contains(notices[0].Body, private) {
+			t.Fatalf("notice tells the other machine %q: %s", private, notices[0].Body)
+		}
+	}
+	nothingRepeated(t, rig, fake, 1, 1)
+}
+
+func TestPullDeliversToADamagedRecipientRepairedWithinGrace(t *testing.T) {
+	rig, fake := bossRig(t)
+	damaged := filepath.Join(rig.local.Root(), "agents", "broken-77.json")
+	if err := os.WriteFile(damaged, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendStreamMessageTo(t, rig.remote, "host", "broken-77", "heal")
+	appendStreamMessageTo(t, rig.remote, "host", "boss", "after")
+
+	if _, err := rig.pull(t, t0); err == nil {
+		t.Fatal("pull delivered to the damaged registry entry")
+	}
+	register(t, rig, "broken-77", "healer")
+	if done, err := rig.pull(t, t0.Add(time.Minute)); err != nil || !done {
+		t.Fatalf("pull after repair done=%v err=%v, want caught up", done, err)
+	}
+	if got := rig.bodies(t, "broken-77"); !slices.Equal(got, []string{"heal"}) {
+		t.Fatalf("healed agent got %q", got)
+	}
+	if got := rig.bodies(t, bossID); !slices.Equal(got, []string{"after"}) {
+		t.Fatalf("boss got %q", got)
+	}
+	if records, notices := rig.records(t), rig.notices(t); records != nil || notices != nil {
+		t.Fatalf("records = %+v, notices = %+v; want none", records, notices)
+	}
+	nothingRepeated(t, rig, fake, 2, 0)
+}
+
+func TestPullKeepsBlockingOnAnErrorThatIsNotAnUnresolvedRecipient(t *testing.T) {
+	rig := newPullRig(t)
+	if err := rig.local.Register(store.Agent{ID: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	upstream, err := addr.Parse("recado+upstream://host/manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid, err := envelope.New(addr.Address{Machine: "other", Agent: "worker"}, upstream, envelope.KindMessage, "bad", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.remote.AppendOutbox(invalid); err != nil {
+		t.Fatal(err)
+	}
+	appendStreamMessageTo(t, rig.remote, "host", "manager", "behind")
+
+	for _, at := range []time.Time{t0, t0.Add(undeliverableGrace), t0.Add(time.Hour)} {
+		if _, err := rig.pull(t, at); err == nil || !strings.Contains(err.Error(), "invalid remote sender") {
+			t.Fatalf("pull at %v = %v, want the invalid remote sender error", at.Sub(t0), err)
+		}
+	}
+	if got := rig.bodies(t, "manager"); got != nil {
+		t.Fatalf("manager got %q behind a non-unresolved failure", got)
+	}
+	if rig.cursor != 0 {
+		t.Fatalf("cursor = %d, want it still at 0", rig.cursor)
 	}
 	if records, notices := rig.records(t), rig.notices(t); records != nil || notices != nil {
 		t.Fatalf("records = %+v, notices = %+v; want none", records, notices)

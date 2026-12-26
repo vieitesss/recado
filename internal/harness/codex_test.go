@@ -85,8 +85,8 @@ func TestDefaultRegistersCodex(t *testing.T) {
 	if !ok || !hooks.FailOpen() {
 		t.Error("a broken Codex hook must not block the user's session")
 	}
-	if shims := h.Shims(); len(shims) != 0 {
-		t.Errorf("Shims = %d files, want none: Codex is installed through its hooks file", len(shims))
+	if shims, err := h.Shims(); err != nil || len(shims) != 0 {
+		t.Errorf("Shims = %d files, %v; want none: Codex is installed through its hooks file", len(shims), err)
 	}
 	if _, ok := h.(Settings); !ok {
 		t.Error("Codex is not installed through its hooks file")

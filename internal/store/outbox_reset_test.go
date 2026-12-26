@@ -139,8 +139,8 @@ func TestOutboxConsumerReportsProgressOnlyForAResetItSaved(t *testing.T) {
 	}
 }
 
-// The first record names the outbox. A damaged one leaves it unnamed, and what
-// follows the reader's cursor is still read.
+// The first readable record names the outbox. A damaged one is skipped, and
+// what follows the reader's cursor is still read.
 func TestReadOutboxPastADamagedFirstRecord(t *testing.T) {
 	root := t.TempDir()
 	st, err := store.Open(root)
@@ -172,7 +172,7 @@ func TestReadOutboxPastADamagedFirstRecord(t *testing.T) {
 
 	batch, err := st.ReadOutbox(first.Records[0].Offset, []string{"host"})
 	got, id := batch.Records, batch.ID
-	if err != nil || id != "" || len(got) != 1 || got[0].Envelope.Body != "two" {
+	if err != nil || id != first.Records[1].Envelope.ID || len(got) != 1 || got[0].Envelope.Body != "two" {
 		t.Fatalf("records=%+v id=%q err=%v, want the second record", got, id, err)
 	}
 }

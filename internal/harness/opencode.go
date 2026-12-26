@@ -64,12 +64,12 @@ func (o *OpenCode) Push(agent store.Agent, msg Outgoing) error {
 }
 
 // Shims is the plugin `recado skill setup` installs for OpenCode.
-func (o *OpenCode) Shims() []Shim {
+func (o *OpenCode) Shims() ([]Shim, error) {
 	f, err := o.shim()
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return []Shim{{Path: f.Path, Content: f.Content, Mode: f.Mode}}
+	return []Shim{{Path: f.Path, Content: f.Content, Mode: f.Mode}}, nil
 }
 
 func (o *OpenCode) shim() (skill.File, error) {

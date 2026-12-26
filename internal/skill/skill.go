@@ -102,7 +102,8 @@ func (f File) Install() error {
 	return nil
 }
 
-// Remove deletes f, leaving a file recado did not write. It reports whether it
+// Remove deletes f, leaving a file recado did not write. It follows a symlink,
+// deleting the file behind it and leaving the link. It reports whether it
 // removed anything.
 func (f File) Remove() (bool, error) {
 	state, err := f.Inspect()
@@ -115,7 +116,10 @@ func (f File) Remove() (bool, error) {
 	case Foreign:
 		return false, fmt.Errorf("%s was not installed by recado; leaving it", f.Path)
 	}
-	return true, os.Remove(f.Path)
+	if err := os.Remove(atomicfile.FollowLinks(f.Path)); err != nil {
+		return false, fmt.Errorf("%s: %w", f.Path, err)
+	}
+	return true, nil
 }
 
 // Target is one place an agent harness looks for skills.
@@ -126,11 +130,16 @@ type Target struct {
 
 func (t Target) installed() File {
 	return File{
-		Path:    filepath.Join(t.Dir, "SKILL.md"),
+		Path:    t.Path(),
 		Content: []byte(Stub()),
 		Mode:    0o644,
 		Marker:  stubMarker,
 	}
+}
+
+// Path is the SKILL.md file t holds.
+func (t Target) Path() string {
+	return filepath.Join(t.Dir, "SKILL.md")
 }
 
 // Targets lists the skill directories under home: Claude Code and Antigravity

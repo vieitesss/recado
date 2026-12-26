@@ -35,3 +35,7 @@ in it does not fail the session start. Later starts take the rest.
 - A registry with thousands of gone entries takes several session starts to
   shrink.
 - `agents --all` and a match by id prefix or suffix look in both directories.
+- On Linux an entry records its PID namespace. From another one, such as a second
+  container on the same state directory, a process id says nothing, so the agent
+  shows as gone but is archived only from inside its own namespace. The entry of a
+  container that no longer exists therefore stays in `agents/`.

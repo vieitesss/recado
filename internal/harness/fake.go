@@ -69,7 +69,7 @@ func (f *Fake) Push(_ store.Agent, msg Outgoing) error {
 	return err
 }
 
-func (f *Fake) Shims() []Shim { return nil }
+func (f *Fake) Shims() ([]Shim, error) { return nil, nil }
 
 func (f *Fake) Check() error { return nil }
 

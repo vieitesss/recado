@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -70,12 +69,13 @@ type Store struct {
 	parsed func(path string)
 	// entryRead, when set, is told each registry entry file as it is read.
 	entryRead func(path string)
-	// outboxCachedInfo and outboxCachedID remember the first record's id for
-	// an unchanged outbox file, so idle polls do not reread it.
-	outboxMu         sync.Mutex
-	outboxCachedInfo os.FileInfo
-	outboxCachedID   string
-	outboxRead       func()
+	// Warn, when set, receives one line for each damaged outbox record skipped.
+	Warn        io.Writer
+	outboxCache outboxIDCache
+	outboxRead  func()
+	outboxBytes func(int64)
+	// now, when set, is the clock the outbox id cache compares mtimes against.
+	now func() time.Time
 }
 
 // DefaultRoot is ${RECADO_STATE_DIR}, else
@@ -107,6 +107,9 @@ func Open(root string) (*Store, error) {
 	}
 	return &Store{root: root}, nil
 }
+
+// At returns the store rooted at root without creating it or changing its mode.
+func At(root string) *Store { return &Store{root: root} }
 
 func ensureDir(path string) error {
 	if err := os.MkdirAll(path, DirMode); err != nil {
@@ -181,7 +184,11 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 	}
 	msgs, err := s.withStates(id, envs)
 	if err != nil {
-		return Appended{}, err
+		got := Appended{}
+		if len(msgs) == len(envs) {
+			got.Message = msgs[at]
+		}
+		return got, err
 	}
 	got := Appended{Message: msgs[at]}
 	if !claim {
@@ -806,14 +813,13 @@ func (s *Store) messagesLocked(f *os.File, id string) ([]Message, error) {
 // withStates gives each envelope of id's mailbox its current state and short id.
 func (s *Store) withStates(id string, envs []envelope.Envelope) ([]Message, error) {
 	states, err := s.states(id)
-	if err != nil {
-		return nil, err
-	}
 	msgs := make([]Message, len(envs))
 	for i, env := range envs {
-		rec, ok := states[env.ID]
-		if !ok {
-			rec = receiptState{state: StateStored}
+		rec := receiptState{state: StateStored}
+		if err == nil {
+			if known, ok := states[env.ID]; ok {
+				rec = known
+			}
 		}
 		msgs[i] = Message{Envelope: env, State: rec.state, claimed: rec.claimed}
 	}
@@ -835,7 +841,7 @@ func (s *Store) withStates(id string, envs []envelope.Envelope) ([]Message, erro
 			}
 		}
 	}
-	return msgs, nil
+	return msgs, err
 }
 
 // MailboxPath is the file that holds agent id's messages.

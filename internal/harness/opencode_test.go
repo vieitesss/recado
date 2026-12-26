@@ -50,9 +50,9 @@ func TestOpenCodePushFailsInsteadOfDropping(t *testing.T) {
 
 func TestOpenCodeShims(t *testing.T) {
 	home := t.TempDir()
-	shims := (&OpenCode{Home: home}).Shims()
-	if len(shims) != 1 {
-		t.Fatalf("Shims() = %d files, want one plugin", len(shims))
+	shims, err := (&OpenCode{Home: home}).Shims()
+	if err != nil || len(shims) != 1 {
+		t.Fatalf("Shims() = %d files, %v; want one plugin", len(shims), err)
 	}
 	s := shims[0]
 	want := filepath.Join(home, ".config", "opencode", "plugins", "recado.js")
@@ -116,7 +116,11 @@ func TestOpenCodeCheck(t *testing.T) {
 			t.Fatalf("Check with no plugin = %v, want an install hint", err)
 		}
 
-		shim := oc.Shims()[0]
+		shims, err := oc.Shims()
+		if err != nil || len(shims) != 1 {
+			t.Fatalf("Shims() = %d files, %v; want one plugin", len(shims), err)
+		}
+		shim := shims[0]
 		if err := os.MkdirAll(filepath.Dir(shim.Path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -225,12 +229,20 @@ func TestOpenCodeTurnHooksIgnoreSessionStartFlags(t *testing.T) {
 	}
 }
 
+func TestOpenCodeShimsReportNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if shims, err := (&OpenCode{}).Shims(); err == nil || len(shims) != 0 {
+		t.Fatalf("Shims() = %d files, %v; want the missing-home error", len(shims), err)
+	}
+}
+
 func TestOpenCodeShimFollowsXDGConfigHome(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
-	shims := (&OpenCode{}).Shims()
-	if len(shims) != 1 {
-		t.Fatalf("Shims() = %d files, want one plugin", len(shims))
+	shims, err := (&OpenCode{}).Shims()
+	if err != nil || len(shims) != 1 {
+		t.Fatalf("Shims() = %d files, %v; want one plugin", len(shims), err)
 	}
 	want := filepath.Join(dir, "opencode", "plugins", "recado.js")
 	if shims[0].Path != want {

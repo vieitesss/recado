@@ -35,6 +35,7 @@ func (a *app) newOutboxCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			st.Warn = cmd.ErrOrStderr()
 			// An idle follow still writes a watermark now and then: a failed write
 			// is how this process learns that the connection is gone.
 			var sent time.Time

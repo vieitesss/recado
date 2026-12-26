@@ -16,8 +16,18 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/vieitesss/recado/internal/deliver"
+	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/relay"
 	"github.com/vieitesss/recado/internal/store"
 )
+
+// processStopped reports whether process pid is stopped, as by SIGSTOP.
+func processStopped(pid int) bool {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	// The state follows the command, which is in parentheses.
+	return err == nil && bytes.HasPrefix(data[bytes.LastIndexByte(data, ')')+1:], []byte(" T "))
+}
 
 // stopped reports whether process pid is stopped, as by SIGSTOP.
 func stopped(t *testing.T, pid int) bool {
@@ -28,6 +38,18 @@ func stopped(t *testing.T, pid int) bool {
 	}
 	// The state follows the command, which is in parentheses.
 	return bytes.HasPrefix(data[bytes.LastIndexByte(data, ')')+1:], []byte(" T "))
+}
+
+// killWhileFrozen kills setup at a moment when it has the Relay relay frozen.
+func killWhileFrozen(t *testing.T, setup *osExec.Cmd, relay int) {
+	t.Helper()
+	stopWhileFrozen(t, setup.Process.Pid, relay)
+	if err := setup.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup.Wait(); err == nil {
+		t.Fatal("setup ended without being killed")
+	}
 }
 
 // stopWhileFrozen stops setup at a moment when it has the Relay relay frozen.
@@ -144,7 +166,7 @@ func TestSetupThatFailsStillReplacesTheRelay(t *testing.T) {
 
 // An interrupt that arrives while setup has a Relay frozen must not leave it so.
 func TestSetupInterruptedLeavesNoRelayStopped(t *testing.T) {
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
 		t.Run(sig.String(), func(t *testing.T) {
 			if signal.Ignored(sig) {
 				t.Skip("ignored here, so by setup too")
@@ -170,8 +192,13 @@ func TestSetupInterruptedLeavesNoRelayStopped(t *testing.T) {
 			}
 
 			var exit *osExec.ExitError
-			if err := setup.Wait(); !errors.As(err, &exit) {
+			err := setup.Wait()
+			if !errors.As(err, &exit) {
 				t.Errorf("setup ended with %v, want it interrupted", err)
+			} else if sig == syscall.SIGQUIT {
+				if exit.ExitCode() != 2 {
+					t.Errorf("setup ended with %v, want the Go SIGQUIT exit status 2", exit)
+				}
 			} else if status := exit.Sys().(syscall.WaitStatus); !status.Signaled() || status.Signal() != sig {
 				t.Errorf("setup ended with %v, want it ended by %v", exit, sig)
 			}
@@ -182,5 +209,177 @@ func TestSetupInterruptedLeavesNoRelayStopped(t *testing.T) {
 				t.Error("the relay is gone")
 			}
 		})
+	}
+}
+
+// SIGTSTP is held back like SIGINT until the Relay runs again, and then stops
+// setup as it normally would.
+func TestSetupDefersSIGTSTPUntilTheRelayContinues(t *testing.T) {
+	if signal.Ignored(syscall.SIGTSTP) {
+		t.Skip("ignored here, so by setup too")
+	}
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	held := b.deliveryLock("manager")
+	old := b.startRelay(b.oldBin, held)
+	_ = held.Close() // the Relay keeps the lock
+	b.stopSetupRelays()
+
+	setup := osExec.Command(b.newBin, "skill", "setup")
+	setup.Env = b.env
+	if err := setup.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = setup.Process.Kill() })
+	stopWhileFrozen(t, setup.Process.Pid, old.Process.Pid)
+	if err := syscall.Kill(setup.Process.Pid, syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(setup.Process.Pid, syscall.SIGTSTP); err != nil {
+		t.Fatal(err)
+	}
+
+	b.waitFor("the relay to continue", func() bool { return !processStopped(old.Process.Pid) })
+	if commandLine(old.Process.Pid) != b.oldBin+" relay rpi" || relayLockFree(b.lockPath()) {
+		t.Error("the relay did not stay running")
+	}
+	_ = setup.Process.Kill()
+	_ = setup.Wait()
+}
+
+// A Relay kept stopped by a setup killed with SIGKILL goes on at the next
+// Enroll.
+func TestEnrollThawsRelayLeftFrozenByAKilledSetup(t *testing.T) {
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	held := b.deliveryLock("manager")
+	old := b.startRelay(b.oldBin, held)
+	_ = held.Close() // the Relay keeps the lock
+	b.stopSetupRelays()
+	setup := osExec.Command(b.newBin, "skill", "setup")
+	setup.Env = b.env
+	if err := setup.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = setup.Process.Kill() })
+	killWhileFrozen(t, setup, old.Process.Pid)
+	if !processStopped(old.Process.Pid) {
+		t.Fatal("the relay was not left stopped")
+	}
+
+	r := relay.Relay{Delivery: &deliver.Service{Store: b.local}, Start: func(string) error { return nil }}
+	if err := r.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	b.waitFor("the relay to go on", func() bool { return !processStopped(old.Process.Pid) })
+	if commandLine(old.Process.Pid) != b.oldBin+" relay rpi" || relayLockFree(b.lockPath()) {
+		t.Fatal("the relay did not stay running")
+	}
+}
+
+// A Relay kept stopped by a setup killed with SIGKILL goes on at the next
+// recado skill setup, even when that setup cannot replace it.
+func TestSetupThawsRelayLeftFrozenByAKilledSetup(t *testing.T) {
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	held := b.deliveryLock("manager")
+	old := b.startRelay(b.oldBin, held)
+	_ = held.Close() // the Relay keeps the lock
+	b.stopSetupRelays()
+	setup := osExec.Command(b.newBin, "skill", "setup")
+	setup.Env = b.env
+	if err := setup.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = setup.Process.Kill() })
+	killWhileFrozen(t, setup, old.Process.Pid)
+	if !processStopped(old.Process.Pid) {
+		t.Fatal("the relay was not left stopped")
+	}
+	machines := machine.Registry{Path: filepath.Join(filepath.Dir(b.state), "config", "recado", "machines.toml"), Kinds: machine.DefaultKinds()}
+	if err := machines.Remove("rpi"); err != nil {
+		t.Fatal(err)
+	}
+
+	out := b.run(b.newBin, "skill", "setup")
+
+	if !strings.Contains(out, "warning: the rpi relay still runs the old binary") {
+		t.Errorf("setup output lacks its warning:\n%s", out)
+	}
+	if processStopped(old.Process.Pid) {
+		t.Error("setup left the relay stopped")
+	}
+	if commandLine(old.Process.Pid) != b.oldBin+" relay rpi" || relayLockFree(b.lockPath()) {
+		t.Error("the relay did not stay running")
+	}
+}
+
+// A living setup's freeze lock keeps Enroll from thawing the Relay it holds.
+func TestEnrollDoesNotThawRelayALivingSetupHolds(t *testing.T) {
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	old := b.startRelay(b.oldBin)
+	b.stopSetupRelays()
+	if err := syscall.Kill(old.Process.Pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	b.waitFor("the relay to stop", func() bool { return processStopped(old.Process.Pid) })
+	other, err := os.Open(filepath.Dir(b.lockPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	r := relay.Relay{Delivery: &deliver.Service{Store: b.local}, Start: func(string) error { return nil }}
+	if err := r.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	if !processStopped(old.Process.Pid) {
+		t.Fatal("Enroll thawed a relay a living setup holds")
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	b.waitFor("the relay to go on", func() bool { return !processStopped(old.Process.Pid) })
+}
+
+// A living setup's freeze lock keeps another setup from thawing its Relay.
+func TestSetupDoesNotThawRelayALivingSetupHolds(t *testing.T) {
+	b := newSwitchbed(t)
+	b.enroll(store.Agent{ID: "manager"})
+	old := b.startRelay(b.oldBin)
+	b.stopSetupRelays()
+	if err := syscall.Kill(old.Process.Pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	b.waitFor("the relay to stop", func() bool { return processStopped(old.Process.Pid) })
+	other, err := os.Open(filepath.Dir(b.lockPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	setup := b.startSetup()
+	time.Sleep(time.Second)
+	if !processStopped(old.Process.Pid) {
+		t.Fatal("setup thawed a relay a living setup holds")
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := setup()
+
+	b.replacedRelay(old.Process.Pid)
+	if !strings.Contains(out, "replaced") || strings.Contains(out, "warning") {
+		t.Errorf("setup output:\n%s", out)
 	}
 }
