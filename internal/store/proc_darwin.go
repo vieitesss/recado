@@ -18,6 +18,8 @@ func ProcessStartID(pid int) string {
 	return strconv.FormatInt(started.UnixMicro(), 10)
 }
 
+func pidNamespace() string { return "" }
+
 // processZombie reports whether pid has exited and is waiting to be reaped.
 // macOS calls that state SZOMB, 5 in sys/proc.h.
 const darwinZombie = 5

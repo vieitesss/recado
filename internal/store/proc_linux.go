@@ -21,6 +21,16 @@ var bootID = sync.OnceValue(func() string {
 	return strings.TrimSpace(string(data))
 })
 
+var currentPIDNamespace = sync.OnceValue(func() string {
+	link, err := os.Readlink("/proc/self/ns/pid")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(link)
+})
+
+func pidNamespace() string { return currentPIDNamespace() }
+
 // ProcessStartID identifies the start of process pid for as long as it runs, or
 // is empty if the OS will not say. It is the boot and the ticks since it: unlike
 // a wall-clock time, neither moves when the clock is stepped.

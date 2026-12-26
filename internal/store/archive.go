@@ -81,7 +81,7 @@ func (s *Store) ArchiveGone(keepID string) error {
 
 func (s *Store) goneAndActive(id string) bool {
 	a, err := s.readEntry(activeDir, id)
-	return err == nil && !a.Live()
+	return err == nil && a.samePIDNamespace() && !a.Live()
 }
 
 // archive moves id's entry if, with its delivery lock held, it is still gone.

@@ -32,31 +32,32 @@ func (s AgentState) Valid() bool { return s == AgentBusy || s == AgentIdle }
 // Agent is one registry entry: agents/<id>.json, or agents/gone/<id>.json once
 // archived. The id is the file name, so it is never duplicated inside the file.
 type Agent struct {
-	ID         string     `json:"-"`
-	Harness    string     `json:"harness"`
-	Endpoint   string     `json:"endpoint"`
-	Token      string     `json:"token,omitempty"` // a session credential, never printed
-	PID        int        `json:"pid"`
-	ProcStart  string     `json:"proc_start,omitempty"` // the OS's identifier of that process's start
-	Pane       string     `json:"pane,omitempty"`
-	RexSession string     `json:"rex_session,omitempty"` // Rex session id, resolved to a label when listed
-	RexBlock   string     `json:"rex_block,omitempty"`
-	CWD        string     `json:"cwd,omitempty"`
-	Name       string     `json:"name,omitempty"` // readable name: the repository or directory base
-	Display    string     `json:"-"`              // Name plus a telling id suffix, filled by List
-	LaunchedBy string     `json:"launched_by,omitempty"`
-	Model      string     `json:"model,omitempty"`
-	Started    time.Time  `json:"started"`
-	State      AgentState `json:"state,omitempty"`
-	StateTS    string     `json:"state_ts,omitempty"`
-	Retired    bool       `json:"retired,omitempty"` // a later id took this process's session over
+	ID           string     `json:"-"`
+	Harness      string     `json:"harness"`
+	Endpoint     string     `json:"endpoint"`
+	Token        string     `json:"token,omitempty"` // a session credential, never printed
+	PID          int        `json:"pid"`
+	ProcStart    string     `json:"proc_start,omitempty"`    // the OS's identifier of that process's start
+	PIDNamespace string     `json:"pid_namespace,omitempty"` // the Linux PID namespace that pid belongs to
+	Pane         string     `json:"pane,omitempty"`
+	RexSession   string     `json:"rex_session,omitempty"` // Rex session id, resolved to a label when listed
+	RexBlock     string     `json:"rex_block,omitempty"`
+	CWD          string     `json:"cwd,omitempty"`
+	Name         string     `json:"name,omitempty"` // readable name: the repository or directory base
+	Display      string     `json:"-"`              // Name plus a telling id suffix, filled by List
+	LaunchedBy   string     `json:"launched_by,omitempty"`
+	Model        string     `json:"model,omitempty"`
+	Started      time.Time  `json:"started"`
+	State        AgentState `json:"state,omitempty"`
+	StateTS      string     `json:"state_ts,omitempty"`
+	Retired      bool       `json:"retired,omitempty"` // a later id took this process's session over
 }
 
 // Live reports whether the agent's session is still there: its process runs and
 // an id it registered later did not supersede it. A retired id keeps its
 // mailbox, so messages still wait for it and arrive if it resumes.
 func (a Agent) Live() bool {
-	if a.Retired || a.PID <= 0 {
+	if a.Retired || a.PID <= 0 || !a.samePIDNamespace() {
 		return false
 	}
 	if err := syscall.Kill(a.PID, 0); err != nil && !errors.Is(err, syscall.EPERM) {
@@ -66,6 +67,10 @@ func (a Agent) Live() bool {
 		return false
 	}
 	return !a.pidReused()
+}
+
+func (a Agent) samePIDNamespace() bool {
+	return a.PIDNamespace == "" || a.PIDNamespace == pidNamespace()
 }
 
 // startTolerance is how far apart two wall-clock readings of the same moment
@@ -101,6 +106,7 @@ func (a Agent) pidReused() bool {
 // changing an entry read from the registry goes through Rewrite instead.
 func (s *Store) Register(a Agent) error {
 	a.ProcStart = ProcessStartID(a.PID)
+	a.PIDNamespace = pidNamespace()
 	return s.Rewrite(a)
 }
 
@@ -157,7 +163,7 @@ func (s *Store) RetireOthers(pid int, harnessName, keepID string) error {
 		return err
 	}
 	for _, a := range agents {
-		if a.ID == keepID || a.PID != pid || a.Harness != harnessName || a.Retired {
+		if a.ID == keepID || a.PID != pid || a.Harness != harnessName || a.Retired || !a.samePIDNamespace() {
 			continue
 		}
 		a.Retired = true
