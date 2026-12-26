@@ -16,6 +16,7 @@ type Config struct {
 	Report                string
 	IdleTimeout           time.Duration
 	StallTimeout          time.Duration
+	ErrorGraceTimeout     time.Duration
 	RexUnreachableTimeout time.Duration
 }
 
@@ -27,6 +28,8 @@ type Observation struct {
 	Process                 rex.AliveStatus
 	AgentIdle               bool
 	ErrorLine               string
+	ErrorAgentRegistered    bool
+	ErrorAgentBusy          bool
 	WorktreeChecked         bool
 	LastWorktreeFingerprint uint64
 }
@@ -35,6 +38,7 @@ type Observation struct {
 type State struct {
 	IdleSince               time.Time
 	StallSince              time.Time
+	ErrorSince              time.Time
 	LastWorktreeFingerprint uint64
 	RexUnreachableSince     time.Time
 }
@@ -60,11 +64,24 @@ func Decide(now time.Time, obs Observation, st State, cfg Config) (Decision, Sta
 		next.RexUnreachableSince = time.Time{}
 	}
 
-	if !obs.ReportPresent {
-		next.IdleSince = time.Time{}
-		if obs.ErrorLine != "" {
+	if obs.ErrorLine == "" || obs.ReportPresent {
+		next.ErrorSince = time.Time{}
+	} else if !obs.ErrorAgentRegistered {
+		next.ErrorSince = time.Time{}
+		return Decision{Done: true, Reason: "harness-error", Line: obs.ErrorLine}, next
+	} else if obs.ErrorAgentBusy {
+		next.ErrorSince = time.Time{}
+	} else {
+		if next.ErrorSince.IsZero() {
+			next.ErrorSince = now
+		}
+		if cfg.ErrorGraceTimeout <= 0 || now.Sub(next.ErrorSince) >= cfg.ErrorGraceTimeout {
 			return Decision{Done: true, Reason: "harness-error", Line: obs.ErrorLine}, next
 		}
+	}
+
+	if !obs.ReportPresent {
+		next.IdleSince = time.Time{}
 		if obs.Process == rex.StatusExited {
 			return Decision{
 				Done: true,

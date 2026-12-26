@@ -137,6 +137,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 
 	pollInterval := time.Duration(util.EnvInt("SUBAGENT_WAIT_POLL_MS", 2000, 0)) * time.Millisecond
 	stallCheckInterval := time.Duration(util.EnvInt("SUBAGENT_STALL_CHECK_MS", 30000, 0)) * time.Millisecond
+	errorGraceTimeout := time.Duration(util.EnvInt("SUBAGENT_WAIT_ERROR_GRACE_MS", 30000, 0)) * time.Millisecond
 	rexUnreachableTimeout := time.Duration(util.EnvInt("SUBAGENT_REX_TIMEOUT_MS", 60000, 0)) * time.Millisecond
 	remoteReportPoll := time.Duration(util.EnvInt("SUBAGENT_REMOTE_REPORT_POLL_MS", 5000, 0)) * time.Millisecond
 
@@ -153,6 +154,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		Report:                rec.Report,
 		IdleTimeout:           time.Duration(opts.idleSeconds) * time.Second,
 		StallTimeout:          time.Duration(opts.stallSeconds) * time.Second,
+		ErrorGraceTimeout:     errorGraceTimeout,
 		RexUnreachableTimeout: rexUnreachableTimeout,
 	}
 
@@ -196,6 +198,11 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 		if !obs.ReportPresent {
 			obs.ErrorLine = wait.HarnessErrorLine(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines))
+			if obs.ErrorLine != "" {
+				agentState, registered := recado.AgentState(ctx, rec.Name, rec.Host)
+				obs.ErrorAgentRegistered = registered
+				obs.ErrorAgentBusy = registered && agentState == "busy"
+			}
 			if watchWorktree && now.Sub(lastStallWalk) >= stallCheckInterval {
 				lastStallWalk = now
 				obs.WorktreeChecked = true

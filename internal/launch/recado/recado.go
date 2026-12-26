@@ -168,17 +168,35 @@ func Idle(ctx context.Context, name, host string) bool {
 	return agentIdle(out, name)
 }
 
-func agentIdle(raw []byte, name string) bool {
+// AgentState checks `recado agents --json` for name's state and whether it is registered.
+func AgentState(ctx context.Context, name, host string) (string, bool) {
+	args := []string{"agents", "--json"}
+	if host != "" && host != "local" {
+		args = append(args, "--machine", host)
+	}
+	out, err := exec.CommandContext(ctx, "recado", args...).Output()
+	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+		return "", false
+	}
+	return agentState(out, name)
+}
+
+func agentState(raw []byte, name string) (string, bool) {
 	var resp agentsResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return false
+		return "", false
 	}
 	for _, a := range resp.Agents {
-		if (a.Name == name || a.ID == name || a.Address == name || strings.HasSuffix(a.Address, "/"+name)) && a.State == "idle" {
-			return true
+		if a.Name == name || a.ID == name || a.Address == name || strings.HasSuffix(a.Address, "/"+name) {
+			return a.State, true
 		}
 	}
-	return false
+	return "", false
+}
+
+func agentIdle(raw []byte, name string) bool {
+	state, ok := agentState(raw, name)
+	return ok && state == "idle"
 }
 
 const returnRouteMessage = "Return route open. This is not a reply to any question. Carry on with your brief."
