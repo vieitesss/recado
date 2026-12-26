@@ -22,5 +22,3 @@ func ProcessStartID(pid int) string { return observeProcess(pid).startID() }
 func pidNamespace() string { return "" }
 
 func processStartTime(pid int) (time.Time, bool) { return observeProcess(pid).startTime() }
-
-func processZombie(pid int) bool { return observeProcess(pid).zombie }

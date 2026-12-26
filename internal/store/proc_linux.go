@@ -79,8 +79,6 @@ func ProcessStartID(pid int) string { return observeProcess(pid).startID() }
 // processStartTime is when process pid started.
 func processStartTime(pid int) (time.Time, bool) { return observeProcess(pid).startTime() }
 
-func processZombie(pid int) bool { return observeProcess(pid).zombie }
-
 // parseProcStat parses one /proc/PID/stat line: whether it is a zombie and its
 // starttime. The 2nd field is the command name in parentheses, which may itself
 // hold spaces and parentheses, so fields are counted from the last ")".

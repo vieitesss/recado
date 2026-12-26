@@ -60,8 +60,8 @@ func TestMainThreadEndedWhileAnotherThreadRunsIsNotAZombie(t *testing.T) {
 		ProcStart: ProcessStartID(pid),
 		Started:   time.Now().UTC(),
 	}
-	if processZombie(pid) {
-		t.Errorf("processZombie(%d) = true, want false while another thread runs", pid)
+	if observeProcess(pid).zombie {
+		t.Errorf("observeProcess(%d).zombie = true, want false while another thread runs", pid)
 	}
 	if !a.Live() {
 		t.Errorf("Live() = false for pid %d, want true while another thread runs", pid)
