@@ -353,9 +353,11 @@ func (s *Service) restoreThreadLocked(id, harnessName, thread string) error {
 
 // changePromptState moves an agent between busy and asking. Asking only
 // applies to an agent in a turn: an idle agent stays idle so a push still
-// reaches it. Resuming only applies to an agent that is asking. When the state
+// reaches it. Resuming only applies to an agent that is asking. A hook that
+// names its thread only changes that live thread's entry: a late event of an
+// old thread after /new, or of a gone session, changes nothing. When the state
 // does not change it only reads the entry, without locking or writing.
-func (s *Service) changePromptState(id, event string) error {
+func (s *Service) changePromptState(id, event, thread string) error {
 	agent, err := s.Store.Lookup(id)
 	if errors.Is(err, store.ErrUnknownAgent) {
 		return nil
@@ -363,7 +365,7 @@ func (s *Service) changePromptState(id, event string) error {
 	if err != nil {
 		return err
 	}
-	_, moves := promptState(agent.State, event)
+	_, moves := promptState(agent, event, thread)
 	if !moves {
 		return nil
 	}
@@ -379,20 +381,25 @@ func (s *Service) changePromptState(id, event string) error {
 	if err != nil {
 		return err
 	}
-	want, moves := promptState(agent.State, event)
+	want, moves := promptState(agent, event, thread)
 	if !moves {
 		return nil
 	}
 	return s.Store.SetState(id, want)
 }
 
-func promptState(state store.AgentState, event string) (store.AgentState, bool) {
+func promptState(agent store.Agent, event, thread string) (store.AgentState, bool) {
+	var want store.AgentState
 	switch {
-	case event == "asking" && state == store.AgentBusy:
-		return store.AgentAsking, true
-	case event == "resumed" && state == store.AgentAsking:
-		return store.AgentBusy, true
+	case event == "asking" && agent.State == store.AgentBusy:
+		want = store.AgentAsking
+	case event == "resumed" && agent.State == store.AgentAsking:
+		want = store.AgentBusy
 	default:
-		return state, false
+		return agent.State, false
 	}
+	if thread != "" && (agent.Endpoint != thread || !agent.Live()) {
+		return agent.State, false
+	}
+	return want, true
 }

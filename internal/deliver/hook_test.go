@@ -962,3 +962,89 @@ func TestHookPromptStateChangesOnlyBetweenBusyAndAsking(t *testing.T) {
 		t.Error("non-silent asking did not pass its empty drain to the harness adapter")
 	}
 }
+
+func TestHookPromptStateNamedThreadOnlyChangesItsLiveEntry(t *testing.T) {
+	const (
+		threadA = "01a2231d-2d78-7922-9df2-27c155547f35"
+		threadB = "01a2231d-b7a5-75c2-bc9e-e34da12e2b17"
+	)
+	f := setup(t, false)
+	register := func(t *testing.T, id, endpoint string, pid int, state store.AgentState) {
+		t.Helper()
+		if err := f.st.Register(store.Agent{ID: id, Harness: "fake", Endpoint: endpoint, PID: pid, Started: time.Now().UTC(), State: state}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hook := func(t *testing.T, id, event, thread string) {
+		t.Helper()
+		plan := harness.HookPlan{Event: event, ThreadID: thread, Silent: true}
+		if err := f.svc.Hook(store.Agent{ID: id, Harness: "fake"}, plan, io.Discard, false, writeStored); err != nil {
+			t.Fatalf("%s %s of %s: %v", event, thread, id, err)
+		}
+	}
+	state := func(t *testing.T, id string) store.Agent {
+		t.Helper()
+		got, err := f.st.Lookup(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	register(t, "live", threadA, os.Getpid(), store.AgentBusy)
+	hook(t, "live", "asking", threadA)
+	if got := state(t, "live"); got.State != store.AgentAsking {
+		t.Errorf("live matching thread asking = %q, want asking", got.State)
+	}
+	hook(t, "live", "resumed", threadA)
+	if got := state(t, "live"); got.State != store.AgentBusy {
+		t.Errorf("live matching thread resumed = %q, want busy", got.State)
+	}
+
+	register(t, "old-thread", threadB, os.Getpid(), store.AgentBusy)
+	hook(t, "old-thread", "asking", threadA)
+	if got := state(t, "old-thread"); got.State != store.AgentBusy {
+		t.Errorf("asking of the old thread = %q, want busy unchanged after /new", got.State)
+	}
+	if err := f.st.SetState("old-thread", store.AgentAsking); err != nil {
+		t.Fatal(err)
+	}
+	hook(t, "old-thread", "resumed", threadA)
+	if got := state(t, "old-thread"); got.State != store.AgentAsking {
+		t.Errorf("resumed of the old thread = %q, want asking unchanged after /new", got.State)
+	}
+
+	register(t, "retired", threadA, deadPID, store.AgentBusy)
+	if err := f.st.Rewrite(func() store.Agent {
+		got := state(t, "retired")
+		got.Retired = true
+		return got
+	}()); err != nil {
+		t.Fatal(err)
+	}
+	hook(t, "retired", "asking", threadA)
+	if got := state(t, "retired"); got.State != store.AgentBusy || !got.Retired {
+		t.Errorf("asking of a retired session = %q retired %v, want busy retired unchanged", got.State, got.Retired)
+	}
+
+	register(t, "archived", threadA, deadPID, store.AgentBusy)
+	if err := f.st.ArchiveGone(""); err != nil {
+		t.Fatal(err)
+	}
+	if !f.archived(t, "archived") {
+		t.Fatal("archived fixture is not archived")
+	}
+	hook(t, "archived", "asking", threadA)
+	if got := state(t, "archived"); got.State != store.AgentBusy {
+		t.Errorf("asking of an archived session = %q, want busy unchanged", got.State)
+	}
+	if !f.archived(t, "archived") {
+		t.Error("asking of an archived session brought its entry back to the active directory")
+	}
+
+	register(t, "dead", threadA, deadPID, store.AgentAsking)
+	hook(t, "dead", "resumed", threadA)
+	if got := state(t, "dead"); got.State != store.AgentAsking {
+		t.Errorf("resumed of a dead session = %q, want asking unchanged", got.State)
+	}
+}
