@@ -129,3 +129,118 @@ func TestHookTurnStartRepairRegistersBusy(t *testing.T) {
 		t.Errorf("state registered by turn-start repair = %q, want busy", configured.State)
 	}
 }
+
+func TestHookTurnRepairLeavesAnEntryOfAnotherPIDNamespace(t *testing.T) {
+	f := setup(t, false)
+	pid := os.Getpid()
+	const foreignNamespace = "pid:[foreign-namespace]"
+	f.register(t, "worker", deadPID, store.AgentIdle)
+	foreign, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign.Endpoint = "/tmp/foreign.sock"
+	foreign.PIDNamespace = foreignNamespace
+	if err := f.st.Rewrite(foreign); err != nil {
+		t.Fatal(err)
+	}
+
+	hook := store.Agent{ID: "worker", Harness: "fake", Endpoint: "/tmp/hook.sock", PID: pid}
+	if err := f.svc.Hook(hook, harness.HookPlan{Event: "turn-start", Process: pid}, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PID != deadPID || got.Endpoint != "/tmp/foreign.sock" || got.PIDNamespace != foreignNamespace {
+		t.Errorf("entry after turn-start = %+v, want the foreign process, endpoint and namespace", got)
+	}
+	if got.State != store.AgentBusy {
+		t.Errorf("state after turn-start = %q, want busy", got.State)
+	}
+
+	waiting := f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)
+	if _, err := f.st.Append("worker", waiting, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Hook(hook, harness.HookPlan{Event: "turn-end", Process: pid}, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PID != deadPID || got.Endpoint != "/tmp/foreign.sock" || got.PIDNamespace != foreignNamespace {
+		t.Errorf("entry after turn-end = %+v, want the foreign process, endpoint and namespace", got)
+	}
+	if got.State != store.AgentIdle {
+		t.Errorf("state after turn-end = %q, want idle", got.State)
+	}
+	if state := f.state(t, "worker", waiting.ID); state != store.StateQueued {
+		t.Errorf("queued message state = %q, want queued", state)
+	}
+}
+
+func TestHookTurnRepairLeavesAnEntryOfAnotherPIDNamespaceMadeWhileItConfigures(t *testing.T) {
+	f := setup(t, false)
+	pid := os.Getpid()
+	const foreignNamespace = "pid:[foreign-namespace]"
+	f.register(t, "worker", deadPID, store.AgentIdle)
+	foreign := func() error {
+		a, err := f.st.Lookup("worker")
+		if err != nil {
+			return err
+		}
+		a.Endpoint = "/tmp/foreign.sock"
+		a.PIDNamespace = foreignNamespace
+		return f.st.Rewrite(a)
+	}
+	configured := false
+	plan := harness.HookPlan{
+		Event:   "turn-start",
+		Process: pid,
+		Configure: func(*store.Agent) error {
+			configured = true
+			return foreign()
+		},
+	}
+	hook := store.Agent{ID: "worker", Harness: "fake", Endpoint: "/tmp/hook.sock", PID: pid}
+	if err := f.svc.Hook(hook, plan, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	if !configured {
+		t.Fatal("Configure was not called")
+	}
+	got, err := f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PID != deadPID || got.Endpoint != "/tmp/foreign.sock" || got.PIDNamespace != foreignNamespace {
+		t.Errorf("entry after turn-start = %+v, want the foreign process, endpoint and namespace", got)
+	}
+	if got.State != store.AgentBusy {
+		t.Errorf("state after turn-start = %q, want busy", got.State)
+	}
+
+	waiting := f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)
+	if _, err := f.st.Append("worker", waiting, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Hook(hook, harness.HookPlan{Event: "turn-end", Process: pid}, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.st.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PID != deadPID || got.Endpoint != "/tmp/foreign.sock" || got.PIDNamespace != foreignNamespace {
+		t.Errorf("entry after turn-end = %+v, want the foreign process, endpoint and namespace", got)
+	}
+	if got.State != store.AgentIdle {
+		t.Errorf("state after turn-end = %q, want idle", got.State)
+	}
+	if state := f.state(t, "worker", waiting.ID); state != store.StateQueued {
+		t.Errorf("queued message state = %q, want queued", state)
+	}
+}
