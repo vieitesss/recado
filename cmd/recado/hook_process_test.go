@@ -390,3 +390,51 @@ func TestClaudeTurnHookFindsItsProcessOnceWithoutRex(t *testing.T) {
 		t.Errorf("rex calls for a known session's turn hook = %d, want 0", rexCalls)
 	}
 }
+
+func TestClaudePromptStateHookReadsOnlyWhenNothingChanges(t *testing.T) {
+	a := newClaudeApp(t)
+	t.Setenv("RECADO_ADDR", "")
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "ps.log")
+	script := fmt.Sprintf("#!/bin/sh\necho call >> %q\necho %q\n", calls, fmt.Sprintf("%d 1 /usr/local/bin/claude", os.Getpid()))
+	if err := writeExecutable(filepath.Join(dir, "ps"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{
+		ID: "01a177db", Harness: "claude", PID: os.Getpid(), State: store.AgentBusy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rexCalls := 0
+	a.rex = func(...string) ([]byte, error) {
+		rexCalls++
+		return nil, nil
+	}
+	agents := filepath.Join(a.Root, "agents")
+	if err := os.Chmod(agents, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(agents, 0o700) })
+
+	input := `{` + claudeSession + `,"hook_event_name":"PostToolUse","tool_name":"Bash"}`
+	if out := mustExec(t, a, input, "hook", "claude", "resumed"); out != "" {
+		t.Errorf("resumed wrote %q, want nothing", out)
+	}
+	if got := claudeEntry(t, a, "01a177db"); got.State != store.AgentBusy {
+		t.Errorf("state = %q, want busy", got.State)
+	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Errorf("ps ran, want none: %v", err)
+	}
+	if rexCalls != 0 {
+		t.Errorf("rex ran %d times, want none", rexCalls)
+	}
+	if _, err := os.Stat(filepath.Join(a.Root, "mail", "01a177db")); !os.IsNotExist(err) {
+		t.Errorf("no-op created a mailbox: %v", err)
+	}
+}

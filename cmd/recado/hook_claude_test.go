@@ -580,3 +580,84 @@ func TestClaudeSubagentStopFailureChangesNothing(t *testing.T) {
 		t.Errorf("state = %s at %s, want %s at %s", got.State, got.StateTS, before.State, before.StateTS)
 	}
 }
+
+func TestClaudePromptNotificationsAskAndToolUseResumes(t *testing.T) {
+	a := newClaudeApp(t)
+	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+	t.Setenv("RECADO_ADDR", "")
+	const id = "01a177db"
+	start := `{` + claudeSession + `,"hook_event_name":"SessionStart","source":"startup"}`
+	prompt := `{` + claudeSession + `,"hook_event_name":"UserPromptSubmit","prompt":"hello"}`
+	notification := `{` + claudeSession + `,"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission"}`
+	postTool := `{` + claudeSession + `,"hook_event_name":"PostToolUse","tool_name":"Bash"}`
+	postToolFailure := `{` + claudeSession + `,"hook_event_name":"PostToolUseFailure","tool_name":"Bash","agent_id":"a1b2","error":"failed"}`
+	stopFailure := `{` + claudeSession + `,"hook_event_name":"StopFailure","error":"rate_limit"}`
+
+	mustExec(t, a, start, "hook", "claude", "session-start")
+	idle := claudeEntry(t, a, id)
+	if out := mustExec(t, a, notification, "hook", "claude", "asking"); out != "" {
+		t.Errorf("asking on idle wrote %q, want nothing", out)
+	}
+	if got := claudeEntry(t, a, id); got.State != store.AgentIdle || got.StateTS != idle.StateTS {
+		t.Errorf("asking on idle = %s at %s, want idle at %s", got.State, got.StateTS, idle.StateTS)
+	}
+	mustExec(t, a, prompt, "hook", "claude", "turn-start")
+	busy := claudeEntry(t, a, id)
+	if out := mustExec(t, a, postTool, "hook", "claude", "resumed"); out != "" {
+		t.Errorf("resumed on busy wrote %q, want nothing", out)
+	}
+	if got := claudeEntry(t, a, id); got.State != store.AgentBusy || got.StateTS != busy.StateTS {
+		t.Errorf("resumed on busy = %s at %s, want busy at %s", got.State, got.StateTS, busy.StateTS)
+	}
+
+	waiting := sendTo(t, a, id, "waiting")
+	t.Setenv("RECADO_ADDR", "")
+	if out := mustExec(t, a, notification, "hook", "claude", "asking"); out != "" {
+		t.Errorf("asking wrote %q, want nothing", out)
+	}
+	asking := claudeEntry(t, a, id)
+	if asking.State != store.AgentAsking {
+		t.Fatalf("state after Notification = %q, want asking", asking.State)
+	}
+	wantStatus(t, a, waiting, "stored")
+	second := sendTo(t, a, id, "while asking")
+	t.Setenv("RECADO_ADDR", "")
+	wantStatus(t, a, second, "stored")
+	if out := mustExec(t, a, notification, "hook", "claude", "asking"); out != "" {
+		t.Errorf("second asking wrote %q, want nothing", out)
+	}
+	if got := claudeEntry(t, a, id); got.State != store.AgentAsking || got.StateTS != asking.StateTS {
+		t.Errorf("second asking = %s at %s, want asking at %s", got.State, got.StateTS, asking.StateTS)
+	}
+
+	if out := mustExec(t, a, postToolFailure, "hook", "claude", "resumed"); out != "" {
+		t.Errorf("resumed after tool failure wrote %q, want nothing", out)
+	}
+	if got := claudeEntry(t, a, id); got.State != store.AgentBusy {
+		t.Errorf("state after PostToolUseFailure = %q, want busy", got.State)
+	}
+	mustExec(t, a, notification, "hook", "claude", "asking")
+	if out := mustExec(t, a, postTool, "hook", "claude", "resumed"); out != "" {
+		t.Errorf("resumed after tool use wrote %q, want nothing", out)
+	}
+	if got := claudeEntry(t, a, id); got.State != store.AgentBusy {
+		t.Errorf("state after PostToolUse = %q, want busy", got.State)
+	}
+	mustExec(t, a, notification, "hook", "claude", "asking")
+	if out := mustExec(t, a, stopFailure, "hook", "claude", "turn-end"); out != "" {
+		t.Errorf("turn failure wrote %q, want nothing", out)
+	}
+	if got := claudeEntry(t, a, id); got.State != store.AgentIdle {
+		t.Errorf("state after StopFailure = %q, want idle", got.State)
+	}
+	wantStatus(t, a, waiting, "stored")
+
+	for _, event := range []string{"asking", "resumed"} {
+		if out := mustExec(t, a, `{}`, "hook", "claude", event); out != "" {
+			t.Errorf("%s with no session id wrote %q, want nothing", event, out)
+		}
+	}
+	if got := claudeEntry(t, a, id); got.State != store.AgentIdle {
+		t.Errorf("state after ignored events = %q, want idle", got.State)
+	}
+}

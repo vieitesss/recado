@@ -62,7 +62,7 @@ func TestSkillInstallsClaudeHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"model": "opus"`, "~/.claude/hooks/gate", "recado hook claude session-start --store", "recado hook claude turn-start", "recado hook claude turn-end --hold"} {
+	for _, want := range []string{`"model": "opus"`, "~/.claude/hooks/gate", "recado hook claude session-start --store", "recado hook claude turn-start", "recado hook claude turn-end --hold", `"matcher": "permission_prompt"`, "recado hook claude asking", "recado hook claude resumed"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("settings do not hold %q:\n%s", want, data)
 		}
@@ -171,11 +171,14 @@ func TestSkillInstallsTheClaudeHooksItsReleaseKnows(t *testing.T) {
 			mustExec(t, a, "", "skill", "setup")
 
 			want := map[string][]string{
-				"SessionStart":     {"recado hook claude session-start --store"},
-				"UserPromptSubmit": {"recado hook claude turn-start"},
-				"Stop":             {"recado hook claude turn-end --hold"},
-				"StopFailure":      {"~/.claude/hooks/alert", "recado hook claude turn-end"},
-				"Interrupt":        {"~/.claude/hooks/log"},
+				"SessionStart":       {"recado hook claude session-start --store"},
+				"UserPromptSubmit":   {"recado hook claude turn-start"},
+				"Stop":               {"recado hook claude turn-end --hold"},
+				"StopFailure":        {"~/.claude/hooks/alert", "recado hook claude turn-end"},
+				"Notification":       {"recado hook claude asking"},
+				"PostToolUse":        {"recado hook claude resumed"},
+				"PostToolUseFailure": {"recado hook claude resumed"},
+				"Interrupt":          {"~/.claude/hooks/log"},
 			}
 			if tc.interrupt {
 				want["Interrupt"] = append(want["Interrupt"], "recado hook claude turn-end")
