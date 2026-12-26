@@ -354,6 +354,109 @@ func TestRelayEndsAfterSignalWhenDeliveryOrSaveFails(t *testing.T) {
 	}
 }
 
+func TestRelayEndsAfterSignalFollowingAStationaryEnvelopeFrame(t *testing.T) {
+	rig := newLogRig(t, `printf '{"offset":0,"outbox_id":"ob1","envelope":%s}\n' "$(cat "$dir/envelope")"
+echo $$ > "$dir/child"
+exec sleep 300`)
+	rig.envelopeFor(t, "manager")
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	var runErr error
+	runDone := make(chan struct{})
+	go func() {
+		runErr = rig.relay.Run(ctx, "rpi")
+		close(runDone)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-runDone:
+		case <-time.After(30 * time.Second):
+		}
+	})
+	eventually(t, 30*time.Second, "the stationary frame delivered", func() bool {
+		messages, err := rig.st.Messages("manager")
+		return err == nil && len(messages) == 1
+	})
+	rig.printed(t, "child")
+	child := relayPID(t, filepath.Join(rig.dir, "child"))
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-runDone:
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-runDone
+		t.Fatal("relay hung after a signal following a frame that did not move the cursor")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("relay ran until its context ended")
+	}
+	waitGone(t, child)
+}
+
+func TestRelayEndsForNoLiveSenderFollowingAStationaryEnvelopeFrame(t *testing.T) {
+	rig := newLogRig(t, `printf '{"offset":0,"outbox_id":"ob1","envelope":%s}\n' "$(cat "$dir/envelope")"
+echo $$ > "$dir/child"
+exec sleep 300`)
+	rig.relay.SenderCheckInterval = 10 * time.Millisecond
+	rig.envelopeFor(t, "manager")
+	if err := rig.st.Register(store.Agent{ID: "manager", PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.relay.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	var runErr error
+	runDone := make(chan struct{})
+	go func() {
+		runErr = rig.relay.Run(ctx, "rpi")
+		close(runDone)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-runDone:
+		case <-time.After(30 * time.Second):
+		}
+	})
+	eventually(t, 30*time.Second, "the stationary frame delivered", func() bool {
+		messages, err := rig.st.Messages("manager")
+		return err == nil && len(messages) == 1
+	})
+	rig.printed(t, "child")
+	child := relayPID(t, filepath.Join(rig.dir, "child"))
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err := os.Remove(filepath.Join(rig.st.Root(), "agents", "manager.json")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-runDone:
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-runDone
+		t.Fatal("relay did not exit after checking for live senders following a frame that did not move the cursor")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("relay ran until its context ended")
+	}
+	waitGone(t, child)
+}
+
 func TestRelayHoldsInstanceLockWhileSavingCursor(t *testing.T) {
 	tests := []struct {
 		name   string
