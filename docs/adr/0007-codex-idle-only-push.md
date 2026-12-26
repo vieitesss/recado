@@ -50,6 +50,14 @@ has started. Until `SessionEnd` runs, a closed session still shows as live and a
 push to it runs an invisible turn. It also stays live when Codex cuts the hook
 off, after 1 second.
 
+## A permission prompt shows as asking
+
+`PermissionRequest` marks the session `asking`, and the next `PostToolUse`,
+`Stop` or `Interrupt` ends that. Codex runs no hook when the user answers, so the
+session shows as `asking` until an approved command ends. It also does while
+Codex's own automatic review runs. `PermissionRequest` lets a hook decide for
+the user, so recado's prints nothing and always exits 0.
+
 ## Agent id from the UUID tail
 
 Codex session ids are UUIDv7 values, whose first 48 bits encode a millisecond
@@ -80,7 +88,7 @@ hands the backlog over, the one channel proven end to end.
 
 ## Hook trust stays with the user
 
-`recado skill setup` merges recado's five hook entries into
+`recado skill setup` merges recado's seven hook entries into
 `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json` by default, and does not
 write `[hooks.state]` trust hashes into `~/.codex/config.toml`. Codex records
 trust per hook definition by hash and skips untrusted hooks until the user
