@@ -26,7 +26,9 @@ func TestMain(m *testing.M) {
 		if err != nil {
 			os.Exit(2)
 		}
-		_ = lock
+		if err := writeRecord(lock); err != nil {
+			os.Exit(2)
+		}
 		time.Sleep(time.Minute)
 		return
 	}
@@ -132,6 +134,113 @@ func TestReplacementThawsAndLooksAgainWhenFreezeTimesOut(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Errorf("freeze called %d times, want 2", calls)
+	}
+}
+
+// startRelayHelper starts a process that holds the instance lock and is
+// identified as the rpi relay, and waits until its record is readable.
+func startRelayHelper(t *testing.T, lockPath string) *exec.Cmd {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "relay", "rpi")
+	cmd.Env = append(os.Environ(), relayHelperEnv+"="+lockPath)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	pid := cmd.Process.Pid
+	if err := waitFor(10*time.Second, func() (bool, error) {
+		recorded, start := readRecord(lockPath)
+		return recorded == pid && start != "" && store.ProcessStartID(pid) == start && isRelay(pid, "rpi", lockPath), nil
+	}); err != nil {
+		t.Fatalf("the helper never became the recorded relay: %v", err)
+	}
+	return cmd
+}
+
+// countIdentification counts the checks that tell whether a process is the
+// Relay and the searches that look for it among lock file openers.
+func countIdentification(t *testing.T) (checks, openers func() int) {
+	t.Helper()
+	oldCheck, oldOpeners := checkRelay, listLockOpeners
+	t.Cleanup(func() {
+		checkRelay, listLockOpeners = oldCheck, oldOpeners
+	})
+	c, o := 0, 0
+	checkRelay = func(pid int, machine, lockPath string) bool {
+		c++
+		return oldCheck(pid, machine, lockPath)
+	}
+	listLockOpeners = func(lockPath string) ([]int, error) {
+		o++
+		return oldOpeners(lockPath)
+	}
+	return func() int { return c }, func() int { return o }
+}
+
+// Enroll asks the lock record whether its Relay is stopped before identifying
+// it, so a send beside a running Relay does not pay for the identification.
+func TestEnrollBesideARunningRelayNeverIdentifiesIt(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = startRelayHelper(t, base+".lock")
+	checks, openers := countIdentification(t)
+	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	if err := r.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	if checks() != 0 || openers() != 0 {
+		t.Fatalf("Enroll beside a running Relay identified it: isRelay %d, lockOpeners %d", checks(), openers())
+	}
+}
+
+// Enroll still thaws a Relay whose record says it is stopped, after identifying
+// it under the freeze lock.
+func TestEnrollThawsAStoppedRelayFromItsRecord(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	helper := startRelayHelper(t, base+".lock")
+	pid := helper.Process.Pid
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(10*time.Second, func() (bool, error) { return threadsStopped(pid) }); err != nil {
+		t.Fatalf("the helper never stopped: %v", err)
+	}
+	checks, openers := countIdentification(t)
+	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	if err := r.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(10*time.Second, func() (bool, error) {
+		stopped, err := threadsStopped(pid)
+		return !stopped, err
+	}); err != nil {
+		t.Fatalf("Enroll did not thaw the stopped Relay: %v", err)
+	}
+	if checks() == 0 {
+		t.Error("Enroll thawed a Relay without identifying it")
+	}
+	if openers() != 0 {
+		t.Errorf("Enroll searched with lockOpeners %d times", openers())
 	}
 }
 

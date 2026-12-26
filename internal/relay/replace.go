@@ -270,7 +270,7 @@ func (r Relay) stop(machine, base string, pid int) (end ending, err error) {
 	})
 	if errors.Is(err, errTimeout) {
 		err = errDelivering
-		if !isRelay(pid, machine, base+".lock") {
+		if !checkRelay(pid, machine, base+".lock") {
 			err = errUnidentified
 		}
 	}
@@ -280,7 +280,7 @@ func (r Relay) stop(machine, base string, pid int) (end ending, err error) {
 // killIfIdle kills the Relay unless that would lose a message.
 func (r Relay) killIfIdle(machine, base string, pid int) (ending, error) {
 	lockPath := base + ".lock"
-	if !isRelay(pid, machine, lockPath) {
+	if !checkRelay(pid, machine, lockPath) {
 		held, err := lockHeld(lockPath)
 		switch {
 		case err != nil:
@@ -296,7 +296,7 @@ func (r Relay) killIfIdle(machine, base string, pid int) (ending, error) {
 	if sending, err := r.noticeInFlight(base); sending || err != nil {
 		return running, err
 	}
-	if !isRelay(pid, machine, lockPath) {
+	if !checkRelay(pid, machine, lockPath) {
 		return running, nil
 	}
 	return r.freezeAndKill(machine, base, pid)
@@ -323,7 +323,7 @@ func (r Relay) thawRelay(machine, base string) {
 		return
 	}
 	pid, err := findRelay(machine, lockPath)
-	if err != nil || pid <= 0 || !isRelay(pid, machine, lockPath) {
+	if err != nil || pid <= 0 || !checkRelay(pid, machine, lockPath) {
 		return
 	}
 	stopped, err := threadsStopped(pid)
@@ -365,7 +365,7 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 	}
 	// Every thread has stopped, and no other setup can thaw it, so it can no
 	// longer change: what it is now is what the kill reaches.
-	if !isRelay(pid, machine, lockPath) {
+	if !checkRelay(pid, machine, lockPath) {
 		return running, nil
 	}
 	busy, err := r.delivering(pid)
@@ -505,19 +505,26 @@ var errUnidentified = errors.New("which process it is cannot be told for certain
 // findRelay asks the process the Relay recorded, and failing that, for a Relay
 // that recorded none, looks among the processes that have the lock file open.
 func findRelay(machine, lockPath string) (int, error) {
-	if pid, start := readRecord(lockPath); start != "" && store.ProcessStartID(pid) == start && isRelay(pid, machine, lockPath) {
+	if pid, start := readRecord(lockPath); start != "" && store.ProcessStartID(pid) == start && checkRelay(pid, machine, lockPath) {
 		return pid, nil
 	}
-	pids, err := lockOpeners(lockPath)
+	pids, err := listLockOpeners(lockPath)
 	if err != nil {
 		return 0, fmt.Errorf("list processes: %w", err)
 	}
-	pids = slices.DeleteFunc(pids, func(pid int) bool { return !isRelay(pid, machine, lockPath) })
+	pids = slices.DeleteFunc(pids, func(pid int) bool { return !checkRelay(pid, machine, lockPath) })
 	if len(pids) != 1 {
 		return 0, errUnidentified
 	}
 	return pids[0], nil
 }
+
+// checkRelay and listLockOpeners are isRelay and lockOpeners, replaced by tests
+// that count how a Relay is identified.
+var (
+	checkRelay      = isRelay
+	listLockOpeners = lockOpeners
+)
 
 // isRelay reports whether process pid is this user's `recado relay machine`
 // holding lockPath.
