@@ -92,17 +92,19 @@ through the Outbox.
 _Avoid_: parent, origin
 
 **Outbox**:
-The append-only file where a machine stores messages bound for its Upstream.
+Where a machine keeps messages bound for another machine until that machine has
+them. Those for a **Peer** are sent from here; those for an **Upstream** are
+pulled by its **Relay**.
 _Avoid_: queue, spool
 
 **Outbox id**:
-The message id that names an **Outbox**: that of its first readable message. A
-**Relay** that sees another one knows the Outbox was recreated.
+The message id that names an Upstream's **Outbox**: that of its first readable
+message. A **Relay** that sees another one knows the Outbox was recreated.
 _Avoid_: cursor, version
 
 **Replay**:
-A **Relay** reading an **Outbox** again from an earlier position. Messages
-already dealt with are skipped.
+A **Relay** reading an Upstream's **Outbox** again from an earlier position.
+Messages already dealt with are skipped.
 _Avoid_: resend, retry
 
 **Rex session**:
@@ -163,6 +165,11 @@ The three message states. Stored means waiting and safe on disk, queued means
 handed to the harness, and read means drained into a turn. A queued message
 returns to stored when its agent goes on in another process.
 _Avoid_: pending, sent, delivered
+
+**Held**:
+A message in the **Outbox** that the other machine hasn't taken yet. It isn't in
+the recipient's **Mailbox**, so it is not yet stored.
+_Avoid_: waiting (an agent waits for its owner), pending, stored
 
 **Undeliverable**:
 A message brought back by the **Relay** whose recipient can't be resolved. It
