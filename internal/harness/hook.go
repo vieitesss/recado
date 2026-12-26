@@ -55,7 +55,7 @@ const (
 // HookPlan describes how to handle an invocation without giving adapters
 // access to the store. A zero Response uses the standard shim report.
 type HookPlan struct {
-	Event      string // session-start, turn-start or turn-end
+	Event      string // session-start, turn-start, turn-end, asking or resumed
 	AgentID    string // fallback when neither RECADO_ADDR nor the harness's own session signal names it
 	Configure  func(*store.Agent) error
 	KeepStored bool // release messages a session start cannot hand over
@@ -65,6 +65,9 @@ type HookPlan struct {
 	Ignore      bool // the hook is not about the session: record, drain and write nothing
 	TurnEnd     TurnEnd
 	Response    HookResponse
+	// Silent makes the hook print nothing, for observational events whose
+	// harness should not receive a response.
+	Silent bool
 	// TurnPrompt is the prompt a turn-start hook carried, when its dialect
 	// reports one. Nil means the turn start proves every queued message
 	// entered the turn; otherwise only the queued messages it contains are

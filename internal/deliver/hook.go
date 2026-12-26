@@ -17,7 +17,7 @@ import (
 type UnknownHookEvent string
 
 func (e UnknownHookEvent) Error() string {
-	return fmt.Sprintf("unknown hook event %q: want session-start, turn-start or turn-end", string(e))
+	return fmt.Sprintf("unknown hook event %q: want session-start, turn-start, turn-end, asking or resumed", string(e))
 }
 
 // ForeignAgent is a hook for one harness naming an agent whose live session
@@ -42,6 +42,12 @@ func (e ForeignAgent) Error() string {
 func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
 	if plan.Ignore {
 		return nil
+	}
+	if plan.Event == "asking" || plan.Event == "resumed" {
+		if err := s.changePromptState(agent.ID, plan.Event); err != nil {
+			return err
+		}
+		return writeHookResponse(plan, out, drainResult{}, json, standard)
 	}
 	configure := plan.Configure
 	plan.Configure = func(agent *store.Agent) error {
@@ -154,6 +160,9 @@ type hookDecision struct {
 // decision, which includes a failed Claude Code turn: that one has nothing to
 // hand over and prints nothing.
 func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
+	if plan.Silent {
+		return nil
+	}
 	if len(drained.Stored) > 0 && isNullDevice(out) {
 		return errors.New("hook stdout is the null device: messages cannot be handed over")
 	}

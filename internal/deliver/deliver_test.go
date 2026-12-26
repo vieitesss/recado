@@ -85,9 +85,11 @@ func TestPushDecision(t *testing.T) {
 		wantState  store.MessageState
 	}{
 		{"live harness that queues, busy", true, os.Getpid(), store.AgentBusy, true, store.StateQueued},
+		{"live harness that queues, asking", true, os.Getpid(), store.AgentAsking, true, store.StateQueued},
 		{"live harness that queues, no state", true, os.Getpid(), "", true, store.StateQueued},
 		{"live harness that cannot queue, idle", false, os.Getpid(), store.AgentIdle, true, store.StateQueued},
 		{"live harness that cannot queue, busy", false, os.Getpid(), store.AgentBusy, false, store.StateStored},
+		{"live harness that cannot queue, asking", false, os.Getpid(), store.AgentAsking, false, store.StateStored},
 		{"live harness that cannot queue, no state", false, os.Getpid(), "", false, store.StateStored},
 		{"dead harness that queues", true, deadPID, store.AgentIdle, false, store.StateStored},
 		{"dead harness that cannot queue", false, deadPID, store.AgentIdle, false, store.StateStored},

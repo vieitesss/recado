@@ -65,6 +65,9 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 			return err
 		}
 	}
+	if plan.Ignore {
+		return nil
+	}
 	id, err := a.hookAgent(h, plan.AgentID)
 	if err != nil {
 		return err

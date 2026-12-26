@@ -233,7 +233,7 @@ func (s *Service) drainLocked(id string) (drainResult, error) {
 		return drainResult{}, err
 	}
 	h, ok := s.Harnesses.Lookup(agent.Harness)
-	if !ok || !agent.Live() || (!h.QueuesWhileBusy() && agent.State == store.AgentBusy) {
+	if !ok || !agent.Live() || (!h.QueuesWhileBusy() && (agent.State == store.AgentBusy || agent.State == store.AgentAsking)) {
 		return drainResult{Stored: msgs}, nil
 	}
 	pushed, rest := s.push(agent, h, msgs)
@@ -305,4 +305,50 @@ func (s *Service) markBusy(id string) error {
 	}
 	defer release()
 	return s.Store.SetState(id, store.AgentBusy)
+}
+
+// changePromptState moves an agent between busy and asking. Asking only
+// applies to an agent in a turn: an idle agent stays idle so a push still
+// reaches it. Resuming only applies to an agent that is asking. When the state
+// does not change it only reads the entry, without locking or writing.
+func (s *Service) changePromptState(id, event string) error {
+	agent, err := s.Store.Lookup(id)
+	if errors.Is(err, store.ErrUnknownAgent) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, moves := promptState(agent.State, event)
+	if !moves {
+		return nil
+	}
+	release, err := s.Store.LockDelivery(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	agent, err = s.Store.Lookup(id)
+	if errors.Is(err, store.ErrUnknownAgent) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	want, moves := promptState(agent.State, event)
+	if !moves {
+		return nil
+	}
+	return s.Store.SetState(id, want)
+}
+
+func promptState(state store.AgentState, event string) (store.AgentState, bool) {
+	switch {
+	case event == "asking" && state == store.AgentBusy:
+		return store.AgentAsking, true
+	case event == "resumed" && state == store.AgentAsking:
+		return store.AgentBusy, true
+	default:
+		return state, false
+	}
 }
