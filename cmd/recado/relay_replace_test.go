@@ -264,9 +264,12 @@ func (b *switchbed) forgetRecordedPID() {
 func (b *switchbed) stopSetupRelays() {
 	b.t.Cleanup(func() {
 		pid := recordedPID(b.lockPath())
-		if pid > 0 && strings.HasPrefix(commandLine(pid), b.newBin+" ") {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			b.waitFor("the new relay to stop", func() bool { return relayLockFree(b.lockPath()) })
+		if pid > 0 {
+			got := commandLine(pid)
+			if strings.HasPrefix(got, b.newBin+" ") || strings.HasPrefix(got, resolvedPath(b.newBin)+" ") {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				b.waitFor("the new relay to stop", func() bool { return relayLockFree(b.lockPath()) })
+			}
 		}
 	})
 }
@@ -279,8 +282,9 @@ func (b *switchbed) replacedRelay(old int) int {
 	if pid <= 0 || pid == old {
 		b.t.Fatalf("recorded relay PID = %d, want a new process (old %d)", pid, old)
 	}
-	if got := commandLine(pid); got != b.newBin+" relay rpi" {
-		b.t.Fatalf("new relay runs %q, want %q", got, b.newBin+" relay rpi")
+	want := b.newBin + " relay rpi"
+	if got := commandLine(pid); got != want && got != resolvedPath(b.newBin)+" relay rpi" {
+		b.t.Fatalf("new relay runs %q, want %q", got, want)
 	}
 	if relayLockFree(b.lockPath()) {
 		b.t.Fatal("no relay holds the instance lock")
