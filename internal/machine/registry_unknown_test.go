@@ -209,6 +209,17 @@ func TestMachinesDefinedUnderTheMachinesTableAreRefused(t *testing.T) {
 	}
 }
 
+func TestInlineSettingsUnderMachinesAreUnknown(t *testing.T) {
+	const file = "[machines]\nlimits = { retry = 3, nested = { kind = \"ssh\" } }\n"
+	r := newRegistry(t)
+	writeFile(t, r, file)
+	assertList(t, r, []Machine{})
+	if err := r.Add("pi", "ssh", "pi"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	assertFile(t, r, file+"\n[machines.pi]\nkind = \"ssh\"\ntarget = \"pi\"\n")
+}
+
 func TestAddRefusesAKeyUnderTheMachinesTable(t *testing.T) {
 	const file = "[machines]\ndefault = \"pi\"\nretry.count = 3\n\"old.lan\" = 1\n"
 	r := newRegistry(t)
