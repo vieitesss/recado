@@ -244,6 +244,42 @@ func TestEnrollThawsAStoppedRelayFromItsRecord(t *testing.T) {
 	}
 }
 
+// A record naming a PID that has since been reused must not let Enroll thaw a
+// process that merely looks like the Relay now.
+func TestEnrollDoesNotThawAReusedPID(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	helper := startRelayHelper(t, base+".lock")
+	pid := helper.Process.Pid
+	start := store.ProcessStartID(pid)
+	if start == "" {
+		t.Skip("this system does not identify a process start")
+	}
+	if err := os.WriteFile(base+".lock", []byte(strconv.Itoa(pid)+" "+start+"-earlier\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(10*time.Second, func() (bool, error) { return threadsStopped(pid) }); err != nil {
+		t.Fatalf("the helper never stopped: %v", err)
+	}
+
+	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	if err := r.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	if stopped, err := threadsStopped(pid); err != nil || !stopped {
+		t.Fatalf("Enroll thawed a process whose recorded start no longer matches: stopped=%t, %v", stopped, err)
+	}
+}
+
 // What setup sees of a frozen Relay holds only if none of it can still run.
 func TestFreezeLeavesNoThreadRunning(t *testing.T) {
 	self, err := os.Executable()
