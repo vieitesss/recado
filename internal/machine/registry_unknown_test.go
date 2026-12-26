@@ -207,6 +207,25 @@ func TestBOMAtStartIsAcceptedAndKept(t *testing.T) {
 	assertFile(t, self, bom+"# mine\n\n[self]\nid = \""+id+"\"\n")
 }
 
+func TestAddingKeepsCRLFLineEndings(t *testing.T) {
+	const file = "# mine\r\n[machines.pi]\r\nkind = \"ssh\"\r\ntarget = \"pi\"\r\n"
+	r := newRegistry(t)
+	writeFile(t, r, file)
+	assertList(t, r, []Machine{{"pi", "ssh", "pi"}})
+	if err := r.Add("web", "docker", "web"); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, r, file+"\r\n[machines.web]\r\nkind = \"docker\"\r\ntarget = \"web\"\r\n")
+
+	self := newRegistry(t)
+	writeFile(t, self, "# mine\r\n")
+	id, err := self.SelfID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, self, "# mine\r\n\r\n[self]\r\nid = \""+id+"\"\r\n")
+}
+
 func TestMachinesDefinedUnderTheMachinesTableAreRefused(t *testing.T) {
 	cases := map[string]struct {
 		file string
