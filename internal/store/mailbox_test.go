@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -201,6 +202,34 @@ func TestResolveAcceptsUniqueSuffixAndFullID(t *testing.T) {
 	}
 	if _, err := s.Resolve("sub-1", ""); !errors.Is(err, ErrUnknownID) {
 		t.Errorf("Resolve(empty) error = %v, want ErrUnknownID", err)
+	}
+}
+
+func TestOpenSyncsCreatedStatePathParents(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".local", "state", "recado")
+	var synced []string
+	if err := ensureDirSyncedWith(root, func(dir string) error {
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synced = append(synced, filepath.ToSlash(rel))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"../../..", "../..", ".."}; !slices.Equal(synced, want) {
+		t.Fatalf("creating the state path synced %q, want %q", synced, want)
+	}
+	synced = nil
+	if err := ensureDirSyncedWith(root, func(dir string) error {
+		synced = append(synced, dir)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 0 {
+		t.Fatalf("reopening an existing state path synced %q, want nothing", synced)
 	}
 }
 

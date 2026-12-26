@@ -110,7 +110,7 @@ func DefaultRootFromEnv(getenv func(string) string) (string, error) {
 // Open returns the store rooted at root, creating it if needed and enforcing
 // the 0700 directory mode recado promises.
 func Open(root string) (*Store, error) {
-	if err := ensureDir(root); err != nil {
+	if err := ensureDirSynced(root); err != nil {
 		return nil, err
 	}
 	return &Store{root: root}, nil
@@ -131,6 +131,52 @@ func ensureDir(path string) error {
 		return nil
 	}
 	return os.Chmod(path, DirMode)
+}
+
+// ensureDirSynced makes path and syncs the parent of each directory it had to
+// create, so a new account's state path survives a crash before its first
+// append.
+func ensureDirSynced(path string) error {
+	return ensureDirSyncedWith(path, syncDirEntry)
+}
+
+func ensureDirSyncedWith(path string, sync func(string) error) error {
+	var created []string
+	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(dir); err == nil || !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		created = append(created, dir)
+		if next := filepath.Dir(dir); next == dir {
+			break
+		}
+	}
+	if err := os.MkdirAll(path, DirMode); err != nil {
+		return err
+	}
+	// created runs bottom-up; sync each parent top-down.
+	for i := len(created) - 1; i >= 0; i-- {
+		if err := sync(filepath.Dir(created[i])); err != nil && !cannotSync(err) {
+			return err
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() == DirMode {
+		return nil
+	}
+	return os.Chmod(path, DirMode)
+}
+
+func syncDirEntry(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 // Root is the state directory used by this store.
