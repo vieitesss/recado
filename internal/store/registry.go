@@ -241,10 +241,18 @@ func (s *Store) readEntry(dir, id string) (Agent, error) {
 		}
 		return Agent{}, err
 	}
-	var a Agent
-	if err := json.Unmarshal(data, &a); err != nil {
+	var entry struct {
+		Agent
+		Harness *string `json:"harness"`
+	}
+	if err := json.Unmarshal(data, &entry); err != nil {
 		return Agent{}, &DamagedError{fmt.Errorf("%s/%s.json: %w", dir, id, err)}
 	}
+	if entry.Harness == nil || (*entry.Harness != "" && strings.TrimSpace(*entry.Harness) == "") {
+		return Agent{}, &DamagedError{fmt.Errorf("%s/%s.json: names no harness", dir, id)}
+	}
+	a := entry.Agent
+	a.Harness = *entry.Harness
 	a.ID = id
 	return a, nil
 }
