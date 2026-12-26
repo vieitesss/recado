@@ -86,6 +86,126 @@ func scanValue(s, quote string, depth int) (string, int) {
 	return quote, depth
 }
 
+// inlineTableHas reports whether the inline table beginning s sets one of the
+// named keys at its top level. A malformed table reports true, so callers keep
+// refusing it as a machine.
+func inlineTableHas(s string, want ...string) bool {
+	i := strings.IndexByte(s, '{')
+	if i < 0 {
+		return true
+	}
+	i++
+	for {
+		i = skipInlineSpace(s, i)
+		if i >= len(s) {
+			return true
+		}
+		if s[i] == '}' {
+			return !commentOnly(s[i+1:])
+		}
+		path, rest, err := cutKey(s[i:])
+		if err != nil || len(path) == 0 {
+			return true
+		}
+		i = len(s) - len(rest)
+		i = skipInlineSpace(s, i)
+		if i >= len(s) || s[i] != '=' {
+			return true
+		}
+		if len(path) == 1 {
+			for _, key := range want {
+				if path[0] == key {
+					return true
+				}
+			}
+		}
+		end := inlineValueEnd(s, skipInlineSpace(s, i+1))
+		if end < 0 {
+			return true
+		}
+		i = skipInlineSpace(s, end)
+		if i >= len(s) {
+			return true
+		}
+		switch s[i] {
+		case ',':
+			i = skipInlineSpace(s, i+1)
+			if i >= len(s) || s[i] == '}' {
+				return true
+			}
+		case '}':
+			return !commentOnly(s[i+1:])
+		default:
+			return true
+		}
+	}
+}
+
+func skipInlineSpace(s string, i int) int {
+	for i < len(s) {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		case '#':
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// inlineValueEnd returns the index of the comma or closing brace that ends a
+// value inside an inline table, or -1 when it is unterminated.
+func inlineValueEnd(s string, i int) int {
+	var quote string
+	depth := 0
+	for ; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != "":
+			if c == '\\' && quote[0] == '"' {
+				i++
+			} else if strings.HasPrefix(s[i:], quote) {
+				if len(quote) == 3 {
+					for i+3 < len(s) && s[i+3] == c {
+						i++
+					}
+					i += 2
+				}
+				quote = ""
+			}
+		case c == '#':
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+		case c == '"' || c == '\'':
+			quote = s[i : i+1]
+			if triple := strings.Repeat(quote, 3); strings.HasPrefix(s[i:], triple) {
+				quote = triple
+				i += 2
+			}
+		case c == '[' || c == '{':
+			depth++
+		case c == ']':
+			if depth == 0 {
+				return -1
+			}
+			depth--
+		case c == '}':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		case c == ',' && depth == 0:
+			return i
+		}
+	}
+	return -1
+}
+
 // header parses a table line such as [machines.pi] or [[pins]].
 func header(s string) (path []string, array bool, err error) {
 	open, closing := "[", "]"

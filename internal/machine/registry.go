@@ -179,10 +179,11 @@ func (r *Registry) read() (contents, error) {
 		}
 		key := path[0]
 		// A machine written as a key would be lost if ignored: machines at the
-		// top level, or under [machines] an inline table or a dotted kind or target.
+		// top level, or under [machines] an inline machine or a dotted kind or target.
 		last := path[len(path)-1]
-		definesMachine := inMachines && (strings.HasPrefix(strings.TrimSpace(value[1:]), "{") ||
-			len(path) > 1 && (last == "kind" || last == "target"))
+		value = strings.TrimSpace(value[1:])
+		definesMachine := inMachines && (len(path) > 1 && (last == "kind" || last == "target") ||
+			strings.HasPrefix(value, "{") && inlineTableHas(value, "kind", "target"))
 		if top && key == "machines" || definesMachine {
 			return fail(fmt.Errorf("invalid key %q: write a [machines.NAME] table", key))
 		}
@@ -196,7 +197,7 @@ func (r *Registry) read() (contents, error) {
 			if len(path) > 1 || selfID != "" {
 				return fail(fmt.Errorf("invalid or duplicate key %q", key))
 			}
-			if selfID, err = parseString(strings.TrimSpace(value[1:])); err != nil {
+			if selfID, err = parseString(value); err != nil {
 				return fail(err)
 			}
 			if _, err := addr.Parse("recado+upstream://" + selfID + "/agent"); err != nil {
@@ -211,7 +212,7 @@ func (r *Registry) read() (contents, error) {
 			return fail(fmt.Errorf("invalid or duplicate key %q", key))
 		}
 		keys[key] = true
-		v, err := parseString(strings.TrimSpace(value[1:]))
+		v, err := parseString(value)
 		if err != nil {
 			return fail(err)
 		}
