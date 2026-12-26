@@ -281,11 +281,10 @@ func (i Identity) chainTable() map[int]process {
 	return processTable()
 }
 
-// hasCodexSessionEnv reports whether a shell inherited Codex's session
-// variables. Codex exports both to every command it spawns, so a hook that
-// sees either was started from a Codex command and its RECADO_ADDR belongs to
-// that outer session. A blank value counts as unset, as Codex.SessionID treats
-// it; any non-blank value counts as set even when it names no valid id.
+// knownCodexThread returns the agent id of the Codex thread in this
+// environment, when the registry knows that agent. The thread names the
+// innermost Codex even though RECADO_ADDR may still name the outer session
+// that launched it, so a known entry here wins over that address.
 func (i Identity) knownCodexThread() (string, bool) {
 	if i.KnownAgent == nil {
 		return "", false
@@ -301,6 +300,11 @@ func (i Identity) knownCodexThread() (string, bool) {
 	return id, true
 }
 
+// hasCodexSessionEnv reports whether a shell inherited Codex's session
+// variables. Codex exports both to every command it spawns, so a hook that
+// sees either was started from a Codex command and its RECADO_ADDR belongs to
+// that outer session. A blank value counts as unset, as Codex.SessionID treats
+// it; any non-blank value counts as set even when it names no valid id.
 func hasCodexSessionEnv(env []string) bool {
 	for _, name := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
 		if value, ok := lookupEnv(env, name); ok && strings.TrimSpace(value) != "" {

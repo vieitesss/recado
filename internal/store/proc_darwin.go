@@ -20,10 +20,10 @@ func ProcessStartID(pid int) string {
 
 func pidNamespace() string { return "" }
 
-// processZombie reports whether pid has exited and is waiting to be reaped.
-// macOS calls that state SZOMB, 5 in sys/proc.h.
+// darwinZombie is macOS's zombie process state, SZOMB in sys/proc.h.
 const darwinZombie = 5
 
+// processZombie reports whether pid has exited and is waiting to be reaped.
 func processZombie(pid int) bool {
 	proc, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	return err == nil && proc.Proc.P_stat == darwinZombie
