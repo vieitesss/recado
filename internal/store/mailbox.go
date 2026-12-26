@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -71,19 +70,12 @@ type Store struct {
 	// entryRead, when set, is told each registry entry file as it is read.
 	entryRead func(path string)
 	// Warn, when set, receives one line for each damaged outbox record skipped.
-	Warn io.Writer
-	// outboxCachedInfo, outboxCachedID, outboxCachedHash and outboxCachedLen
-	// remember the first readable record's id and the bytes through it, so idle
-	// polls do not reread the outbox. outboxCachedOld records that the mtime was
-	// already outside outboxMtimeWindow when this evidence was cached.
-	outboxMu         sync.Mutex
-	outboxCachedInfo os.FileInfo
-	outboxCachedID   string
-	outboxCachedHash [32]byte
-	outboxCachedLen  int64
-	outboxCachedOld  bool
-	outboxRead       func()
-	outboxBytes      func(int64)
+	Warn        io.Writer
+	outboxCache outboxIDCache
+	outboxRead  func()
+	outboxBytes func(int64)
+	// now, when set, is the clock the outbox id cache compares mtimes against.
+	now func() time.Time
 }
 
 // DefaultRoot is ${RECADO_STATE_DIR}, else

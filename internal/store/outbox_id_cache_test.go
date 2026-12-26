@@ -170,7 +170,7 @@ func TestReadOutboxDoesNotTrustACacheThatWasNotOldWhenRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := mtime.Add(time.Second)
-	t.Cleanup(store.SetOutboxClock(func() time.Time { return now }))
+	t.Cleanup(store.SetOutboxClock(st, func() time.Time { return now }))
 	first, err := st.ReadOutbox(0, []string{"host"})
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestReadOutboxCountsCheckedEvidenceAsOldPastTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := mtime.Add(time.Second)
-	t.Cleanup(store.SetOutboxClock(func() time.Time { return now }))
+	t.Cleanup(store.SetOutboxClock(st, func() time.Time { return now }))
 	reads := 0
 	var bytesRead int64
 	store.OnOutboxIDRead(st, func() { reads++ })
