@@ -47,7 +47,7 @@ type Lister struct {
 // this Machine whose registry entry is damaged is left out and its
 // *store.DamagedError is in damaged.
 func (l Lister) List(machineName string, withGone bool) (list []Agent, damaged []error, err error) {
-	if machineName == "" || machineName == addr.LocalMachine {
+	if addr.IsLocalMachine(machineName) {
 		list, damaged, err = l.local(withGone)
 	} else {
 		list, err = l.remote(machineName, withGone)

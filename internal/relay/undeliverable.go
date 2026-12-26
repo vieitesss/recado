@@ -45,7 +45,7 @@ func openFailureStore(path string, log io.Writer, now time.Time) (*failureStore,
 	s := &failureStore{path: path, first: first}
 	if corrupt != nil {
 		if log != nil {
-			fmt.Fprintf(log, "%s: relay first-failure state %s: %v; treating as empty\n", now.UTC().Format(time.RFC3339), path, corrupt)
+			fmt.Fprintf(log, "%s: relay first-failure state %s: %v; treating as empty\n", formatTime(now), path, corrupt)
 		}
 		if err := s.save(); err != nil {
 			return nil, fmt.Errorf("reset relay first-failure state: %w", err)

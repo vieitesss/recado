@@ -25,7 +25,7 @@ type dealtWith struct {
 func (d *dealtWith) holder(st *store.Store, records, id string, log io.Writer, now time.Time) (string, error) {
 	if d.ids == nil {
 		damaged := func(err error) {
-			fmt.Fprintf(log, "%s: a replay may repeat what it cannot read: %v\n", now.UTC().Format(time.RFC3339), err)
+			fmt.Fprintf(log, "%s: a replay may repeat what it cannot read: %v\n", formatTime(now), err)
 		}
 		ids, err := st.MessageIDs(damaged)
 		if err != nil {

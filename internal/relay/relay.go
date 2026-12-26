@@ -42,6 +42,9 @@ func (r Relay) now() time.Time {
 	return time.Now()
 }
 
+// formatTime is the RFC 3339 UTC timestamp relay logs use.
+func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
 func paths(root, machine string) (string, error) {
 	if _, err := addr.Parse("recado://" + machine + "/agent"); err != nil || machine == "local" {
 		return "", fmt.Errorf("invalid machine %q", machine)

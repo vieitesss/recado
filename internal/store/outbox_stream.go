@@ -29,21 +29,21 @@ var ErrOutboxCursorRefused = errors.New("outbox cursor refused")
 var ErrOutboxReset = errors.New("outbox does not match the saved cursor")
 
 // WriteOutboxBatch emits the complete records for names after the given
-// offset. A watermark, when requested, covers all complete lines, including
-// those for other names. JSON frames name the records skipped before them in
-// others. The watermark is written when the position moves past after, and
-// otherwise only when heartbeat asks for one. Non-JSON output contains
-// envelopes only, without watermarks.
+// offset. With JSON output, follow requests watermarks covering all complete
+// lines, including those for other names. JSON frames name the records skipped
+// before them in others. A watermark is written when the position moves past
+// after, and otherwise only when heartbeat asks for one. Non-JSON output
+// contains envelopes only, without watermarks.
 //
-// JSON output with watermarks is what a relay follows: each frame names the
-// outbox, and a cursor past the end or off a line boundary is answered with a
-// frame and ErrOutboxCursorRefused.
-func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonOutput, watermark, heartbeat, includeAttachments bool) (int64, error) {
-	follow := jsonOutput && watermark
+// JSON output with follow is what a relay reads: each frame names the outbox,
+// and a cursor past the end or off a line boundary is answered with a frame
+// and ErrOutboxCursorRefused.
+func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonOutput, follow, heartbeat, includeAttachments bool) (int64, error) {
+	watermark := jsonOutput && follow
 	batch, err := s.ReadOutbox(after, names)
 	end, id := batch.End, batch.ID
 	enc := json.NewEncoder(w)
-	if follow && after >= 0 && errors.Is(err, ErrInvalidOutboxOffset) {
+	if watermark && after >= 0 && errors.Is(err, ErrInvalidOutboxOffset) {
 		if err := enc.Encode(outboxFrame{OutboxID: id, InvalidCursor: true}); err != nil {
 			return after, err
 		}
@@ -52,7 +52,7 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonO
 	if err != nil {
 		return after, err
 	}
-	if !follow {
+	if !watermark {
 		id = ""
 	}
 	for _, record := range batch.Records {
@@ -73,7 +73,7 @@ func (s *Store) WriteOutboxBatch(w io.Writer, after int64, names []string, jsonO
 			return after, err
 		}
 	}
-	if follow && (heartbeat || end != after) {
+	if watermark && (heartbeat || end != after) {
 		if err := enc.Encode(outboxFrame{Offset: end, CaughtUp: true, Others: batch.Others, OutboxID: id}); err != nil {
 			return after, err
 		}

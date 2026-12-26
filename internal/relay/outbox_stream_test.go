@@ -53,9 +53,9 @@ func TestOutboxStreamWireFormat(t *testing.T) {
 	}
 	const encoded = `{"v":1,"id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","ts":"2024-01-02T03:04:05.000Z","from":"recado://local/worker","to":"recado+upstream://host/manager","kind":"message","body":"hello \u003cworld\u003e","reply_to":"","meta":{}}`
 	for _, tc := range []struct {
-		name            string
-		json, watermark bool
-		want            string
+		name         string
+		json, follow bool
+		want         string
 	}{
 		{"follow", true, true, `{"offset":207,"envelope":` + encoded + `,"outbox_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}` + "\n" + `{"offset":207,"caught_up":true,"outbox_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}` + "\n"},
 		{"one-shot", true, false, `{"offset":207,"envelope":` + encoded + "}\n"},
@@ -63,7 +63,7 @@ func TestOutboxStreamWireFormat(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var wire bytes.Buffer
-			end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, tc.json, tc.watermark, true, false)
+			end, err := remote.WriteOutboxBatch(&wire, 0, []string{"host"}, tc.json, tc.follow, true, false)
 			if err != nil || end != 207 || wire.String() != tc.want {
 				t.Fatalf("end=%d wire=%q want=%q err=%v", end, wire.String(), tc.want, err)
 			}
