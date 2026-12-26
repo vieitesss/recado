@@ -67,9 +67,23 @@ main() {
 	esac
 	archive="recado_$(platform).tar.gz"
 
-	tmp="$(mktemp -d)"
+	tmp=""
 	stage=""
-	trap 'rm -rf "$tmp"; [ -z "$stage" ] || rm -f "$stage"' EXIT
+	cleanup() {
+		if [ -n "$stage" ]; then
+			rm -f "$stage" || :
+		fi
+		if [ -n "$tmp" ]; then
+			rm -rf "$tmp" || :
+		fi
+		stage=""
+		tmp=""
+	}
+	trap cleanup EXIT
+	trap 'cleanup; exit 130' INT
+	trap 'cleanup; exit 143' TERM
+	trap 'cleanup; exit 129' HUP
+	tmp="$(mktemp -d)"
 
 	download "$base/$archive" "$tmp/$archive" || fail "download failed: $base/$archive"
 	download "$base/checksums.txt" "$tmp/checksums.txt" || fail "download failed: $base/checksums.txt"

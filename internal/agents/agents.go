@@ -4,6 +4,7 @@ package agents
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -38,6 +39,7 @@ type Lister struct {
 	Root     string            // state directory; empty is store.DefaultRoot
 	Machines *machine.Registry // nil is machine.Default
 	Rex      Rex
+	Stderr   io.Writer // receives warnings from a remote agents command
 }
 
 // List returns the agents of the Machine named machineName, where "" and
@@ -45,7 +47,7 @@ type Lister struct {
 // this Machine whose registry entry is damaged is left out and its
 // *store.DamagedError is in damaged.
 func (l Lister) List(machineName string, withGone bool) (list []Agent, damaged []error, err error) {
-	if machineName == "" || machineName == addr.LocalMachine {
+	if addr.IsLocalMachine(machineName) {
 		list, damaged, err = l.local(withGone)
 	} else {
 		list, err = l.remote(machineName, withGone)
@@ -87,6 +89,13 @@ func (l Lister) local(withGone bool) ([]Agent, []error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	shown := make([]store.Agent, 0, len(entries))
+	for _, e := range entries {
+		if withGone || e.Live() {
+			shown = append(shown, e)
+		}
+	}
+	entries = shown
 	rexSessions := l.Rex.rexSessions(entries)
 	list := make([]Agent, 0, len(entries))
 	for _, e := range entries {
@@ -117,7 +126,7 @@ func (l Lister) remote(machineName string, withGone bool) ([]Agent, error) {
 	var response struct {
 		Agents []Agent `json:"agents"`
 	}
-	if err := (remote.Client{Machines: registry}).Agents(machineName, withGone, &response); err != nil {
+	if err := (remote.Client{Machines: registry, Stderr: l.Stderr}).Agents(machineName, withGone, &response); err != nil {
 		return nil, err
 	}
 	for i := range response.Agents {

@@ -429,6 +429,22 @@ func TestDeliverFromStdin(t *testing.T) {
 	}
 }
 
+func TestDeliverDoesNotReportStoredMessageWhenASyncFails(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	writeAgent(t, a, "worker", fmt.Sprintf(`{"harness":"fake","pid":%d}`, deadPID))
+	line := envelopeLine(t, "worker")
+	mustExec(t, a, line, "deliver", "--json")
+
+	a.fsync = func(*os.File) error { return errors.New("sync failed") }
+	stdout, stderr, err := execStreams(t, a, line, "deliver", "--json")
+	if err == nil || exitCode(err) != 1 {
+		t.Fatalf("deliver: exit %d, err %v; want failure", exitCode(err), err)
+	}
+	if stdout != "" || stderr != "" {
+		t.Errorf("deliver printed stdout %q and stderr %q, want nothing reported stored", stdout, stderr)
+	}
+}
+
 func TestHookRegistersAgent(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	startSession(t, a, "sub-1")
@@ -835,6 +851,32 @@ func TestSkillManagesThePiExtension(t *testing.T) {
 	}
 }
 
+func TestSkillRemoveKeepsALinkedExtension(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	a := &app{Root: filepath.Join(t.TempDir(), "state"), Harnesses: harness.Set{&harness.Pi{Home: home}}}
+	shimPath := filepath.Join(home, ".pi", "agent", "extensions", "recado.ts")
+	linked := filepath.Join(t.TempDir(), "dotfiles", "recado.ts")
+	if err := os.MkdirAll(filepath.Dir(shimPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linked, shimPath); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, a, "", "skill", "setup")
+
+	out := mustExec(t, a, "", "skill", "remove")
+	if !strings.Contains(lineWith(out, shimPath), "symlink") {
+		t.Errorf("skill remove = %q, want it to say the symlink stays", out)
+	}
+	if got, err := os.Readlink(shimPath); err != nil || got != linked {
+		t.Errorf("the extension links to %q, %v; want %q kept", got, err, linked)
+	}
+	if _, err := os.Stat(linked); !os.IsNotExist(err) {
+		t.Errorf("the linked extension is still there: %v", err)
+	}
+}
+
 func TestSkillLeavesAForeignPiExtensionAlone(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -1054,6 +1096,83 @@ func TestSendToAPrefixOfSeveralGoneAgentsListsMatches(t *testing.T) {
 	}
 }
 
+func TestLocalSendReportsStoredWhenDeliveryFailsAfterStoring(t *testing.T) {
+	t.Run("unreadable receipts", func(t *testing.T) {
+		a, _ := newTestApp(t, false)
+		writeAgent(t, a, "worker", fmt.Sprintf(`{"harness":"fake","pid":%d}`, deadPID))
+		dir := filepath.Join(a.Root, "mail", "worker")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "receipts.jsonl"), []byte("garbage\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("RECADO_ADDR", "manager")
+
+		stdout, stderr, err := execStreams(t, a, "", "send", "worker", "hi")
+		if err != nil || exitCode(err) != 0 {
+			t.Fatalf("send: exit %d, err %v", exitCode(err), err)
+		}
+		if strings.TrimSpace(stdout) == "" || strings.ContainsAny(stdout, " \t") {
+			t.Errorf("stdout = %q, want only the short id", stdout)
+		}
+		if !strings.Contains(stderr, "warning: message stored") || !strings.Contains(stderr, "receipts") {
+			t.Errorf("stderr = %q, want a warning that the message is stored and the receipts failure", stderr)
+		}
+		inbox, readErr := os.ReadFile(filepath.Join(dir, "inbox.jsonl"))
+		if readErr != nil || !strings.Contains(string(inbox), "hi") {
+			t.Errorf("inbox = %q, %v; want the message stored", inbox, readErr)
+		}
+	})
+
+	t.Run("message not stored", func(t *testing.T) {
+		a, _ := newTestApp(t, false)
+		writeAgent(t, a, "worker", fmt.Sprintf(`{"harness":"fake","pid":%d}`, deadPID))
+		dir := filepath.Join(a.Root, "mail", "worker")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "inbox.jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("RECADO_ADDR", "manager")
+
+		stdout, _, err := execStreams(t, a, "", "send", "worker", "hi")
+		if err == nil || exitCode(err) != 1 {
+			t.Fatalf("send: exit %d, err %v; want failure", exitCode(err), err)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want nothing reported sent", stdout)
+		}
+	})
+}
+
+func TestInboxAsMailboxIDWinsOverAnotherAgentsName(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	namedAgent(t, a, "sub-4123", "collide", "/work/one", os.Getpid())
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, body := range map[string]string{"collide": "mailbox", "sub-4123": "named agent"} {
+		env, err := envelope.New(addr.Local("manager"), addr.Local(id), envelope.KindMessage, body, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append(id, env, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("RECADO_ADDR", "manager")
+
+	inbox := decode[struct {
+		Messages []message `json:"messages"`
+	}](t, mustExec(t, a, "", "inbox", "--peek", "--as", "collide", "--json"))
+	if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "mailbox" {
+		t.Errorf("inbox --as collide = %+v, want the message in mailbox collide", inbox.Messages)
+	}
+}
+
 func TestInboxAsAgentNameReadsItsMailbox(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	namedAgent(t, a, "sub-4123", "sb", "/work/recado", os.Getpid())
@@ -1087,6 +1206,24 @@ func TestInboxAsUnregisteredIDReadsItsMailbox(t *testing.T) {
 	}](t, mustExec(t, a, "", "inbox", "--peek", "--as", "sub-9", "--json"))
 	if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "hi" {
 		t.Errorf("inbox --as sub-9 = %+v, want the message stored for the unregistered id", inbox.Messages)
+	}
+}
+
+func TestInboxAsUnknownNameWithNoStateDirectoryCreatesNothing(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "manager")
+	parent := filepath.Dir(a.Root)
+	before := tree(t, parent)
+
+	_, err := exec(t, a, "", "inbox", "--as", "typo")
+	if exitCode(err) != 2 || !errors.Is(err, store.ErrUnknownAgent) {
+		t.Fatalf("inbox --as typo: exit %d, want 2 with unknown agent (%v)", exitCode(err), err)
+	}
+	if _, statErr := os.Stat(a.Root); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("state directory stat = %v, want it not created", statErr)
+	}
+	if after := tree(t, parent); !slices.Equal(before, after) {
+		t.Errorf("parent entries = %v, want unchanged from %v", after, before)
 	}
 }
 
@@ -1174,7 +1311,14 @@ func TestInboxAsAmbiguousNameFails(t *testing.T) {
 			if _, err := st.Append(tc.query, env, false); err != nil {
 				t.Fatal(err)
 			}
-			t.Run("with a mailbox of that name", fails)
+			t.Run("with a mailbox of that name", func(t *testing.T) {
+				inbox := decode[struct {
+					Messages []message `json:"messages"`
+				}](t, mustExec(t, a, "", "inbox", "--peek", "--as", tc.query, "--json"))
+				if len(inbox.Messages) != 1 || inbox.Messages[0].Envelope.Body != "hi" {
+					t.Errorf("inbox --as %s = %+v, want the message in that mailbox", tc.query, inbox.Messages)
+				}
+			})
 
 			t.Run("the caller's own exact id", func(t *testing.T) {
 				t.Setenv("RECADO_ADDR", tc.query)
@@ -1455,5 +1599,16 @@ func TestInboxAsADamagedAgentFails(t *testing.T) {
 	out, err := exec(t, a, "", "inbox", "--peek", "--as", "broken-77")
 	if exitCode(err) != 1 || !strings.Contains(err.Error(), "agents/broken-77.json") {
 		t.Errorf("inbox --as broken-77: exit %d, output %q: %v", exitCode(err), out, err)
+	}
+}
+
+func TestSendToOverlongAgentIDIsAnUnknownAddress(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	registerNamed(t, a, "worker", "worker", "/work/worker")
+	t.Setenv("RECADO_ADDR", "worker")
+	long := strings.Repeat("a", 300)
+	_, err := exec(t, a, "", "send", long, "hello")
+	if !errors.Is(err, store.ErrUnknownAgent) || exitCode(err) != 2 {
+		t.Fatalf("send to overlong id = %v, exit %d; want unknown agent as usage", err, exitCode(err))
 	}
 }

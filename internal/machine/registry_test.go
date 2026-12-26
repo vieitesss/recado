@@ -335,3 +335,25 @@ func TestDottedMachineNameUsesQuotedTOMLKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAddRefusesANameTooLongForItsRelayStateFiles(t *testing.T) {
+	r := newRegistry(t)
+	fit := strings.Repeat("m", 235)
+	if err := r.Add(fit, "ssh", "host"); err != nil {
+		t.Fatalf("Add(235-byte name) = %v, want accepted", err)
+	}
+	tooLong := strings.Repeat("m", 236)
+	err := r.Add(tooLong, "ssh", "host")
+	if !errors.Is(err, ErrInvalidMachine) || !strings.Contains(err.Error(), "235") {
+		t.Fatalf("Add(236-byte name) = %v, want ErrInvalidMachine stating limit 235", err)
+	}
+	if got, err := r.List(); err != nil || len(got) != 1 || got[0].Name != fit {
+		t.Fatalf("List() = %+v, %v; want only the 235-byte machine", got, err)
+	}
+
+	existing := newRegistry(t)
+	writeFile(t, existing, "[machines."+tooLong+"]\nkind = \"ssh\"\ntarget = \"host\"\n")
+	if got, err := existing.List(); err != nil || len(got) != 1 || got[0].Name != tooLong {
+		t.Fatalf("List() with an existing 236-byte name = %+v, %v; want it still accepted", got, err)
+	}
+}

@@ -36,9 +36,10 @@ func lockSenders(path string) (*os.File, error) {
 	}
 }
 
-// pruneSenders drops from the senders file at path the ids of agents that are
-// unknown or archived. The caller holds the lock of f, that file. One rename
-// replaces it, so a kill or a full disk leaves the old file or the new one.
+// pruneSenders drops from the senders file at path the lines that are not a
+// valid Sender id, and the ids of agents that are unknown or archived. The
+// caller holds the lock of f, that file. One rename replaces it, so a kill or
+// a full disk leaves the old file or the new one.
 func pruneSenders(f *os.File, path string, st *store.Store) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -49,13 +50,18 @@ func pruneSenders(f *os.File, path string, st *store.Store) error {
 	}
 	var kept strings.Builder
 	for line := range strings.SplitAfterSeq(string(data), "\n") {
-		// What cannot be told to be a Sender to drop stays.
 		id, whole := strings.CutSuffix(line, "\n")
 		id = strings.TrimSuffix(id, "\r")
-		if whole && addr.ValidID(id) {
-			if unarchived, err := st.Unarchived(id); err == nil && !unarchived {
-				continue
-			}
+		if !addr.ValidID(id) {
+			continue
+		}
+		// A valid unterminated tail cannot be told to be a Sender to drop.
+		if !whole {
+			kept.WriteString(line)
+			continue
+		}
+		if unarchived, err := st.Unarchived(id); err == nil && !unarchived {
+			continue
 		}
 		kept.WriteString(line)
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -201,6 +202,38 @@ func TestResolveAcceptsUniqueSuffixAndFullID(t *testing.T) {
 	}
 	if _, err := s.Resolve("sub-1", ""); !errors.Is(err, ErrUnknownID) {
 		t.Errorf("Resolve(empty) error = %v, want ErrUnknownID", err)
+	}
+}
+
+func TestOpenSyncsCreatedStatePathParents(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".local", "state", "recado")
+	original := syncDirEntry
+	t.Cleanup(func() { syncDirEntry = original })
+	var synced []string
+	syncDirEntry = func(dir string) error {
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			return err
+		}
+		synced = append(synced, filepath.ToSlash(rel))
+		return nil
+	}
+	st, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Root() != root {
+		t.Fatalf("Open root = %q, want %q", st.Root(), root)
+	}
+	if want := []string{"../../..", "../..", ".."}; !slices.Equal(synced, want) {
+		t.Fatalf("creating the state path synced %q, want %q", synced, want)
+	}
+	synced = nil
+	if _, err := Open(root); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 0 {
+		t.Fatalf("reopening an existing state path synced %q, want nothing", synced)
 	}
 }
 

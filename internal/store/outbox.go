@@ -2,6 +2,8 @@ package store
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -9,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/vieitesss/recado/internal/envelope"
 )
@@ -111,12 +115,13 @@ func (s *Store) ReadOutbox(after int64, names []string) (OutboxBatch, error) {
 		}
 		start := batch.End
 		batch.End += int64(len(line))
-		env, err := envelope.Decode(line)
-		if err != nil {
-			return failed, fmt.Errorf("outbox at %d: %w", start, err)
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
 		}
-		if !env.To.Upstream {
-			return failed, fmt.Errorf("invalid outbox recipient %q", env.To)
+		env, err := decodeOutboxRecord(line)
+		if err != nil {
+			s.warnDamaged(f, start, err)
+			continue
 		}
 		if !slices.Contains(names, env.To.Machine) {
 			if batch.Others == nil {
@@ -130,42 +135,171 @@ func (s *Store) ReadOutbox(after int64, names []string) (OutboxBatch, error) {
 	}
 }
 
+func decodeOutboxRecord(line []byte) (envelope.Envelope, error) {
+	env, err := envelope.Decode(line)
+	if err != nil {
+		return envelope.Envelope{}, err
+	}
+	if !env.To.Upstream {
+		return envelope.Envelope{}, fmt.Errorf("invalid outbox recipient %q", env.To)
+	}
+	return env, nil
+}
+
+func (s *Store) warnDamaged(f *os.File, offset int64, cause error) {
+	if s.Warn == nil {
+		return
+	}
+	line, err := lineNumberAt(f, offset)
+	if err != nil {
+		line = 0
+	}
+	fmt.Fprintf(s.Warn, "warning: outbox.jsonl line %d at byte %d: skipping damaged record: %v\n", line, offset, cause)
+}
+
+func lineNumberAt(f *os.File, offset int64) (int, error) {
+	n := 1
+	buf := make([]byte, 32<<10)
+	for at := int64(0); at < offset; {
+		want := int64(len(buf))
+		if left := offset - at; left < want {
+			want = left
+		}
+		got, err := f.ReadAt(buf[:want], at)
+		if got > 0 {
+			n += bytes.Count(buf[:got], []byte{'\n'})
+			at += int64(got)
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if got == 0 {
+			break
+		}
+	}
+	return n, nil
+}
+
+// outboxMtimeWindow is how recent an outbox mtime may be before stat evidence
+// is trusted on its own. Coarse filesystem timestamps can give a same-size
+// rewrite the same mtime, so within this window the cached bytes are checked.
+const outboxMtimeWindow = 2 * time.Second
+
+// outboxIDCache remembers the first readable record's id and the bytes through
+// it, so idle polls do not reread the outbox. old records that the mtime was
+// already outside outboxMtimeWindow when this evidence was cached.
+type outboxIDCache struct {
+	mu   sync.Mutex
+	info os.FileInfo
+	id   string
+	hash [32]byte
+	len  int64
+	old  bool
+}
+
+func (s *Store) outboxNow() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
 // cachedOutboxID returns the outbox id for f, reusing the last decoded id
-// while the outbox file is unchanged. An idle poll only stats the file.
+// while the outbox stat evidence is unchanged and its mtime was already old
+// enough when that evidence was cached that a later write could not share it.
+// Otherwise it compares the cached bytes through the first readable record,
+// and once the window has passed that checked evidence counts as old.
 func (s *Store) cachedOutboxID(f *os.File, info os.FileInfo) (string, error) {
-	s.outboxMu.Lock()
-	defer s.outboxMu.Unlock()
-	if s.outboxCachedInfo != nil && os.SameFile(s.outboxCachedInfo, info) &&
-		s.outboxCachedInfo.Size() == info.Size() &&
-		s.outboxCachedInfo.ModTime().Equal(info.ModTime()) {
-		return s.outboxCachedID, nil
+	return s.outboxCache.lookup(f, info, s.outboxNow(), s.outboxRead, s.outboxBytes)
+}
+
+func (c *outboxIDCache) lookup(f *os.File, info os.FileInfo, now time.Time, read func(), bytesRead func(int64)) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.info != nil &&
+		os.SameFile(c.info, info) &&
+		c.info.Size() == info.Size() &&
+		c.info.ModTime().Equal(info.ModTime()) {
+		if c.old {
+			return c.id, nil
+		}
+		sum, n, err := hashPrefix(f, c.len)
+		if err != nil {
+			return "", err
+		}
+		if bytesRead != nil {
+			bytesRead(n)
+		}
+		if n == c.len && sum == c.hash {
+			if now.Sub(info.ModTime()) >= outboxMtimeWindow {
+				c.old = true
+			}
+			return c.id, nil
+		}
 	}
-	if s.outboxRead != nil {
-		s.outboxRead()
+	if read != nil {
+		read()
 	}
-	id, err := outboxID(f)
+	id, n, sum, err := outboxScan(f)
 	if err != nil {
 		return "", err
 	}
-	s.outboxCachedInfo = info
-	s.outboxCachedID = id
+	if bytesRead != nil {
+		bytesRead(n)
+	}
+	c.info = info
+	c.id = id
+	c.hash = sum
+	c.len = n
+	c.old = now.Sub(info.ModTime()) >= outboxMtimeWindow
 	return id, nil
 }
 
-// outboxID names the outbox in f: the envelope id of its first complete record,
-// whichever name that record is for. It is empty when there is none; reading a
-// damaged record from the start fails anyway.
-func outboxID(f *os.File) (string, error) {
-	line, err := bufio.NewReader(io.NewSectionReader(f, 0, math.MaxInt64)).ReadBytes('\n')
-	if errors.Is(err, io.EOF) {
-		return "", nil
+func hashPrefix(f *os.File, n int64) ([32]byte, int64, error) {
+	h := sha256.New()
+	var got int64
+	if n > 0 {
+		copied, err := io.Copy(h, io.NewSectionReader(f, 0, n))
+		if err != nil {
+			return [32]byte{}, 0, err
+		}
+		got = copied
 	}
-	if err != nil {
-		return "", err
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum, got, nil
+}
+
+// outboxScan names the outbox in f: the envelope id of its first readable
+// complete record, whichever name that record is for. It also fingerprints the
+// bytes through that record, so unchanged polls need no decode. A file with no
+// readable record has an empty id and is fingerprinted through its end.
+func outboxScan(f *os.File) (id string, n int64, sum [32]byte, err error) {
+	h := sha256.New()
+	r := bufio.NewReader(io.NewSectionReader(f, 0, math.MaxInt64))
+	for {
+		line, rerr := r.ReadBytes('\n')
+		if errors.Is(rerr, io.EOF) {
+			if len(line) > 0 {
+				h.Write(line)
+				n += int64(len(line))
+			}
+			copy(sum[:], h.Sum(nil))
+			return "", n, sum, nil
+		}
+		if rerr != nil {
+			return "", 0, [32]byte{}, rerr
+		}
+		h.Write(line)
+		n += int64(len(line))
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		env, derr := decodeOutboxRecord(line)
+		if derr != nil {
+			continue
+		}
+		copy(sum[:], h.Sum(nil))
+		return env.ID, n, sum, nil
 	}
-	env, err := envelope.Decode(line)
-	if err != nil {
-		return "", nil
-	}
-	return env.ID, nil
 }

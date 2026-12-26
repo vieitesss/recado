@@ -21,12 +21,20 @@ type Identity struct {
 	// this process's parent and the real process table.
 	start     int
 	processes func() map[int]process
+	// KnownAgent, when set, reports whether an agent id has a registry entry.
+	// A CODEX_THREAD_ID naming one wins over RECADO_ADDR in Whoami.
+	KnownAgent func(id string) bool
 }
 
 // Whoami returns the Address the invocation runs as for whoami, send and ask.
 func (i Identity) Whoami() (addr.Address, error) {
 	marker := EnvHarness(i.Env)
 	if marker == "" {
+		if _, hasAddr := lookupEnv(i.Env, "RECADO_ADDR"); hasAddr {
+			if id, ok := i.knownCodexThread(); ok {
+				return addr.Local(id), nil
+			}
+		}
 		pair, ok, err := i.launcherAddr()
 		if err != nil {
 			return addr.Address{}, err
@@ -271,6 +279,25 @@ func (i Identity) chainTable() map[int]process {
 		return i.processes()
 	}
 	return processTable()
+}
+
+// knownCodexThread returns the agent id of the Codex thread in this
+// environment, when the registry knows that agent. The thread names the
+// innermost Codex even though RECADO_ADDR may still name the outer session
+// that launched it, so a known entry here wins over that address.
+func (i Identity) knownCodexThread() (string, bool) {
+	if i.KnownAgent == nil {
+		return "", false
+	}
+	thread, ok := lookupEnv(i.Env, "CODEX_THREAD_ID")
+	if !ok {
+		return "", false
+	}
+	id := shortSessionID(strings.ToLower(strings.TrimSpace(thread)), idTail)
+	if !addr.ValidID(id) || !i.KnownAgent(id) {
+		return "", false
+	}
+	return id, true
 }
 
 // hasCodexSessionEnv reports whether a shell inherited Codex's session

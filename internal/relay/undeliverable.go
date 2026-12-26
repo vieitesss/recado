@@ -9,6 +9,7 @@ import (
 	"io"
 	"iter"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,7 +45,7 @@ func openFailureStore(path string, log io.Writer, now time.Time) (*failureStore,
 	s := &failureStore{path: path, first: first}
 	if corrupt != nil {
 		if log != nil {
-			fmt.Fprintf(log, "%s: relay first-failure state %s: %v; treating as empty\n", now.UTC().Format(time.RFC3339), path, corrupt)
+			fmt.Fprintf(log, "%s: relay first-failure state %s: %v; treating as empty\n", formatTime(now), path, corrupt)
 		}
 		if err := s.save(); err != nil {
 			return nil, fmt.Errorf("reset relay first-failure state: %w", err)
@@ -135,7 +136,7 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, bas
 	}
 	dealt.add(env.ID, base+".undeliverable")
 	if appended && env.Kind != envelope.KindUndeliverable {
-		notice, err := undeliverableNotice(env, machine, cause, now)
+		notice, err := undeliverableNotice(env, machine, noticeReason(env, cause), now)
 		if err == nil {
 			_, _ = svc.Deliver(notice)
 		}
@@ -146,13 +147,82 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, bas
 	return nil
 }
 
-func undeliverableNotice(env envelope.Envelope, machine string, cause error, now time.Time) (envelope.Envelope, error) {
-	reason := cause.Error()
-	if errors.Is(cause, store.ErrAmbiguousName) {
-		// The cause lists local agents and their directories, which are not the
-		// other machine's to know. The Relay's own record keeps them.
-		reason = fmt.Sprintf("%v %q: it matches more than one agent; send to the agent's full id", store.ErrAmbiguousName, env.To.Agent)
+// deliverRecordedNotice sends the notice of a message that is recorded
+// undeliverable but still listed as failing: a Relay killed between the two
+// leaves that state, and the message is then skipped on replay. Sending the
+// notice twice is accepted; never sending it is not.
+func deliverRecordedNotice(svc *deliver.Service, failures *failureStore, machine, base string, env envelope.Envelope, now time.Time) error {
+	if env.Kind == envelope.KindUndeliverable {
+		return nil
 	}
+	if _, ok := failures.first[env.ID]; !ok {
+		return nil
+	}
+	rec, found, err := findUndeliverable(base+".undeliverable", env.ID)
+	if err != nil || !found {
+		return err
+	}
+	notice, err := undeliverableNotice(env, machine, recordedNoticeReason(env, rec.Reason), now)
+	if err == nil {
+		_, _ = svc.Deliver(notice)
+	}
+	return nil
+}
+
+func findUndeliverable(path, id string) (undeliverableRecord, bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return undeliverableRecord{}, false, nil
+	}
+	if err != nil {
+		return undeliverableRecord{}, false, err
+	}
+	for rec, err := range undeliverableRecords(bytes.NewReader(data)) {
+		if err != nil {
+			continue
+		}
+		if rec.Envelope.ID == id {
+			return rec, true, nil
+		}
+	}
+	return undeliverableRecord{}, false, nil
+}
+
+func noticeReason(env envelope.Envelope, cause error) string {
+	if errors.Is(cause, store.ErrAmbiguousName) {
+		return ambiguousNoticeReason(env)
+	}
+	var damaged *store.DamagedError
+	if errors.As(cause, &damaged) {
+		return damagedNoticeReason(env)
+	}
+	return cause.Error()
+}
+
+func recordedNoticeReason(env envelope.Envelope, reason string) string {
+	switch {
+	case strings.HasPrefix(reason, store.ErrAmbiguousName.Error()):
+		return ambiguousNoticeReason(env)
+	case strings.HasPrefix(reason, "damaged registry entry:"):
+		return damagedNoticeReason(env)
+	default:
+		return reason
+	}
+}
+
+func ambiguousNoticeReason(env envelope.Envelope) string {
+	// The cause lists local agents and their directories, which are not the
+	// other machine's to know. The Relay's own record keeps them.
+	return fmt.Sprintf("%v %q: it matches more than one agent; send to the agent's full id", store.ErrAmbiguousName, env.To.Agent)
+}
+
+func damagedNoticeReason(env envelope.Envelope) string {
+	// The cause names the local registry file, which is not the other
+	// machine's to know. The Relay's own record keeps it.
+	return fmt.Sprintf("the registry entry for agent %q is damaged", env.To.Agent)
+}
+
+func undeliverableNotice(env envelope.Envelope, machine, reason string, now time.Time) (envelope.Envelope, error) {
 	body := fmt.Sprintf("Message %s to %s is undeliverable: %s", env.ID, env.To, reason)
 	notice, err := envelope.New(
 		addr.Local(env.To.Agent),

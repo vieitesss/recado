@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -102,6 +103,45 @@ func TestPiPushFailsInsteadOfDropping(t *testing.T) {
 	}
 }
 
+// Push must give up when the shim accepts the connection but never
+// acknowledges the line, within the package's Pi timeout.
+func TestPiPushGivesUpWhenTheShimNeverAnswers(t *testing.T) {
+	sock := filepath.Join(socketDir(t), "silent.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		_ = ln.Close()
+	})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = bufio.NewReader(conn).ReadString('\n')
+		<-release
+	}()
+
+	const wantTimeout = 2 * time.Second
+	if piTimeout != wantTimeout {
+		t.Fatalf("piTimeout = %s, want %s", piTimeout, wantTimeout)
+	}
+	start := time.Now()
+	agent := store.Agent{ID: "worker", Harness: "pi", Endpoint: sock}
+	err = (&Pi{}).Push(agent, Outgoing{Text: "hi"})
+	took := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "did not acknowledge") {
+		t.Fatalf("Push to a silent shim = %v, want the acknowledgement timeout", err)
+	}
+	if took < wantTimeout/2 || took > wantTimeout+2*time.Second {
+		t.Errorf("Push gave up after %s, want near %s", took, wantTimeout)
+	}
+}
+
 func TestDefaultRegistersPi(t *testing.T) {
 	h, ok := Default().Lookup("pi")
 	if !ok {
@@ -114,9 +154,9 @@ func TestDefaultRegistersPi(t *testing.T) {
 
 func TestPiShims(t *testing.T) {
 	home := t.TempDir()
-	shims := (&Pi{Home: home}).Shims()
-	if len(shims) != 1 {
-		t.Fatalf("Shims = %d files, want the one extension", len(shims))
+	shims, err := (&Pi{Home: home}).Shims()
+	if err != nil || len(shims) != 1 {
+		t.Fatalf("Shims = %d files, %v; want the one extension", len(shims), err)
 	}
 	shim := shims[0]
 	want := filepath.Join(home, ".pi", "agent", "extensions", "recado.ts")
@@ -139,6 +179,13 @@ func TestPiShims(t *testing.T) {
 		if !strings.Contains(text, wantPart) {
 			t.Errorf("the extension does not mention %q", wantPart)
 		}
+	}
+}
+
+func TestPiShimsReportNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	if shims, err := (&Pi{}).Shims(); err == nil || len(shims) != 0 {
+		t.Fatalf("Shims() = %d files, %v; want the missing-home error", len(shims), err)
 	}
 }
 
@@ -177,7 +224,11 @@ func TestPiCheck(t *testing.T) {
 			t.Fatalf("Check with no extension = %v, want an install hint", err)
 		}
 
-		shim := pi.Shims()[0]
+		shims, err := pi.Shims()
+		if err != nil || len(shims) != 1 {
+			t.Fatalf("Shims = %d files, %v; want one extension", len(shims), err)
+		}
+		shim := shims[0]
 		if err := os.MkdirAll(filepath.Dir(shim.Path), 0o755); err != nil {
 			t.Fatal(err)
 		}

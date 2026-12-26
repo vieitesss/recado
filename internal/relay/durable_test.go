@@ -125,6 +125,24 @@ func TestPullSyncsTheMailboxThatHoldsASkippedMessage(t *testing.T) {
 	}
 }
 
+// One sync puts the whole mailbox on disk, so a replay of many messages from
+// it does not need to sync it again for each one.
+func TestPullSyncsASkippedMailboxOnceForManyMessages(t *testing.T) {
+	rig, _ := bossRig(t)
+	for _, body := range []string{"one", "two", "three"} {
+		appendStreamMessageTo(t, rig.remote, "host", "boss", body)
+	}
+	rig.settle(t, t0)
+	rig.forgetCursor(t)
+
+	got := rig.watchSyncs(t, "")
+	rig.settle(t, t0)
+	got.before(t, rig.inbox(bossID))
+	if bodies := rig.bodies(t, bossID); !slices.Equal(bodies, []string{"one", "two", "three"}) {
+		t.Fatalf("mailbox = %q after the replay, want the three messages", bodies)
+	}
+}
+
 // A message the relay could not store is stored after all when an earlier copy
 // is in the mailbox, but that copy may not be on disk: the retry skips it, and
 // has to sync it.

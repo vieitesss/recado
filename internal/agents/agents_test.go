@@ -149,6 +149,27 @@ func TestListLooksUpTheSessionOfABlock(t *testing.T) {
 	}
 }
 
+func TestListWithoutGoneDoesNotRunRexForGoneRecordedSession(t *testing.T) {
+	st := hermetic(t)
+	register(t, st, store.Agent{ID: "gone", Harness: "fake", PID: deadPID, RexSession: "session:abc"})
+	called := false
+	l := agents.Lister{Rex: func(...string) ([]byte, error) {
+		called = true
+		return nil, nil
+	}}
+
+	listed, _, err := l.List("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Error("List ran rex for a gone entry it does not show")
+	}
+	if len(listed) != 0 {
+		t.Errorf("List = %+v, want no live agents", listed)
+	}
+}
+
 func TestListShowsGoneAgentsOnlyWhenAsked(t *testing.T) {
 	st := hermetic(t)
 	stubRex(t, rexAnswers)

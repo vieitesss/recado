@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	osExec "os/exec"
@@ -312,5 +313,18 @@ func TestDirectSendToUpstream(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(a.Root, "outbox.jsonl"))
 	if err != nil || !strings.Contains(string(data), `"body":"hi"`) {
 		t.Fatalf("outbox = %s, %v", data, err)
+	}
+}
+
+func TestMachineAddRefusesAnOverlongNameAsUsage(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	a, _ := newTestApp(t, false)
+	a.Machines = nil
+	fit := strings.Repeat("m", 235)
+	mustExec(t, a, "", "machine", "add", fit, "ssh", "host")
+	tooLong := strings.Repeat("m", 236)
+	_, err := exec(t, a, "", "machine", "add", tooLong, "ssh", "host")
+	if exitCode(err) != 2 || !errors.Is(err, machine.ErrInvalidMachine) || !strings.Contains(err.Error(), "235") {
+		t.Fatalf("machine add with 236-byte name: exit %d: %v; want usage error stating limit 235", exitCode(err), err)
 	}
 }

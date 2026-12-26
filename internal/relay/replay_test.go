@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -76,14 +78,19 @@ func pushCount(t *testing.T, fake *harness.Fake) int {
 // notice or waiting failure behind.
 func nothingRepeated(t *testing.T, rig *pullRig, fake *harness.Fake, pushes, records int) {
 	t.Helper()
+	nothingWithNotices(t, rig, fake, pushes, records, records)
+}
+
+func nothingWithNotices(t *testing.T, rig *pullRig, fake *harness.Fake, pushes, records, notices int) {
+	t.Helper()
 	if got := pushCount(t, fake); got != pushes {
 		t.Errorf("%d pushes after the replay, want %d", got, pushes)
 	}
 	if got := rig.records(t); len(got) != records {
 		t.Errorf("%d undeliverable records after the replay, want %d: %+v", len(got), records, got)
 	}
-	if got := rig.notices(t); len(got) != records {
-		t.Errorf("%d notices after the replay, want %d: %+v", len(got), records, got)
+	if got := rig.notices(t); len(got) != notices {
+		t.Errorf("%d notices after the replay, want %d: %+v", len(got), notices, got)
 	}
 	failing, _, err := readFailures(rig.base + ".undeliverable-state")
 	if err != nil || len(failing) != 0 {
@@ -331,5 +338,143 @@ func TestPullSkipsAMessageRecordedByAPullThatThenFailed(t *testing.T) {
 	if got := rig.bodies(t, "d4444444"); len(got) != 0 {
 		t.Fatalf("ghost got %q, want nothing already recorded", got)
 	}
-	nothingRepeated(t, rig, fake, pushes, 1)
+	// The earlier pull sent the notice before it failed to clear the failure.
+	// Nothing records that it was sent, so the replay sends it once more.
+	nothingWithNotices(t, rig, fake, pushes, 1, 2)
+}
+
+func TestPullSendsTheNoticeOfAMessageLeftRecordedAndFailing(t *testing.T) {
+	rig, _ := bossRig(t)
+	lost := appendStreamMessageTo(t, rig.remote, "host", "ghost", "lost")
+	if _, err := rig.pull(t, t0); err == nil {
+		t.Fatal("pull = nil, want the grace period")
+	}
+	// A Relay killed after recording the message undeliverable and before
+	// sending its notice leaves the record and the first failure behind.
+	rec := undeliverableRecord{Envelope: lost, Reason: "unknown agent", Time: envelope.FormatTime(t0.Add(undeliverableGrace))}
+	if _, err := appendUndeliverable(rig.local, rig.base+".undeliverable", rec); err != nil {
+		t.Fatal(err)
+	}
+	rig.newRelay()
+	rig.cursor = 0
+
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("pull done=%v err=%v, want caught up", done, err)
+	}
+	notices := rig.notices(t)
+	if len(notices) != 1 || notices[0].Kind != envelope.KindUndeliverable || !strings.Contains(notices[0].Body, "unknown agent") {
+		t.Fatalf("notices = %+v, want one undeliverable notice", notices)
+	}
+	if failing, _, err := readFailures(rig.base + ".undeliverable-state"); err != nil || len(failing) != 0 {
+		t.Fatalf("still failing after the recovered notice: %v, %v", failing, err)
+	}
+}
+
+func TestPullReplayAfterACrashNoticeHidesRecordedLocalPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, rig *pullRig) (envelope.Envelope, string, []string, string)
+	}{
+		{
+			name: "ambiguous name",
+			setup: func(t *testing.T, rig *pullRig) (envelope.Envelope, string, []string, string) {
+				ambiguousReviewers(t, rig.local)
+				lost := appendStreamMessageTo(t, rig.remote, "host", "reviewer", "lost")
+				if _, err := rig.pull(t, t0); err == nil {
+					t.Fatal("pull = nil, want the grace period")
+				}
+				_, cause := rig.local.ResolveRecipient("reviewer")
+				if cause == nil {
+					t.Fatal("reviewer resolved, want ambiguity")
+				}
+				reason := cause.Error()
+				secrets := []string{"reviewer-one", "reviewer-two", "/work/reviewer-one-dir", "/work/reviewer-two-dir"}
+				for _, secret := range secrets {
+					if !strings.Contains(reason, secret) {
+						t.Fatalf("reason %q does not carry %q", reason, secret)
+					}
+				}
+				return lost, reason, secrets, "matches more than one agent"
+			},
+		},
+		{
+			name: "damaged registry entry",
+			setup: func(t *testing.T, rig *pullRig) (envelope.Envelope, string, []string, string) {
+				damaged := filepath.Join(rig.local.Root(), "agents", "broken-77.json")
+				if err := os.WriteFile(damaged, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				lost := appendStreamMessageTo(t, rig.remote, "host", "broken-77", "lost")
+				if _, err := rig.pull(t, t0); err == nil {
+					t.Fatal("pull = nil, want the grace period")
+				}
+				_, cause := rig.local.ResolveRecipient("broken-77")
+				if cause == nil {
+					t.Fatal("broken-77 resolved, want a damaged entry")
+				}
+				reason := "damaged registry entry: " + cause.Error()
+				secrets := []string{"agents/", "broken-77.json"}
+				for _, secret := range secrets {
+					if !strings.Contains(reason, secret) {
+						t.Fatalf("reason %q does not carry %q", reason, secret)
+					}
+				}
+				return lost, reason, secrets, "the registry entry for agent"
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, _ := bossRig(t)
+			lost, reason, secrets, visible := tc.setup(t, rig)
+			rec := undeliverableRecord{Envelope: lost, Reason: reason, Time: envelope.FormatTime(t0.Add(undeliverableGrace))}
+			if _, err := appendUndeliverable(rig.local, rig.base+".undeliverable", rec); err != nil {
+				t.Fatal(err)
+			}
+			rig.newRelay()
+			rig.cursor = 0
+
+			if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+				t.Fatalf("pull done=%v err=%v, want caught up", done, err)
+			}
+			notices := rig.notices(t)
+			if len(notices) != 1 || notices[0].Kind != envelope.KindUndeliverable || !strings.Contains(notices[0].Body, visible) {
+				t.Fatalf("notices = %+v, want one undeliverable notice with %q", notices, visible)
+			}
+			for _, secret := range secrets {
+				if strings.Contains(notices[0].Body, secret) {
+					t.Fatalf("notice tells the other machine %q: %s", secret, notices[0].Body)
+				}
+			}
+		})
+	}
+}
+
+func TestPullReplayAfterTheOutboxIDChangesSkipsWhatItDelivered(t *testing.T) {
+	rig, fake := bossRig(t)
+	appendStreamMessageTo(t, rig.remote, "host", "boss", "first")
+	rig.settle(t, t0)
+	path := filepath.Join(rig.remote.Root(), "outbox.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[0] = '!'
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second := appendStreamMessageTo(t, rig.remote, "host", "boss", "second")
+	rig.newRelay()
+
+	if done, err := rig.pull(t, t0.Add(time.Hour)); !errors.Is(err, store.ErrOutboxReset) {
+		t.Fatalf("pull after the id changed done=%v err=%v, want a reset", done, err)
+	}
+	rig.settle(t, t0.Add(2*time.Hour))
+
+	if got := rig.bodies(t, bossID); !slices.Equal(got, []string{"first", "second"}) {
+		t.Fatalf("boss got %q, want both messages once", got)
+	}
+	if _, id := rig.saved(t); id != second.ID {
+		t.Fatalf("saved outbox id = %q, want %q", id, second.ID)
+	}
+	nothingRepeated(t, rig, fake, 2, 0)
 }

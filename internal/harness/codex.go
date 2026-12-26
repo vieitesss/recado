@@ -75,7 +75,7 @@ func (c *Codex) FailOpen() bool { return true }
 
 // Shims is empty: Codex is installed by merging hook entries into its hooks
 // file. See HookSettings.
-func (c *Codex) Shims() []Shim { return nil }
+func (c *Codex) Shims() ([]Shim, error) { return nil, nil }
 
 // HookSettings is the hook configuration `recado skill setup` merges into
 // $CODEX_HOME/hooks.json, beside whatever the user wrote there.

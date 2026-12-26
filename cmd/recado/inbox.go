@@ -33,11 +33,11 @@ of recado's delivery path: recovery and debugging, never the normal path.
 --peek lists them without claiming; --all also lists messages already read.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, args []string) error {
-			st, err := a.store()
+			target, err := a.target(as)
 			if err != nil {
 				return err
 			}
-			target, err := a.target(as)
+			st, err := a.store()
 			if err != nil {
 				return err
 			}
@@ -138,7 +138,7 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 			if state != "" && !store.AgentState(state).Valid() {
 				return usagef("unknown --state %q: want busy, asking or idle", state)
 			}
-			lister := agents.Lister{Root: a.Root, Machines: a.Machines, Rex: a.rex}
+			lister := agents.Lister{Root: a.Root, Machines: a.Machines, Rex: a.rex, Stderr: cmd.ErrOrStderr()}
 			list, damaged, err := lister.List(machine, all)
 			if err != nil {
 				return err
@@ -163,7 +163,7 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 					Agents []agents.Agent `json:"agents"`
 				}{matching})
 			}
-			return printAgents(cmd.OutOrStdout(), matching, machine == "" || machine == addr.LocalMachine)
+			return printAgents(cmd.OutOrStdout(), matching, addr.IsLocalMachine(machine))
 		}),
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "also list agents whose session is gone")

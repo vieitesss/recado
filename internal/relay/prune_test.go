@@ -78,6 +78,31 @@ func TestRelayPrunesUnknownAndArchivedSendersWhenItStarts(t *testing.T) {
 	}
 }
 
+func TestRelaySkipsInvalidSenderLinesAndKeepsTheLiveSenderAfterThem(t *testing.T) {
+	rig := newLogRig(t, `rm "$root/agents/live.json"; echo '{"offset":0,"caught_up":true}'`)
+	registerPID(t, rig.st, "live", os.Getpid())
+	senders := "\nbad/id\nnul\x00\nlive\n"
+	if err := os.WriteFile(rig.base+".senders", []byte(senders), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(rig.dir, "tries")); err != nil {
+		t.Fatalf("the relay did not pull past the invalid lines: %v", err)
+	}
+	if got, want := rig.senders(t), "live\n"; got != want {
+		t.Fatalf("senders = %q, want %q", got, want)
+	}
+	log := rig.read(t)
+	for _, id := range []string{"", "bad/id", "nul\x00"} {
+		msg := fmt.Sprintf("skipping invalid sender %q", id)
+		if got := strings.Count(log, msg); got != 1 {
+			t.Errorf("log has %d %q entries, want 1:\n%s", got, msg, log)
+		}
+	}
+}
+
 // The Senders that are pruned still count as having been recorded.
 func TestRelayWithOnlyPrunedSendersExitsBeforeItPulls(t *testing.T) {
 	rig := newLogRig(t, `echo '{"offset":0,"caught_up":true}'`)
