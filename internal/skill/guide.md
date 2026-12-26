@@ -54,7 +54,9 @@ recado reply 7k2q "Reuse the session helper."
   one, a message sent while you are idle waits unseen.
 - In Codex, hooks installed by `recado skill setup` do not run until the user
   trusts them once on startup or in `/hooks`. Until trusted, Codex skips them
-  and the session cannot receive messages.
+  and the session cannot receive messages. When recado adds a hook (as this
+  version adds `SessionEnd`), rerun `recado skill setup` and trust the new
+  hook once.
 - Send and forget. Exit 0 means the message is stored and recado owns its
   delivery: carry on with your work. Do not poll, wait for, or check delivery.
 - A `gone` note means nobody is reading yet; do not keep sending to it.
