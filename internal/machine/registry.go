@@ -262,13 +262,14 @@ func (r *Registry) SelfID() (string, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		data = append(data, '\n')
-	}
+	nl := lineEnding(data)
 	if len(data) > 0 {
-		data = append(data, '\n')
+		if data[len(data)-1] != '\n' {
+			data = append(data, nl...)
+		}
+		data = append(data, nl...)
 	}
-	data = append(data, fmt.Appendf(nil, "[self]\nid = %s\n", strconv.Quote(id))...)
+	data = append(data, fmt.Appendf(nil, "[self]%sid = %s%s", nl, strconv.Quote(id), nl)...)
 	if err := r.write(data); err != nil {
 		return "", err
 	}
@@ -320,14 +321,15 @@ func (r *Registry) Add(name, kind, target string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	nl := lineEnding(data)
 	if len(data) > 0 && data[len(data)-1] != '\n' {
-		data = append(data, '\n')
+		data = append(data, nl...)
 	}
 	key := name
 	if strings.Contains(name, ".") {
 		key = strconv.Quote(name)
 	}
-	data = append(data, fmt.Appendf(nil, "\n[machines.%s]\nkind = %s\ntarget = %s\n", key, strconv.Quote(kind), strconv.Quote(target))...)
+	data = append(data, fmt.Appendf(nil, "%s[machines.%s]%skind = %s%starget = %s%s", nl, key, nl, strconv.Quote(kind), nl, strconv.Quote(target), nl)...)
 	return r.write(data)
 }
 
@@ -369,6 +371,20 @@ func (r *Registry) Remove(name string) error {
 		text = "\ufeff" + text
 	}
 	return r.write([]byte(text))
+}
+
+// lineEnding is the newline style of the first line in data, or a plain
+// newline when there is none yet.
+func lineEnding(data []byte) string {
+	for i, b := range data {
+		if b == '\n' {
+			if i > 0 && data[i-1] == '\r' {
+				return "\r\n"
+			}
+			return "\n"
+		}
+	}
+	return "\n"
 }
 
 // lock uses a stable file because writing the registry replaces the TOML inode.
