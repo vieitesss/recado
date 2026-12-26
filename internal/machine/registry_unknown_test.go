@@ -252,8 +252,29 @@ func TestMachinesDefinedUnderTheMachinesTableAreRefused(t *testing.T) {
 	}
 }
 
+func TestInlineMachineKeyEndsAtLineBreak(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file string
+		line int
+	}{
+		"kind":   {"[machines]\nbox = {\nkind\n= \"ssh\"\n}\n", 2},
+		"target": {"[machines]\nbox = {\ntarget\n= \"h\"\n}\n", 2},
+		"CRLF":   {"[machines]\r\nbox = {\r\nkind\r\n= \"ssh\"\r\n}\r\n", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRegistry(t)
+			writeFile(t, r, tc.file)
+			want := fmt.Sprintf("%s:%d: ", r.Path, tc.line)
+			if got, err := r.List(); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("List() = %+v, %v; want error prefix %q", got, err, want)
+			}
+			assertFile(t, r, tc.file)
+		})
+	}
+}
+
 func TestInlineSettingsUnderMachinesAreUnknown(t *testing.T) {
-	const file = "[machines]\nlimits = { retry = 3, nested = { kind = \"ssh\" } }\n"
+	const file = "[machines]\nlimits = { retry = 3, nested = { kind = \"ssh\" } }\nother = {\nretry\n= 3\n}\n"
 	r := newRegistry(t)
 	writeFile(t, r, file)
 	assertList(t, r, []Machine{})
