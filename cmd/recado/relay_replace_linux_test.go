@@ -359,7 +359,12 @@ func TestEnrollDoesNotThawRelayALivingSetupHolds(t *testing.T) {
 	if err := syscall.Close(dup); err != nil {
 		t.Fatal(err)
 	}
-	b.waitFor("the relay to go on", func() bool { return !processStopped(old.Process.Pid) })
+	b.waitFor("the relay to go on", func() bool {
+		if err := r.Enroll("rpi", "manager"); err != nil {
+			t.Fatal(err)
+		}
+		return !processStopped(old.Process.Pid)
+	})
 }
 
 // A living setup's freeze lock keeps another setup from thawing its Relay.
