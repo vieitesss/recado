@@ -95,3 +95,45 @@ func TestRegisteredMatchesAddressSuffixOnlyAfterSlash(t *testing.T) {
 		})
 	}
 }
+
+func TestCompletedAfterFiltersBySenderAndAnchor(t *testing.T) {
+	t.Setenv("RECADO_INBOX_JSON", `{"messages":[
+		{"short":"old1","envelope":{"from":"recado://local/sub","kind":"complete","meta":{"report":"/r"}}},
+		{"short":"msg1","envelope":{"from":"recado://local/sub","kind":"message","meta":{}}},
+		{"short":"old2","envelope":{"from":"recado://local/sub","kind":"complete","meta":{"report":"/r"}}},
+		{"short":"other3","envelope":{"from":"recado://local/other","kind":"complete","meta":{"report":"/r"}}},
+		{"short":"later3","envelope":{"from":"recado://local/sub","kind":"complete","meta":{"report":"/r"}}}
+	]}`)
+	installRecadoStub(t, `printf '%s\n' "$RECADO_INBOX_JSON"`+"\n")
+	ctx := context.Background()
+
+	id, ok := recado.CompletedAfter(ctx, "recado://local/manager", "sub", "/r", "old2")
+	if !ok || id != "later3" {
+		t.Fatalf("CompletedAfter(old2) = %q, %v; want later3, true", id, ok)
+	}
+	if id, ok := recado.CompletedAfter(ctx, "recado://local/manager", "sub", "/r", "later3"); ok || id != "" {
+		t.Fatalf("CompletedAfter(later3) = %q, %v; want no later completion", id, ok)
+	}
+	if id, ok := recado.Completed(ctx, "recado://local/manager", "sub", "/r"); !ok || id != "later3" {
+		t.Fatalf("Completed = %q, %v; want later3, true", id, ok)
+	}
+	for _, tc := range []struct {
+		after string
+		want  bool
+	}{
+		{"old2", true},
+		{"old1", true},
+		{"later3", true},
+		{"msg1", false},
+		{"other3", false},
+		{"missing", false},
+	} {
+		known, err := recado.CompletionKnown(ctx, "recado://local/manager", "sub", "/r", tc.after)
+		if err != nil {
+			t.Fatalf("CompletionKnown(%s) error = %v", tc.after, err)
+		}
+		if known != tc.want {
+			t.Fatalf("CompletionKnown(%s) = %v, want %v", tc.after, known, tc.want)
+		}
+	}
+}

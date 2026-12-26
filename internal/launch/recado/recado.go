@@ -55,17 +55,19 @@ func WhoamiUpstream(ctx context.Context) (string, error) {
 	return upstream, nil
 }
 
+type inboxMessage struct {
+	Short    string `json:"short"`
+	Envelope struct {
+		From string `json:"from"`
+		Kind string `json:"kind"`
+		Meta struct {
+			Report string `json:"report"`
+		} `json:"meta"`
+	} `json:"envelope"`
+}
+
 type inboxResponse struct {
-	Messages []struct {
-		Short    string `json:"short"`
-		Envelope struct {
-			From string `json:"from"`
-			Kind string `json:"kind"`
-			Meta struct {
-				Report string `json:"report"`
-			} `json:"meta"`
-		} `json:"envelope"`
-	} `json:"messages"`
+	Messages []inboxMessage `json:"messages"`
 }
 
 type agentsResponse struct {
@@ -81,11 +83,51 @@ type agentsResponse struct {
 // message from name or referencing report without claiming messages, and
 // returns the latest match's short id.
 func Completed(ctx context.Context, caller, name, report string) (string, bool) {
-	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--all", "--as", inboxCaller(caller), "--json").Output()
-	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+	out, err := inboxOutput(ctx, caller)
+	if err != nil {
 		return "", false
 	}
 	return inboxComplete(out, name, report)
+}
+
+// CompletedAfter returns the latest completion for name after the completion
+// with short id after. It reports false until a later completion arrives.
+func CompletedAfter(ctx context.Context, caller, name, report, after string) (string, bool) {
+	out, err := inboxOutput(ctx, caller)
+	if err != nil {
+		return "", false
+	}
+	id, matched, found := inboxCompleteAfter(out, name, report, after)
+	if !found {
+		return "", false
+	}
+	return id, matched
+}
+
+// CompletionKnown reports whether after is a completion short id from name.
+func CompletionKnown(ctx context.Context, caller, name, report, after string) (bool, error) {
+	out, err := inboxOutput(ctx, caller)
+	if err != nil {
+		return false, err
+	}
+	_, _, found := inboxCompleteAfter(out, name, report, after)
+	return found, nil
+}
+
+func inboxOutput(ctx context.Context, caller string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, "recado", "inbox", "--peek", "--all", "--as", inboxCaller(caller), "--json").Output()
+	if err != nil {
+		detail := err.Error()
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(bytes.TrimSpace(exitErr.Stderr)) > 0 {
+			detail = util.FirstNonEmptyLine(string(exitErr.Stderr))
+		}
+		return nil, fmt.Errorf("recado inbox failed: %s", detail)
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return nil, errors.New("recado inbox returned no output")
+	}
+	return out, nil
 }
 
 func inboxCaller(caller string) string {
@@ -100,23 +142,53 @@ func inboxCaller(caller string) string {
 }
 
 func inboxComplete(raw []byte, name, report string) (string, bool) {
+	id, matched, _ := inboxCompleteAfter(raw, name, report, "")
+	return id, matched
+}
+
+func inboxCompleteAfter(raw []byte, name, report, after string) (string, bool, bool) {
 	var resp inboxResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", false
+		return "", false, false
+	}
+	if after == "" {
+		var id string
+		matched := false
+		for _, msg := range resp.Messages {
+			if msg.isCompletionFor(name, report) {
+				id = msg.Short
+				matched = true
+			}
+		}
+		return id, matched, true
+	}
+	anchor := -1
+	for i, msg := range resp.Messages {
+		if msg.isCompletionFor(name, report) && msg.Short == after {
+			anchor = i
+			break
+		}
+	}
+	if anchor == -1 {
+		return "", false, false
 	}
 	var id string
 	matched := false
-	for _, msg := range resp.Messages {
-		from := msg.Envelope.From
-		if from != name && !strings.HasSuffix(from, "/"+name) {
-			continue
-		}
-		if msg.Envelope.Kind == "complete" || (report != "" && msg.Envelope.Meta.Report == report) {
+	for _, msg := range resp.Messages[anchor+1:] {
+		if msg.isCompletionFor(name, report) {
 			id = msg.Short
 			matched = true
 		}
 	}
-	return id, matched
+	return id, matched, true
+}
+
+func (m inboxMessage) isCompletionFor(name, report string) bool {
+	from := m.Envelope.From
+	if from != name && !strings.HasSuffix(from, "/"+name) {
+		return false
+	}
+	return m.Envelope.Kind == "complete" || (report != "" && m.Envelope.Meta.Report == report)
 }
 
 // Registered checks whether name appears in `recado agents --json` for host.

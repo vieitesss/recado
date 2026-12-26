@@ -65,14 +65,18 @@ Usage:
           each agy model id carries its effort (gemini-4-neon-high).
       Runs .agents/worktree-setup if executable; a failing hook stops the launch.
 
-  recado subagent wait WINDOW|NAME [--idle-seconds SECONDS] [--stall-seconds SECONDS]
+  recado subagent wait WINDOW|NAME [--idle-seconds SECONDS] [--stall-seconds SECONDS] [--after ID]
       Wait until the window's report file is non-empty and either a completion
       message from the Subagent has arrived (reason complete, with "message"
       set to its short id), the Subagent process exits, or the Subagent stays
       idle in recado agents for SECONDS (default 60), and prints
       {"window", "name", "report", "reason", "env_problems"} as JSON.
       "complete" finds completions already read and uses the latest;
-      "message" is present for reason complete only. It returns early with
+      --after ID ignores completions up to and including ID (the "message" from
+      an earlier wait) and accepts only a later completion from the same
+      Subagent; an ID matching no completion of that Subagent is an error.
+      The existing report is from before the follow-up, so idle still waits
+      for --idle-seconds. "message" is present for reason complete only. It returns early with
       reason harness-error and the matching "line" when
       the window's final screen shows a quota, rate-limit, provider, network,
       or folder-trust error on a line the harness itself printed; ordinary

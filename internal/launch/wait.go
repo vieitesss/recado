@@ -25,6 +25,7 @@ type waitOptions struct {
 	target       string
 	idleSeconds  int
 	stallSeconds int
+	after        string
 }
 
 type waitResult struct {
@@ -70,6 +71,18 @@ func parseWaitArgs(args []string) (waitOptions, bool, error) {
 				} else {
 					opts.stallSeconds = n
 				}
+			case "--after":
+				if !hasEq {
+					if i+1 >= len(args) {
+						return opts, false, fmt.Errorf("wait: --after needs a value")
+					}
+					val = args[i+1]
+					i++
+				}
+				if val == "" {
+					return opts, false, fmt.Errorf("wait: --after needs a value")
+				}
+				opts.after = val
 			default:
 				return opts, false, fmt.Errorf("wait: unexpected option: %s", arg)
 			}
@@ -133,6 +146,15 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if rec.Block == "" || rec.Name == "" || rec.Caller == "" || rec.Report == "" {
 		return fmt.Errorf("incomplete window state for %s", rec.Window)
+	}
+	if opts.after != "" {
+		known, err := recado.CompletionKnown(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
+		if err != nil {
+			return fmt.Errorf("wait: cannot check --after %s: %v", opts.after, err)
+		}
+		if !known {
+			return fmt.Errorf("wait: --after %s matches no completion from %s", opts.after, rec.Name)
+		}
 	}
 
 	pollInterval := time.Duration(util.EnvInt("SUBAGENT_WAIT_POLL_MS", 2000, 0)) * time.Millisecond
@@ -216,7 +238,11 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				obs.ErrorLine = quotaLine
 				obs.ErrorImmediate = true
 			} else {
-				obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
+				if opts.after != "" {
+					obs.Message, obs.Complete = recado.CompletedAfter(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
+				} else {
+					obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
+				}
 				if !obs.Complete && obs.Process != rex.StatusExited {
 					obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
 				}
