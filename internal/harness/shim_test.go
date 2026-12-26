@@ -329,6 +329,13 @@ switch (scenario) {
 	case "promptState": {
 		const ctx = ctxFor("a-session");
 		const state = () => JSON.parse(recado("agents", "--json")).agents.find((a) => a.id === "a-session")?.state ?? "";
+		const hookAs = (addr, event) => {
+			const run = spawnSync("recado", ["hook", "pi", event, "--json"], {
+				encoding: "utf8",
+				env: { ...process.env, RECADO_ADDR: addr, RECADO_HARNESS: "pi" },
+			});
+			if (run.status !== 0) throw new Error("recado hook " + event + ": " + run.stderr);
+		};
 		await fire("session_start", ctx);
 		const idle = state();
 		await fire("ui_prompt_start", ctx);
@@ -354,8 +361,17 @@ switch (scenario) {
 		const restartedResumed = state();
 		await fire("agent_end", ctx);
 		const ended = state();
+		await fire("agent_start", ctx);
+		await fire("ui_prompt_start", ctx);
+		await fire("ui_prompt_start", ctx);
+		await fire("session_start", ctx);
+		hookAs("a-session", "turn-start");
+		await fire("ui_prompt_start", ctx);
+		const afterSessionResetAsk = state();
+		await fire("ui_prompt_end", ctx);
+		const afterSessionResetEnd = state();
 		await fire("session_shutdown", ctx);
-		result({ idle, idleAfterPrompt, busy, busyAfterEnd, asking, nestedAsking, afterInner, resumed, restartedBusy, restartedAsking, restartedResumed, ended });
+		result({ idle, idleAfterPrompt, busy, busyAfterEnd, asking, nestedAsking, afterInner, resumed, restartedBusy, restartedAsking, restartedResumed, ended, afterSessionResetAsk, afterSessionResetEnd });
 		break;
 	}
 	case "timeout": {
@@ -819,6 +835,7 @@ func TestPiExtensionPromptEventsSetAndClearAskingDuringARun(t *testing.T) {
 		"busyAfterEnd": "busy", "asking": "asking", "nestedAsking": "asking",
 		"afterInner": "asking", "resumed": "busy", "restartedBusy": "busy",
 		"restartedAsking": "asking", "restartedResumed": "busy", "ended": "idle",
+		"afterSessionResetAsk": "asking", "afterSessionResetEnd": "busy",
 	} {
 		if got[key] != want {
 			t.Errorf("%s = %v, want %s (all: %v)", key, got[key], want, got)
