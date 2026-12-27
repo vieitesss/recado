@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -291,39 +290,12 @@ func (a *app) target(as string) (addr.Address, error) {
 	if err != nil {
 		return addr.Address{}, err
 	}
-	ag, err := st.ResolveRecipient(t.Agent)
-	if err == nil && ag.ID == t.Agent {
-		return addr.Local(ag.ID), nil
-	}
-	if err != nil && !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
-		return addr.Address{}, err
-	}
-	// The caller's own mailbox is always readable. An exact mailbox id wins over
-	// a name that resolves to another agent. Otherwise an ambiguous name stays
-	// an error, and an unknown id is read only if its mailbox exists: a mistyped
-	// one creates nothing.
+	self, selfErr := a.whoami()
+	id, err := st.ResolveMailbox(t.Agent, selfErr == nil && self == t)
 	if err != nil {
-		if self, selfErr := a.whoami(); selfErr == nil && self == t {
-			return t, nil
-		}
-	}
-	found, statErr := st.HasMailbox(t.Agent)
-	if found && statErr == nil {
-		return t, nil
-	}
-	if err == nil {
-		return addr.Local(ag.ID), nil
-	}
-	if errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	if errors.Is(statErr, syscall.ENAMETOOLONG) {
-		return addr.Address{}, err
-	}
-	if statErr != nil {
-		return addr.Address{}, statErr
-	}
-	return addr.Address{}, err
+	return addr.Local(id), nil
 }
 
 func (a *app) registry(h harness.Harness, id string) store.Agent {

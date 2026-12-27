@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/vieitesss/recado/internal/addr"
 )
@@ -159,6 +160,42 @@ func (s *Store) ResolveRecipient(query string) (Agent, error) {
 		}
 	}
 	return Agent{}, fmt.Errorf("%w: %s", ErrUnknownAgent, query)
+}
+
+// ResolveMailbox maps query to the mailbox id to read. An exact registered id
+// wins, live or gone. Otherwise own marks the caller's own address, whose
+// mailbox is always readable; an exact mailbox id wins over a name resolving to
+// another agent; and a name resolving to one agent uses its id. An ambiguous
+// name stays an error, unknown ids are readable only when their mailbox exists,
+// and other resolution or stat errors are returned.
+func (s *Store) ResolveMailbox(query string, own bool) (string, error) {
+	ag, err := s.ResolveRecipient(query)
+	if err == nil && ag.ID == query {
+		return ag.ID, nil
+	}
+	if err != nil && !errors.Is(err, ErrUnknownAgent) && !errors.Is(err, ErrAmbiguousName) {
+		return "", err
+	}
+	if err != nil && own {
+		return query, nil
+	}
+	found, statErr := s.HasMailbox(query)
+	if found && statErr == nil {
+		return query, nil
+	}
+	if err == nil {
+		return ag.ID, nil
+	}
+	if errors.Is(err, ErrAmbiguousName) {
+		return "", err
+	}
+	if errors.Is(statErr, syscall.ENAMETOOLONG) {
+		return "", err
+	}
+	if statErr != nil {
+		return "", statErr
+	}
+	return "", err
 }
 
 func ambiguousError(query, session string, matches []Agent) error {

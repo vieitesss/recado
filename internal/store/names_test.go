@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -169,6 +170,151 @@ func TestResolveRecipientAmbiguousName(t *testing.T) {
 	}
 	if got.ID != "sub-4123" {
 		t.Errorf("ResolveRecipient(sb-23) = %q, want sub-4123", got.ID)
+	}
+}
+
+func TestResolveMailbox(t *testing.T) {
+	register := func(t *testing.T, s *Store, id, name string, pid int) {
+		t.Helper()
+		if err := s.Register(agent(id, name, pid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mailbox := func(t *testing.T, s *Store, id string) {
+		t.Helper()
+		if _, err := s.Mailbox(id, MailboxOptions{}); err != nil {
+			t.Fatalf("create mailbox %s: %v", id, err)
+		}
+	}
+	twoNamed := func(t *testing.T, s *Store, root string) {
+		t.Helper()
+		register(t, s, "sub-4123", "sb", os.Getpid())
+		register(t, s, "sub-4188", "sb", os.Getpid())
+	}
+	long := strings.Repeat("a", 300)
+	cases := []struct {
+		name        string
+		setup       func(t *testing.T, s *Store, root string)
+		query       string
+		own         bool
+		want        string
+		wantErr     error
+		wantErrText string
+	}{
+		{
+			name: "exact registered id wins",
+			setup: func(t *testing.T, s *Store, root string) {
+				register(t, s, "worker", "other", os.Getpid())
+				register(t, s, "sub-9", "worker", os.Getpid())
+			},
+			query: "worker",
+			want:  "worker",
+		},
+		{
+			name: "resolution error is returned",
+			setup: func(t *testing.T, s *Store, root string) {
+				register(t, s, "broken-77", "broken", os.Getpid())
+				if err := os.WriteFile(filepath.Join(root, "agents", "broken-77.json"), []byte("{not json"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			query:       "broken-77",
+			wantErrText: "broken-77.json",
+		},
+		{
+			name: "mailbox id wins over another agent name",
+			setup: func(t *testing.T, s *Store, root string) {
+				register(t, s, "sub-4123", "collide", os.Getpid())
+				mailbox(t, s, "collide")
+			},
+			query: "collide",
+			want:  "collide",
+		},
+		{
+			name: "name resolves to its agent id",
+			setup: func(t *testing.T, s *Store, root string) {
+				register(t, s, "sub-4123", "sb", os.Getpid())
+			},
+			query: "sb",
+			want:  "sub-4123",
+		},
+		{
+			name:  "own unknown mailbox is readable",
+			query: "solo",
+			own:   true,
+			want:  "solo",
+		},
+		{
+			name:  "own ambiguous name is readable",
+			setup: twoNamed,
+			query: "sb",
+			own:   true,
+			want:  "sb",
+		},
+		{
+			name:    "ambiguous name stays an error",
+			setup:   twoNamed,
+			query:   "sb",
+			wantErr: ErrAmbiguousName,
+		},
+		{
+			name: "unknown id with a mailbox is readable",
+			setup: func(t *testing.T, s *Store, root string) {
+				mailbox(t, s, "ghost-1")
+			},
+			query: "ghost-1",
+			want:  "ghost-1",
+		},
+		{
+			name:    "unknown id without a mailbox is unknown",
+			query:   "ghost-1",
+			wantErr: ErrUnknownAgent,
+		},
+		{
+			name: "overlong id keeps its unknown error",
+			setup: func(t *testing.T, s *Store, root string) {
+				mailbox(t, s, "other")
+			},
+			query:   long,
+			wantErr: ErrUnknownAgent,
+		},
+		{
+			name: "other mailbox stat error is returned",
+			setup: func(t *testing.T, s *Store, root string) {
+				if err := os.WriteFile(filepath.Join(root, "mail"), []byte("not a directory"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			query:   "ghost-1",
+			wantErr: syscall.ENOTDIR,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, root := open(t)
+			if tc.setup != nil {
+				tc.setup(t, s, root)
+			}
+			got, err := s.ResolveMailbox(tc.query, tc.own)
+			if tc.wantErrText != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrText) {
+					t.Fatalf("ResolveMailbox(%q, %v) error = %v, want error containing %q", tc.query, tc.own, err, tc.wantErrText)
+				}
+				return
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("ResolveMailbox(%q, %v) error = %v, want %v", tc.query, tc.own, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ResolveMailbox(%q, %v): %v", tc.query, tc.own, err)
+			}
+			if got != tc.want {
+				t.Errorf("ResolveMailbox(%q, %v) = %q, want %q", tc.query, tc.own, got, tc.want)
+			}
+		})
 	}
 }
 

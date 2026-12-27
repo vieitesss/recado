@@ -192,7 +192,7 @@ func readMailbox(ctx context.Context, caller string) ([]store.Message, error) {
 	if !a.IsLocal() {
 		return nil, fmt.Errorf("%s: machines not supported yet", a)
 	}
-	id, err := mailboxID(st, a.Agent)
+	id, err := st.ResolveMailbox(a.Agent, true)
 	if err != nil {
 		return nil, err
 	}
@@ -227,27 +227,6 @@ func readMailbox(ctx context.Context, caller string) ([]store.Message, error) {
 		}
 		return result.msgs, nil
 	}
-}
-
-// mailboxID resolves caller's mailbox the way `recado inbox --as ADDR` does:
-// the caller's own mailbox is always readable, and an exact mailbox id wins
-// over a name that resolves to another agent.
-func mailboxID(st *store.Store, id string) (string, error) {
-	ag, err := st.ResolveRecipient(id)
-	if err == nil {
-		if ag.ID == id {
-			return id, nil
-		}
-		found, statErr := st.HasMailbox(id)
-		if found && statErr == nil {
-			return id, nil
-		}
-		return ag.ID, nil
-	}
-	if errors.Is(err, store.ErrUnknownAgent) || errors.Is(err, store.ErrAmbiguousName) {
-		return id, nil
-	}
-	return "", err
 }
 
 func inboxCaller(caller string) string {
