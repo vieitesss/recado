@@ -61,7 +61,7 @@ func WhoamiUpstream(ctx context.Context) (string, error) {
 // referencing report without claiming messages, and returns the latest match's
 // short id.
 func Completed(ctx context.Context, caller, name, report string) (string, bool) {
-	msgs, err := mailboxMessages(ctx, caller)
+	msgs, err := readMailbox(ctx, caller)
 	if err != nil {
 		return "", false
 	}
@@ -72,7 +72,7 @@ func Completed(ctx context.Context, caller, name, report string) (string, bool) 
 // CompletedAfter returns the latest completion for name after the completion
 // with full envelope id afterID. It reports false until a later completion arrives.
 func CompletedAfter(ctx context.Context, caller, name, report, afterID string) (string, bool) {
-	msgs, err := mailboxMessages(ctx, caller)
+	msgs, err := readMailbox(ctx, caller)
 	if err != nil {
 		return "", false
 	}
@@ -134,7 +134,7 @@ var (
 // ResolveCompletion resolves query, a unique envelope id suffix, to the full
 // envelope id of a completion from name for report.
 func ResolveCompletion(ctx context.Context, caller, name, report, query string) (string, error) {
-	msgs, err := mailboxMessages(ctx, caller)
+	msgs, err := readMailbox(ctx, caller)
 	if err != nil {
 		return "", err
 	}
@@ -168,15 +168,12 @@ func messageFullID(msg store.Message) string {
 	return msg.Short
 }
 
-func mailboxMessages(ctx context.Context, caller string) ([]store.Message, error) {
-	msgs, err := readMailbox(ctx, caller)
-	if err != nil {
-		return nil, fmt.Errorf("recado inbox failed: %w", err)
-	}
-	return msgs, nil
-}
-
-func readMailbox(ctx context.Context, caller string) ([]store.Message, error) {
+func readMailbox(ctx context.Context, caller string) (msgs []store.Message, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("recado inbox failed: %w", err)
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -255,27 +252,6 @@ func findAgent(list []agents.Agent, name string) (agents.Agent, bool) {
 		}
 	}
 	return agents.Agent{}, false
-}
-
-// Registered checks whether name appears in the agent listing for host.
-// Unlike Idle, it reports a failure of the query itself instead of treating it as absent.
-func Registered(ctx context.Context, name, host string) (bool, error) {
-	list, err := listAgents(ctx, host)
-	if err != nil {
-		return false, err
-	}
-	_, found := findAgent(list, name)
-	return found, nil
-}
-
-// Idle checks whether name's state in the agent listing for host is "idle".
-func Idle(ctx context.Context, name, host string) bool {
-	list, err := listAgents(ctx, host)
-	if err != nil {
-		return false
-	}
-	a, ok := findAgent(list, name)
-	return ok && a.State == "idle"
 }
 
 // AgentStateChecked checks name's state in the agent listing for host and

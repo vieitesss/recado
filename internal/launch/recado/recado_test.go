@@ -87,19 +87,21 @@ func mailboxShortID(t *testing.T, root, mailbox, fullID string) string {
 	return ""
 }
 
-func TestIdleDoesNotTreatAskingAsIdle(t *testing.T) {
+func TestAgentStateCheckedDoesNotTreatAskingAsIdle(t *testing.T) {
 	root := setRecadoStateDir(t)
 	writeTestAgent(t, root, "sub", "sub", "asking")
-	if recado.Idle(context.Background(), "sub", "local") {
-		t.Fatal("Idle(asking) = true, want false")
+	state, ok, err := recado.AgentStateChecked(context.Background(), "sub", "local")
+	if err != nil || !ok || state != "asking" {
+		t.Fatalf("AgentStateChecked(asking) = %q, %v, %v; want asking, true, nil", state, ok, err)
 	}
 	writeTestAgent(t, root, "sub", "sub", "idle")
-	if !recado.Idle(context.Background(), "sub", "local") {
-		t.Fatal("Idle(idle) = false, want true")
+	state, ok, err = recado.AgentStateChecked(context.Background(), "sub", "local")
+	if err != nil || !ok || state != "idle" {
+		t.Fatalf("AgentStateChecked(idle) = %q, %v, %v; want idle, true, nil", state, ok, err)
 	}
 }
 
-func TestRegisteredMatchesIDOrNameNotBareSuffix(t *testing.T) {
+func TestAgentStateCheckedMatchesIDOrNameNotBareSuffix(t *testing.T) {
 	cases := []struct {
 		name   string
 		agent  string
@@ -114,12 +116,15 @@ func TestRegisteredMatchesIDOrNameNotBareSuffix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := setRecadoStateDir(t)
 			writeTestAgent(t, root, tc.agent, tc.agentN, "busy")
-			ok, err := recado.Registered(context.Background(), "subagent-build-one", "local")
+			state, ok, err := recado.AgentStateChecked(context.Background(), "subagent-build-one", "local")
 			if err != nil {
-				t.Fatalf("Registered error = %v, want nil", err)
+				t.Fatalf("AgentStateChecked error = %v, want nil", err)
 			}
 			if ok != tc.want {
-				t.Fatalf("Registered = %v, want %v", ok, tc.want)
+				t.Fatalf("AgentStateChecked found = %v, want %v", ok, tc.want)
+			}
+			if ok && state != "busy" {
+				t.Fatalf("AgentStateChecked state = %q, want busy", state)
 			}
 		})
 	}
