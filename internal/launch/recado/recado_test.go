@@ -6,8 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -118,6 +122,54 @@ func TestRegisteredMatchesIDOrNameNotBareSuffix(t *testing.T) {
 				t.Fatalf("Registered = %v, want %v", ok, tc.want)
 			}
 		})
+	}
+}
+
+func readMailboxStuckOnFlock() bool {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	for _, goroutine := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(goroutine, "syscall.Flock(") && strings.Contains(goroutine, "readMailbox") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMailboxReadReturnsWhenContextEndsWhileLockHeld(t *testing.T) {
+	root := setRecadoStateDir(t)
+	const id = "01J0000000000000000000A1BZ"
+	appendTestMessage(t, root, "manager", id, "recado://local/sub", "complete", "/r")
+	st, err := store.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := store.LockFile(st.MailboxPath("manager"), os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatalf("lock mailbox: %v", err)
+	}
+	var once sync.Once
+	release := func() { once.Do(func() { store.Unlock(lock) }) }
+	t.Cleanup(release)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := recado.ResolveCompletion(ctx, "recado://local/manager", "sub", "/r", "A1BZ")
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !readMailboxStuckOnFlock() {
+		if time.Now().After(deadline) {
+			t.Fatal("readMailbox never blocked on the mailbox lock")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("readMailbox did not return within 500ms after context ended")
 	}
 }
 
