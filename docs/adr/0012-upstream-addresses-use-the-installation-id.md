@@ -12,6 +12,11 @@ Each installation now has a permanent id, generated once into
 asks the remote Outbox for it, and `recado whoami --upstream` prints it for
 launchers. The hostname is only a display label.
 
+- Between Peers ([ADR 0015](0015-peers-deliver-directly.md)) both addresses are
+  `recado://<id>/<agent>` on the wire, and the receiver stores the sender under
+  its own name for that machine. `recado+upstream://<id>/<agent>` stays valid
+  and means the machine with that id: direct if it is a Peer, through the Outbox
+  otherwise. Messages sent before pinning can therefore still be answered.
 - The relay also accepts every hostname it sees while it runs, for agents
   started when the hostname was the return address. When a frame reports that
   records for one of those names were skipped (the hostname changed after the

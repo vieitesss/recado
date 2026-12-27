@@ -8,7 +8,7 @@ directory first, then stores the message with only their paths.
 Every route already carries envelopes: SSH, containers, the Relay's pull from
 the Outbox, and later the peer transport. A message and its files arrive
 together or not at all, and no route needs a second way to move files. That
-matters most for replies, because the remote side never connects back
+matters most for replies, because a machine that isn't a Peer never connects back
 ([ADR 0004](0004-return-routes.md)).
 
 A brief is not a message, so a launch sends its files over its own SSH

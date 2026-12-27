@@ -1,5 +1,8 @@
 # Only the side that knows the machine runs commands
 
+This covers machines that aren't Peers. Peers deliver to each other directly
+([ADR 0015](0015-peers-deliver-directly.md)).
+
 Sending to `recado://rpi/sub-1` runs `recado deliver` on `rpi` through the
 machine's configured command prefix (`ssh`, `docker exec`, `podman exec`). The
 remote side never connects back: a reply addressed upstream is appended to its

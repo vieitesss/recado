@@ -25,6 +25,10 @@ send to an Upstream only appends to the local Outbox (ADR 0004: the remote side
 never connects back), so it cannot know whether the recipient exists. A send to
 a remote machine from the side that configured it already fails at once.
 
+A Peer answers each message itself ([ADR 0015](0015-peers-deliver-directly.md)),
+so its refusal is final at once, with no grace period. The sender gets the same
+notice, unless `recado send` is still waiting, which then fails with the reason.
+
 ## Considered Options
 
 - **Detect only**: keep blocking, and report the blocked message in a status
