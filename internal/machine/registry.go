@@ -108,7 +108,21 @@ func (r *Registry) List() ([]Machine, error) {
 	return c.machines, err
 }
 
+// Entries returns the machine tables in file order, before validation. A
+// caller that handles incomplete entries individually must check each one
+// before using it. For the validated, sorted list use List.
+func (r *Registry) Entries() ([]Machine, error) {
+	c, err := r.parse(nil)
+	return c.machines, err
+}
+
 func (r *Registry) read() (contents, error) {
+	c, err := r.parse(r.validate)
+	sort.Slice(c.machines, func(i, j int) bool { return c.machines[i].Name < c.machines[j].Name })
+	return c, err
+}
+
+func (r *Registry) parse(validate func(Machine) error) (contents, error) {
 	data, err := os.ReadFile(r.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return contents{machines: []Machine{}}, nil
@@ -127,10 +141,10 @@ func (r *Registry) read() (contents, error) {
 		return contents{}, fmt.Errorf("%s:%d: %w", r.Path, line, err)
 	}
 	finish := func() error {
-		if len(machines) == 0 {
+		if len(machines) == 0 || validate == nil {
 			return nil
 		}
-		return r.validate(machines[len(machines)-1])
+		return validate(machines[len(machines)-1])
 	}
 	stmts, err := statements(string(data))
 	if err != nil {
@@ -230,7 +244,6 @@ func (r *Registry) read() (contents, error) {
 	if err := finish(); err != nil {
 		return fail(err)
 	}
-	sort.Slice(machines, func(i, j int) bool { return machines[i].Name < machines[j].Name })
 	if machines == nil {
 		machines = []Machine{}
 	}
