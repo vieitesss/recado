@@ -9,8 +9,8 @@ name, replies to the new one were skipped, and the cursor moved past them.
 
 Each installation now has a permanent id, generated once into
 `machines.toml` as `[self] id` and never changed. Sends stamp it, the relay
-asks the remote Outbox for it, and `recado whoami --upstream` prints it for
-launchers. The hostname is only a display label.
+asks the remote Outbox for it, `recado whoami --upstream` prints it, and launch
+gives it to remote Subagents as the address to report to. The hostname is only a display label.
 
 - Between Peers ([ADR 0015](0015-peers-deliver-directly.md)) both addresses are
   `recado://<id>/<agent>` on the wire, and the receiver stores the sender under
