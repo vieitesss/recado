@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/agents"
+	"github.com/vieitesss/recado/internal/caller"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -251,18 +253,11 @@ building one from the hostname.`,
 // upstreamAddress is how remote machines address self: this installation's
 // permanent id as the Upstream machine.
 func (a *app) upstreamAddress(self addr.Address) (addr.Address, error) {
-	if !self.IsLocal() {
-		return addr.Address{}, usagef("%s is not an agent on this machine", self)
+	up, err := a.caller().Upstream(self)
+	if errors.Is(err, caller.ErrNotLocalAgent) {
+		return addr.Address{}, usage(err)
 	}
-	r, err := a.machineRegistry()
-	if err != nil {
-		return addr.Address{}, err
-	}
-	id, err := r.SelfID()
-	if err != nil {
-		return addr.Address{}, fmt.Errorf("installation id: %w", err)
-	}
-	return addr.Address{Machine: id, Agent: self.Agent, Upstream: true}, nil
+	return up, err
 }
 
 func shortenHome(path string) string {
