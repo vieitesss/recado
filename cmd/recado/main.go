@@ -208,22 +208,14 @@ func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
 	if err != nil {
 		return
 	}
-	ag, err := st.Lookup(id)
-	if err != nil || !canRefreshEndpoint(ag, harnessName, endpoint, token) {
-		return
-	}
-	release, err := st.LockDelivery(id)
-	if err != nil {
-		return
-	}
-	defer release()
-	ag, err = st.Lookup(id)
-	if err != nil || !canRefreshEndpoint(ag, harnessName, endpoint, token) {
-		return
-	}
-	ag.Endpoint = endpoint
-	ag.Token = token
-	_ = st.Rewrite(ag)
+	_ = st.UpdateAgent(id, func(ag *store.Agent) bool {
+		if !canRefreshEndpoint(*ag, harnessName, endpoint, token) {
+			return false
+		}
+		ag.Endpoint = endpoint
+		ag.Token = token
+		return true
+	})
 }
 
 func canRefreshEndpoint(ag store.Agent, harnessName, endpoint, token string) bool {

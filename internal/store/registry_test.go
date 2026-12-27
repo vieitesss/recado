@@ -213,6 +213,145 @@ func TestRetireOthers(t *testing.T) {
 	}
 }
 
+// entryRead runs after an entry is read and before that copy is used, so the
+// test places the other process's change between the listing and the rewrite.
+func TestRetireOthersSkipsAnEntryTakenOverByAnotherProcess(t *testing.T) {
+	s, _ := open(t)
+	me := os.Getpid()
+	register(t, s, "old", me)
+	register(t, s, "new", me)
+
+	moved := false
+	s.entryRead = func(path string) {
+		if moved || filepath.Base(path) != "old.json" {
+			return
+		}
+		moved = true
+		register(t, s, "old", deadPID)
+	}
+
+	if err := s.RetireOthers(me, "fake", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if !moved {
+		t.Fatal("the entry did not move while RetireOthers was listing")
+	}
+	got, err := s.Lookup("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PID != deadPID || got.Retired {
+		t.Errorf("entry = pid %d, retired %v; want pid %d, not retired", got.PID, got.Retired, deadPID)
+	}
+}
+
+func TestRetireOthersKeepsAChangeMadeUnderTheDeliveryLock(t *testing.T) {
+	s, _ := open(t)
+	me := os.Getpid()
+	register(t, s, "old", me)
+	register(t, s, "new", me)
+	old, err := s.Lookup("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release, err := s.LockDelivery("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+
+	// Hold the copy the listing read until the writer holding the delivery
+	// lock has changed the entry.
+	staleRead := make(chan struct{})
+	changed := make(chan struct{})
+	blocked := false
+	s.entryRead = func(path string) {
+		if blocked || filepath.Base(path) != "old.json" {
+			return
+		}
+		blocked = true
+		close(staleRead)
+		<-changed
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- s.RetireOthers(me, "fake", "new") }()
+	<-staleRead
+
+	// The writer holding the delivery lock changes the entry after it was read.
+	old.Pane = "%9"
+	if err := s.Rewrite(old); err != nil {
+		close(changed)
+		t.Fatal(err)
+	}
+	close(changed)
+	release()
+	release = nil
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Lookup("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Retired || got.Pane != "%9" {
+		t.Errorf("entry = retired %v, pane %q; want retired with pane %%9", got.Retired, got.Pane)
+	}
+}
+
+func TestRetireOthersSkipsAnEntryRemovedOrDamagedAfterListing(t *testing.T) {
+	s, root := open(t)
+	me := os.Getpid()
+	register(t, s, "bad", me)
+	register(t, s, "gone", me)
+	register(t, s, "new", me)
+	register(t, s, "old", me)
+
+	done := map[string]bool{}
+	s.entryRead = func(path string) {
+		base := filepath.Base(path)
+		if done[base] {
+			return
+		}
+		if base == "bad.json" {
+			done[base] = true
+			if err := os.WriteFile(path, []byte("{"), FileMode); err != nil {
+				t.Error(err)
+			}
+		}
+		if base == "gone.json" {
+			done[base] = true
+			if err := os.Remove(path); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	if err := s.RetireOthers(me, "fake", "new"); err != nil {
+		t.Fatalf("RetireOthers = %v, want one bad entry skipped", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "agents", "gone.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("removed entry was written back: %v", err)
+	}
+	var damaged *DamagedError
+	if _, err := s.Lookup("bad"); !errors.As(err, &damaged) {
+		t.Errorf("damaged entry was rewritten: %v", err)
+	}
+	got, err := s.Lookup("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Retired {
+		t.Error("the intact entry was not retired after a bad one was skipped")
+	}
+}
+
 func TestRegisterUnretiresAResumedID(t *testing.T) {
 	s, _ := open(t)
 	register(t, s, "old", os.Getpid())
