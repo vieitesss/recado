@@ -78,7 +78,7 @@ func TestSendSucceedsOnlyAfterTheMessageIsSynced(t *testing.T) {
 				return nil
 			})
 
-			if _, err := f.svc.Deliver(env); err != nil {
+			if _, err := f.svc.Send(env, nil); err != nil {
 				t.Fatal(err)
 			}
 			if want := append([]string{send.file}, send.dirs...); !slices.Equal(synced, want) {
@@ -86,7 +86,7 @@ func TestSendSucceedsOnlyAfterTheMessageIsSynced(t *testing.T) {
 			}
 
 			synced, env = nil, f.envTo(t, send.to, "second")
-			if _, err := f.svc.Deliver(env); err != nil {
+			if _, err := f.svc.Send(env, nil); err != nil {
 				t.Fatal(err)
 			}
 			if want := []string{send.file}; !slices.Equal(synced, want) {
@@ -115,7 +115,7 @@ func TestSendWithAFailingSyncStoresNothing(t *testing.T) {
 				f := setup(t, true)
 				f.register(t, "sub-1", deadPID, "")
 				for range tc.after {
-					if _, err := f.svc.Deliver(f.envTo(t, send.to, "earlier")); err != nil {
+					if _, err := f.svc.Send(f.envTo(t, send.to, "earlier"), nil); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -127,7 +127,7 @@ func TestSendWithAFailingSyncStoresNothing(t *testing.T) {
 					return nil
 				})
 
-				if _, err := f.svc.Deliver(f.envTo(t, send.to, "lost")); !errors.Is(err, errSync) {
+				if _, err := f.svc.Send(f.envTo(t, send.to, "lost"), nil); !errors.Is(err, errSync) {
 					t.Fatalf("Deliver = %v, want the sync's error", err)
 				}
 				if got := f.read(t, send.file); !bytes.Equal(got, before) {
@@ -153,7 +153,7 @@ func TestSendFailsWhenADirectoryInTheStateRootCannotBeSynced(t *testing.T) {
 					return nil
 				})
 
-				if _, err := f.svc.Deliver(f.envTo(t, send.to, "lost")); !errors.Is(err, refusal) {
+				if _, err := f.svc.Send(f.envTo(t, send.to, "lost"), nil); !errors.Is(err, refusal) {
 					t.Fatalf("Deliver = %v, want %v", err, refusal)
 				}
 				if got := f.read(t, send.file); len(got) != 0 {
@@ -171,7 +171,7 @@ func TestSendOfAStoredIDSyncsItBeforeSucceeding(t *testing.T) {
 	f.register(t, "sub-1", deadPID, "")
 	send := sends[0]
 	env := f.envTo(t, send.to, "once")
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
 	stored := f.read(t, send.file)
@@ -181,7 +181,7 @@ func TestSendOfAStoredIDSyncsItBeforeSucceeding(t *testing.T) {
 		return nil
 	})
 
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := append([]string{send.file}, send.dirs...); !slices.Equal(synced, want) {
@@ -189,7 +189,7 @@ func TestSendOfAStoredIDSyncsItBeforeSucceeding(t *testing.T) {
 	}
 
 	f.watchSyncs(t, func(string) error { return errSync })
-	res, err := f.svc.Deliver(env)
+	res, err := f.svc.Send(env, nil)
 	if !errors.Is(err, errSync) {
 		t.Fatalf("Deliver = %v, want the sync's error", err)
 	}
@@ -225,7 +225,7 @@ func TestSendAndTheDirectoryAboveTheStateRoot(t *testing.T) {
 				return nil
 			})
 
-			_, err := f.svc.Deliver(f.envTo(t, sends[0].to, "hi"))
+			_, err := f.svc.Send(f.envTo(t, sends[0].to, "hi"), nil)
 			if tc.fails && !errors.Is(err, tc.err) {
 				t.Fatalf("Deliver = %v, want %v", err, tc.err)
 			}

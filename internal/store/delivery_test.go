@@ -48,7 +48,7 @@ func (d *delivery) setState(t *testing.T, state store.AgentState) {
 
 func (d *delivery) send(t *testing.T, env envelope.Envelope) deliver.Result {
 	t.Helper()
-	res, err := d.svc.Deliver(env)
+	res, err := d.svc.Send(env, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

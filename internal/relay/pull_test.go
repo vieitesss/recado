@@ -426,3 +426,27 @@ func TestPullKeepsBlockingOnAnErrorThatIsNotAnUnresolvedRecipient(t *testing.T) 
 		t.Fatalf("records = %+v, notices = %+v; want none", records, notices)
 	}
 }
+
+// A notice produced by undeliverable.go goes out through the command prefix
+// to the machine that sent the message, and enrolls nobody because it is a
+// notice rather than a new send.
+func TestPullNoticeToCommandPrefixMachineAddsNoSender(t *testing.T) {
+	rig := newPullRig(t)
+	appendStreamMessageTo(t, rig.remote, "host", "ghost", "stuck")
+
+	if _, err := rig.pull(t, t0); !errors.Is(err, store.ErrUnknownAgent) {
+		t.Fatalf("pull within grace = %v, want unknown agent", err)
+	}
+	if done, err := rig.pull(t, t0.Add(undeliverableGrace)); err != nil || !done {
+		t.Fatalf("pull after grace done=%v err=%v, want caught up", done, err)
+	}
+	notices := rig.notices(t)
+	if len(notices) != 1 || notices[0].Kind != envelope.KindUndeliverable {
+		t.Fatalf("notices = %+v, want one undeliverable notice", notices)
+	}
+	if data, err := os.ReadFile(rig.base + ".senders"); err == nil {
+		t.Fatalf("notice added Senders to the command-prefix machine: %q", data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}

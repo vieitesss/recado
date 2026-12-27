@@ -10,20 +10,16 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
-// EnrollError says a message was delivered, but enrolling its Sender or
-// starting the Relay that brings replies back failed.
-type EnrollError = deliver.EnrollError
-
 // Send delivers env and, for a route that needs it, enrolls its Sender.
 // If only enrollment fails, the Result is that of the delivery and the error is
-// an *EnrollError.
+// a *deliver.EnrollError.
 func (r Relay) Send(env envelope.Envelope) (deliver.Result, error) {
 	return r.Delivery.Send(env, r.Enroll)
 }
 
 // Reply answers a message and enrolls the Sender for a route that needs it.
 func (r Relay) Reply(from addr.Address, query, body string, attachments ...envelope.Attachment) (deliver.Result, error) {
-	return r.Delivery.ReplyWith(from, query, body, r.Enroll, attachments...)
+	return r.Delivery.Reply(from, query, body, r.Enroll, attachments...)
 }
 
 // startDetached launches a detached relay for machine under root's state directory.

@@ -52,6 +52,7 @@ func TestOutboundRoutes(t *testing.T) {
 		attach            bool
 		registerWorker    bool
 		corruptReceipts   bool
+		outboxFailure     bool
 		remoteFailure     bool
 		remoteAfterWrite  bool
 		enrollErr         error
@@ -65,7 +66,6 @@ func TestOutboundRoutes(t *testing.T) {
 		wantMailbox       bool
 		wantOutbox        bool
 		wantDelivered     bool
-		wantEnrolled      bool
 		wantEnrollCalls   int
 		wantEnrollMachine string
 		wantEnrollAgent   string
@@ -116,22 +116,37 @@ func TestOutboundRoutes(t *testing.T) {
 			wantRoute: RouteOutbox, wantErr: "sender must be local for upstream send",
 		},
 		{
+			name: "outbox failure from a non-local sender with attachments", entry: "send", fromLocal: false,
+			to: "recado+upstream://host/worker", attach: true,
+			wantRoute: RouteOutbox, wantErr: "sender must be local for upstream send",
+		},
+		{
+			name: "outbox failure writing", entry: "send", fromLocal: true,
+			to: "recado+upstream://host/worker", outboxFailure: true,
+			wantRoute: RouteOutbox, wantErr: "outbox.jsonl",
+		},
+		{
 			name: "command success sends and enrolls", entry: "send", fromLocal: true,
 			to:        "recado://rpi/worker",
 			wantRoute: RouteCommand, wantMessage: true, wantState: store.StateQueued,
-			wantPushed: true, wantGone: true, wantDelivered: true, wantEnrolled: true,
+			wantPushed: true, wantGone: true, wantDelivered: true,
 			wantEnrollCalls: 1, wantEnrollMachine: "rpi", wantEnrollAgent: "manager",
 		},
 		{
 			name: "command success with attachments sends and enrolls", entry: "send", fromLocal: true,
 			to: "recado://rpi/worker", attach: true,
 			wantRoute: RouteCommand, wantMessage: true, wantState: store.StateQueued,
-			wantPushed: true, wantGone: true, wantDelivered: true, wantEnrolled: true,
+			wantPushed: true, wantGone: true, wantDelivered: true,
 			wantEnrollCalls: 1, wantEnrollMachine: "rpi", wantEnrollAgent: "manager",
 		},
 		{
 			name: "command failure from a non-local sender", entry: "send", fromLocal: false,
 			to:        "recado://rpi/worker",
+			wantRoute: RouteCommand, wantErr: "sender must be local for remote send",
+		},
+		{
+			name: "command failure from a non-local sender with attachments", entry: "send", fromLocal: false,
+			to: "recado://rpi/worker", attach: true,
 			wantRoute: RouteCommand, wantErr: "sender must be local for remote send",
 		},
 		{
@@ -186,6 +201,11 @@ func TestOutboundRoutes(t *testing.T) {
 			}
 			if tc.corruptReceipts {
 				corruptReceipts(t, f, "worker")
+			}
+			if tc.outboxFailure {
+				if err := os.Mkdir(filepath.Join(f.st.Root(), "outbox.jsonl"), 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			from := addr.Local("manager")
 			if !tc.fromLocal {
@@ -245,9 +265,6 @@ exit 255
 				t.Fatalf("unknown entry %q", tc.entry)
 			}
 
-			if res.Route != tc.wantRoute {
-				t.Errorf("Route = %q, want %q", res.Route, tc.wantRoute)
-			}
 			wantErr := tc.wantErr
 			if tc.wantEnrollErr != "" {
 				wantErr = tc.wantEnrollErr
@@ -277,18 +294,17 @@ exit 255
 			if res.Pushed != tc.wantPushed || res.Gone != tc.wantGone {
 				t.Errorf("Pushed=%t Gone=%t, want Pushed=%t Gone=%t", res.Pushed, res.Gone, tc.wantPushed, tc.wantGone)
 			}
-			if res.Enrolled != tc.wantEnrolled {
-				t.Errorf("Enrolled = %t, want %t", res.Enrolled, tc.wantEnrolled)
-			}
 			if got := f.st.MailboxHolds("worker", env.ID); got != tc.wantMailbox {
 				t.Errorf("mailbox holds = %t, want %t", got, tc.wantMailbox)
 			}
-			batch, err := f.st.ReadOutbox(0, []string{"host"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := len(batch.Records) == 1; got != tc.wantOutbox {
-				t.Errorf("outbox holds = %t, want %t", got, tc.wantOutbox)
+			if !tc.outboxFailure {
+				batch, err := f.st.ReadOutbox(0, []string{"host"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := len(batch.Records) == 1; got != tc.wantOutbox {
+					t.Errorf("outbox holds = %t, want %t", got, tc.wantOutbox)
+				}
 			}
 			if len(enrolled) != tc.wantEnrollCalls {
 				t.Errorf("enroll calls = %+v, want %d", enrolled, tc.wantEnrollCalls)
@@ -341,15 +357,14 @@ func TestUndeliverableNoticeToCommandPrefixGoesOutAndEnrollsNobody(t *testing.T)
 	}
 	f.svc.Machines = commandRegistry(t, commandScript(notice.ID, delivered))
 	var enrolled []string
-	res, err := f.svc.Send(notice, func(machine, id string) error {
+	if _, err := f.svc.Send(notice, func(machine, id string) error {
 		enrolled = append(enrolled, machine+"/"+id)
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("Send = %v", err)
 	}
-	if res.Route != RouteCommand || res.Enrolled || len(enrolled) != 0 {
-		t.Fatalf("result = %+v, enrolled = %v; want command route with no enrollment", res, enrolled)
+	if len(enrolled) != 0 {
+		t.Fatalf("enrolled = %v; want no enrollment", enrolled)
 	}
 	raw, err := os.ReadFile(delivered)
 	if err != nil || !strings.Contains(string(raw), notice.ID) {

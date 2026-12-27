@@ -68,7 +68,7 @@ func TestAcceptedPushSettlementFailureStillPushesTheRest(t *testing.T) {
 	}
 	done := make(chan delivered, 1)
 	go func() {
-		res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "wake", nil))
+		res, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "wake", nil), nil)
 		done <- delivered{res, err}
 	}()
 	select {
@@ -106,7 +106,7 @@ func TestHeldTurnEndWritesReadInOneStep(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	env := f.env(t, "asker", "worker", envelope.KindMessage, "held", nil)
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
@@ -133,7 +133,7 @@ func TestHeldTurnEndWritesReadInOneStep(t *testing.T) {
 func TestAcceptedPushSettlesToPlainQueued(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
-	res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "handed", nil))
+	res, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "handed", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestTurnStartDuringHookOutputNeverLosesAMessage(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	env := f.env(t, "asker", "worker", envelope.KindMessage, "during output", nil)
-	if res, err := f.svc.Deliver(env); err != nil {
+	if res, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	} else if res.Pushed {
 		t.Fatal("deliver pushed while the worker was busy")
@@ -393,7 +393,7 @@ func TestTurnStartDuringHookOutputSuccessAllowsARareRepeat(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	env := f.env(t, "asker", "worker", envelope.KindMessage, "during output", nil)
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
@@ -446,7 +446,7 @@ func TestHeldTurnEndReceiptFailureLeavesMessageForLaterTurn(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	env := f.env(t, "asker", "worker", envelope.KindMessage, "later turn", nil)
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
 	receipts := filepath.Join(f.st.Root(), "mail", "worker", "receipts.jsonl")
@@ -506,7 +506,7 @@ func TestHeldTurnEndWithNullStdoutKeepsMessagesStored(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	env := f.env(t, "asker", "worker", envelope.KindMessage, "kept", nil)
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}

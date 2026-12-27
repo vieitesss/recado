@@ -35,11 +35,11 @@ func TestSessionStartHandsOverQueuedMessagesOfAnotherProcess(t *testing.T) {
 			f := setup(t, false)
 			f.register(t, "worker", os.Getpid(), store.AgentIdle)
 			queued := f.env(t, "asker", "worker", envelope.KindMessage, "first", nil)
-			if _, err := f.svc.Deliver(queued); err != nil {
+			if _, err := f.svc.Send(queued, nil); err != nil {
 				t.Fatal(err)
 			}
 			seen := f.env(t, "asker", "worker", envelope.KindMessage, "seen", nil)
-			if _, err := f.svc.Deliver(seen); err != nil {
+			if _, err := f.svc.Send(seen, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.st.MarkRead("worker", []string{seen.ID}); err != nil {
@@ -48,7 +48,7 @@ func TestSessionStartHandsOverQueuedMessagesOfAnotherProcess(t *testing.T) {
 			if err := f.st.SetState("worker", store.AgentBusy); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "second", nil)); err != nil {
+			if _, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "second", nil), nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -123,7 +123,7 @@ func TestSessionStartKeepsTheOldEntryWhenReleasingQueuedFails(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
 	queued := f.env(t, "asker", "worker", envelope.KindMessage, "first", nil)
-	if _, err := f.svc.Deliver(queued); err != nil {
+	if _, err := f.svc.Send(queued, nil); err != nil {
 		t.Fatal(err)
 	}
 	old, err := f.st.Lookup("worker")
@@ -180,7 +180,7 @@ func TestSessionStartReplacesADamagedEntryAndReleasesItsQueuedMail(t *testing.T)
 	if err := f.st.Rewrite(old); err != nil {
 		t.Fatal(err)
 	}
-	queued, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil))
+	queued, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestSessionStartReplacesADamagedEntryAndReleasesItsQueuedMail(t *testing.T)
 func TestSessionStartKeepsDamagedEntryWhenReleasingQueuedFails(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
-	queued, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "first", nil))
+	queued, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "first", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestSessionStartKeepsDamagedEntryWhenReleasingQueuedFails(t *testing.T) {
 func TestTurnStartReplacesADamagedEntryAndReleasesItsQueuedMail(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
-	queued, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil))
+	queued, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -29,8 +30,9 @@ func (s *Store) MessageIDs(damaged func(error)) (map[string]string, error) {
 // and its last complete line is left out, because the writer may not have
 // synced that line yet and may remove it. Those mailboxes are returned in
 // locked, so a caller looking for one id can confirm a hit with
-// MailboxContainsContext instead of waiting on unrelated mailboxes.
-// Callers must not already hold a mailbox's lock.
+// MailboxContainsContext or absorb them later with MailboxIDsContext, without
+// waiting on unrelated mailboxes. Callers must not already hold a mailbox's
+// lock.
 func (s *Store) MessageIDsWithLocked(damaged func(error)) (ids map[string]string, locked []string, err error) {
 	entries, err := os.ReadDir(filepath.Join(s.root, "mail"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -61,45 +63,14 @@ func (s *Store) MailboxHolds(id, msgID string) bool {
 }
 
 // MailboxContainsContext reports whether agent id's mailbox has the message
-// msgID. It reads the mailbox without its lock first: a locked mailbox that
-// does not show msgID does not delay it. Once the id is present it waits for
-// the mailbox's shared lock until ctx ends, so a writer's unsynced line counts
-// only if the writer keeps it. Callers must not already hold that mailbox's
-// lock.
+// msgID. It uses MailboxIDsContext without collecting ids: a locked mailbox
+// that does not show msgID does not delay it, and once the id is present it
+// waits for the mailbox's shared lock until ctx ends, so a writer's unsynced
+// line counts only if the writer keeps it. Callers must not already hold that
+// mailbox's lock.
 func (s *Store) MailboxContainsContext(ctx context.Context, id, msgID string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	path := s.MailboxPath(id)
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		f.Close()
-		return false, err
-	}
-	if !mailboxHasID(data, msgID) {
-		f.Close()
-		return false, nil
-	}
-	if err := lockSharedContext(ctx, f, path); err != nil {
-		f.Close()
-		return false, err
-	}
-	defer Unlock(f)
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false, err
-	}
-	data, err = io.ReadAll(f)
-	if err != nil {
-		return false, err
-	}
-	return mailboxHasID(data, msgID), nil
+	contains, _, err := s.MailboxIDsContext(ctx, id, msgID, map[string]string{}, nil)
+	return contains, err
 }
 
 // MailboxIDsContext adds the ids in agent id's mailbox to ids once its lock is
@@ -148,24 +119,13 @@ func (s *Store) MailboxIDsContext(ctx context.Context, id, msgID string, ids map
 		return false, false, err
 	}
 	bad := 0
-	for {
-		line, rest, whole := bytes.Cut(data, []byte("\n"))
-		if !whole {
-			break
-		}
-		data = rest
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var message struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(line, &message) != nil || message.ID == "" {
+	for message := range mailboxLines(data) {
+		if !message.ok {
 			bad++
 			continue
 		}
-		ids[message.ID] = path
-		if message.ID == msgID {
+		ids[message.id] = path
+		if message.id == msgID {
 			contains = true
 		}
 	}
@@ -196,27 +156,47 @@ func lockSharedContext(ctx context.Context, f *os.File, path string) error {
 }
 
 func mailboxHasID(data []byte, msgID string) bool {
-	for {
-		line, rest, whole := bytes.Cut(data, []byte("\n"))
-		if !whole {
-			return false
-		}
-		data = rest
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var message struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(line, &message) == nil && message.ID == msgID {
+	for message := range mailboxLines(data) {
+		if message.ok && message.id == msgID {
 			return true
 		}
 	}
+	return false
 }
 
 type mailboxLine struct {
 	id string
 	ok bool
+}
+
+// mailboxLines yields each complete non-blank line's message id, marking a
+// line unreadable when it is not a message with an id. A trailing partial line
+// is left out.
+func mailboxLines(data []byte) iter.Seq[mailboxLine] {
+	return func(yield func(mailboxLine) bool) {
+		for {
+			line, rest, whole := bytes.Cut(data, []byte("\n"))
+			if !whole {
+				return
+			}
+			data = rest
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			var message struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(line, &message) != nil || message.ID == "" {
+				if !yield(mailboxLine{}) {
+					return
+				}
+				continue
+			}
+			if !yield(mailboxLine{id: message.ID, ok: true}) {
+				return
+			}
+		}
+	}
 }
 
 // mailboxIDs adds the ids in agent id's mailbox to ids, and creates nothing.
@@ -249,23 +229,8 @@ func (s *Store) mailboxIDs(id string, ids map[string]string) (bool, error) {
 		return locked, err
 	}
 	var parsed []mailboxLine
-	for {
-		line, rest, whole := bytes.Cut(data, []byte("\n"))
-		if !whole {
-			break
-		}
-		data = rest
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var message struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(line, &message) != nil || message.ID == "" {
-			parsed = append(parsed, mailboxLine{})
-			continue
-		}
-		parsed = append(parsed, mailboxLine{id: message.ID, ok: true})
+	for message := range mailboxLines(data) {
+		parsed = append(parsed, message)
 	}
 	if locked && len(parsed) > 0 {
 		parsed = parsed[:len(parsed)-1]

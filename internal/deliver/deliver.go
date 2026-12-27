@@ -29,18 +29,9 @@ type Service struct {
 // state it has now and the short id the recipient sees.
 type Result struct {
 	Message  store.Message
-	Pushed   bool          // handed to the live harness now, rather than left to drain
-	Gone     bool          // the recipient is registered but has no live session
-	Repeated bool          // the id was already in the recipient's Mailbox
-	Route    OutboundRoute // how the envelope left: Mailbox, command prefix, or Outbox
-	Enrolled bool          // the route's Sender was enrolled for replies
-}
-
-// Deliver is the passing-on entry point kept for callers that have a finished
-// envelope. New agent sends use Send; envelopes accepted from another machine
-// use PassOn.
-func (s *Service) Deliver(env envelope.Envelope) (Result, error) {
-	return s.PassOn(env)
+	Pushed   bool // handed to the live harness now, rather than left to drain
+	Gone     bool // the recipient is registered but has no live session
+	Repeated bool // the id was already in the recipient's Mailbox
 }
 
 func (s *Service) deliverTo(env envelope.Envelope, id string) (Result, error) {
@@ -159,18 +150,9 @@ func (s *Service) release(id string, msgs []store.Message) (map[string]store.Mes
 }
 
 // Reply answers the message query in from's mailbox. The answer goes to that
-// message's sender, carries its id in reply_to, and copies its meta.
-func (s *Service) Reply(from addr.Address, query, body string, attachments ...envelope.Attachment) (Result, error) {
-	return s.reply(from, query, body, nil, attachments...)
-}
-
-// ReplyWith is Reply with the Enroller the sending entry point needs. Relay
-// uses it so replying to a command-prefix machine enrolls its Sender.
-func (s *Service) ReplyWith(from addr.Address, query, body string, enroll Enroller, attachments ...envelope.Attachment) (Result, error) {
-	return s.reply(from, query, body, enroll, attachments...)
-}
-
-func (s *Service) reply(from addr.Address, query, body string, enroll Enroller, attachments ...envelope.Attachment) (Result, error) {
+// message's sender, carries its id in reply_to, and copies its meta. It sends
+// like Send, so its Result and error are read the same way.
+func (s *Service) Reply(from addr.Address, query, body string, enroll Enroller, attachments ...envelope.Attachment) (Result, error) {
 	if !from.IsLocal() {
 		return Result{}, fmt.Errorf("%w for reply: %s", ErrNonLocalSender, from)
 	}

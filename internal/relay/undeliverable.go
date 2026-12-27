@@ -137,7 +137,7 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, bas
 	if appended && env.Kind != envelope.KindUndeliverable {
 		notice, err := undeliverableNotice(env, machine, reason, now)
 		if err == nil {
-			_, _ = svc.Deliver(notice)
+			_, _ = svc.Send(notice, nil)
 		}
 	}
 	if err := failures.clear(env.ID); err != nil {
@@ -163,7 +163,7 @@ func deliverRecordedNotice(svc *deliver.Service, failures *failureStore, machine
 	}
 	notice, err := undeliverableNotice(env, machine, deliver.RecordedNoticeReason(env, rec.Reason), now)
 	if err == nil {
-		_, _ = svc.Deliver(notice)
+		_, _ = svc.Send(notice, nil)
 	}
 	return nil
 }
