@@ -1355,22 +1355,75 @@ type runningCmd struct {
 
 func startCmd(t *testing.T, cmd *exec.Cmd, releases ...func()) *runningCmd {
 	t.Helper()
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %v: %v", cmd.Args, err)
 	}
+	pgid := cmd.Process.Pid
 	p := &runningCmd{t: t, cmd: cmd, done: make(chan struct{})}
 	go func() {
 		p.err = cmd.Wait()
 		close(p.done)
 	}()
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
+		// On macOS kill(-pgid, SIGKILL) returns EPERM when only zombies remain;
+		// like ESRCH, the loop below still proves the group is gone.
+		if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && err != syscall.ESRCH && err != syscall.EPERM {
+			t.Errorf("kill process group %d for %v: %v", pgid, cmd.Args, err)
+		}
 		for _, release := range releases {
 			release()
 		}
 		<-p.done
+		deadline := time.Now().Add(testWaitTimeout)
+		for {
+			err := syscall.Kill(-pgid, 0)
+			if err == syscall.ESRCH {
+				return
+			}
+			if err != nil && err != syscall.EPERM {
+				t.Errorf("check process group %d for %v: %v", pgid, cmd.Args, err)
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("process group %d for %v did not exit within %s", pgid, cmd.Args, testWaitTimeout)
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	})
 	return p
+}
+
+func TestStartCmdCleanupEndsProcessGroupBeforeTempDirRemoval(t *testing.T) {
+	var childPID int
+	var dir string
+	t.Run("fixture command with a background child", func(t *testing.T) {
+		dir = t.TempDir()
+		pidFile := filepath.Join(dir, "child.pid")
+		cmd := exec.Command("/bin/sh", "-c", `sleep 300 & echo $! >"$1"; wait`, "_", pidFile)
+		startCmd(t, cmd)
+		childPID = waitForPIDFile(t, pidFile)
+	})
+	if childPID == 0 {
+		t.Fatal("background child pid was not recorded")
+	}
+	t.Cleanup(func() {
+		if pidAlive(childPID) {
+			if err := syscall.Kill(childPID, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+				t.Errorf("kill leaked child %d: %v", childPID, err)
+			}
+		}
+	})
+	if pidAlive(childPID) {
+		t.Fatalf("background child %d outlived the fixture command", childPID)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("fixture directory %s still exists: %v", dir, err)
+	}
 }
 
 func (p *runningCmd) wait() error {
