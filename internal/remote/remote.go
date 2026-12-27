@@ -59,6 +59,9 @@ func run(machineName string, cmd *exec.Cmd, stdin []byte, attachments bool, forw
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
+	}
 	if err != nil {
 		return nil, failure(machineName, err, stderr.String(), attachments)
 	}
@@ -305,15 +308,16 @@ func (c Client) OutboxStream(ctx context.Context, machineName string, names []st
 
 // Agents runs `recado agents --json` on machine, with --all when withGone, and
 // decodes what it prints into out. The caller checks the values out then holds.
-func (c Client) Agents(machineName string, withGone bool, out any) error {
+func (c Client) Agents(ctx context.Context, machineName string, withGone bool, out any) error {
 	args := []string{"agents", "--json"}
 	if withGone {
 		args = append(args, "--all")
 	}
-	cmd, err := c.command(machineName, args...)
+	cmd, err := c.commandContext(ctx, machineName, args...)
 	if err != nil {
 		return err
 	}
+	cmd.WaitDelay = 200 * time.Millisecond
 	data, err := run(machineName, cmd, nil, false, c.Stderr)
 	if err != nil {
 		return err
