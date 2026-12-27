@@ -305,6 +305,47 @@ func TestRetireOthersKeepsAChangeMadeUnderTheDeliveryLock(t *testing.T) {
 	}
 }
 
+func TestUpdateAgentSeesAChangeMadeAfterItsUnlockedRead(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "worker", os.Getpid())
+	worker, err := s.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := false
+	s.entryRead = func(path string) {
+		if changed || filepath.Base(path) != "worker.json" {
+			return
+		}
+		changed = true
+		// Another writer changes the entry after UpdateAgent's unlocked read
+		// and before UpdateAgent takes the delivery lock.
+		worker.Pane = "%9"
+		if err := s.Rewrite(worker); err != nil {
+			t.Error(err)
+		}
+	}
+	err = s.UpdateAgent("worker", func(fresh *Agent) bool {
+		if fresh.Pane == "%9" {
+			fresh.Endpoint = "/tmp/updated.sock"
+		}
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("the entry did not change after UpdateAgent's unlocked read")
+	}
+	got, err := s.Lookup("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pane != "%9" || got.Endpoint != "/tmp/updated.sock" {
+		t.Errorf("entry = pane %q, endpoint %q; want the concurrent pane %%9 and the update", got.Pane, got.Endpoint)
+	}
+}
+
 func TestRetireOthersSkipsAnEntryRemovedOrDamagedAfterListing(t *testing.T) {
 	s, root := open(t)
 	me := os.Getpid()
