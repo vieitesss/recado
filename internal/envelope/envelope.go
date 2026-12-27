@@ -2,6 +2,7 @@
 package envelope
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -82,8 +83,8 @@ func New(from, to addr.Address, kind, body string, meta map[string]string) (Enve
 	}, nil
 }
 
-// NewID returns a fresh ULID.
-func NewID() string { return ulid.Make().String() }
+// NewID returns a fresh ULID with entropy from crypto/rand.
+func NewID() string { return ulid.MustNew(ulid.Now(), rand.Reader).String() }
 
 // Line encodes e as one JSON line, newline included.
 func (e Envelope) Line() ([]byte, error) {
