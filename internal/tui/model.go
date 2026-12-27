@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +24,7 @@ type Source func() (list []agents.Agent, damaged []error, err error)
 // shows.
 func Read(lister agents.Lister) ([]agents.Agent, []error, error) {
 	lister.Rex = func(...string) ([]byte, error) { return nil, errors.New("rex not used by the view") }
-	return lister.List("", false)
+	return lister.List(context.Background(), "", false)
 }
 
 // LocalSource makes a Source that reads the local listing through lister.

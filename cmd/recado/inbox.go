@@ -139,7 +139,7 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 				return usagef("unknown --state %q: want busy, asking or idle", state)
 			}
 			lister := agents.Lister{Root: a.Root, Machines: a.Machines, Rex: a.rex, Stderr: cmd.ErrOrStderr()}
-			list, damaged, err := lister.List(machine, all)
+			list, damaged, err := lister.List(cmd.Context(), machine, all)
 			if err != nil {
 				return err
 			}

@@ -65,8 +65,11 @@ func TestDefaultHarnessFacts(t *testing.T) {
 		if env, ok := h.(SessionVars); ok {
 			vars = env.SessionVars()
 		}
-		if !slices.Equal(vars, w.vars) {
-			t.Errorf("%s session variables = %v, want %v", h.Name(), vars, w.vars)
+		gotVars, wantVars := slices.Clone(vars), slices.Clone(w.vars)
+		slices.Sort(gotVars)
+		slices.Sort(wantVars)
+		if !slices.Equal(gotVars, wantVars) {
+			t.Errorf("%s session variables = %v, want %v", h.Name(), gotVars, wantVars)
 		}
 		for _, name := range vars {
 			if !namePattern.MatchString(name) {

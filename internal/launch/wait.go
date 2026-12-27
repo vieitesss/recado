@@ -250,7 +250,8 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 					obs.ErrorLine = line
 					obs.ErrorImmediate = true
 				} else if obs.Process != rex.StatusExited {
-					obs.AgentIdle = recado.Idle(ctx, rec.Name, rec.Host)
+					agentState, registered, err := recado.AgentStateChecked(ctx, rec.Name, rec.Host)
+					obs.AgentIdle = err == nil && registered && agentState == "idle"
 				}
 			}
 		}

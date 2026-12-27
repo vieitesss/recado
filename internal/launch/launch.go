@@ -596,7 +596,7 @@ func (l *launch) warnIfUnregistered(ctx context.Context, timings launchTimings) 
 	everSucceeded := false
 	var lastErr error
 	for {
-		ok, err := recado.Registered(checkCtx, rec.Name, rec.Host)
+		_, ok, err := recado.AgentStateChecked(checkCtx, rec.Name, rec.Host)
 		if err != nil {
 			if checkCtx.Err() == nil || ctx.Err() != nil {
 				lastErr = err
