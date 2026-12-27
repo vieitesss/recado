@@ -2,59 +2,180 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 )
 
-// MessageIDs returns the id of every message in any mailbox, a gone agent's
-// included, and the file that holds it. What cannot be read of a mailbox is
-// passed to damaged, and the rest is still read.
+// MessageIDs returns every message id it can confirm in any mailbox, a gone
+// agent's included, and the file that holds it. What cannot be read of a
+// mailbox is passed to damaged, and the rest is still read. It never waits for
+// a mailbox lock a writer holds; see MessageIDsWithLocked for that case.
 func (s *Store) MessageIDs(damaged func(error)) (map[string]string, error) {
+	ids, _, err := s.MessageIDsWithLocked(damaged)
+	return ids, err
+}
+
+// MessageIDsWithLocked is MessageIDs, also returning the mailboxes whose lock a
+// writer held while they were read. A locked mailbox is read without its lock
+// and its last complete line is left out, because the writer may not have
+// synced that line yet and may remove it. Those mailboxes are returned in
+// locked, so a caller looking for one id can confirm a hit with
+// MailboxContainsContext instead of waiting on unrelated mailboxes.
+// Callers must not already hold a mailbox's lock.
+func (s *Store) MessageIDsWithLocked(damaged func(error)) (ids map[string]string, locked []string, err error) {
 	entries, err := os.ReadDir(filepath.Join(s.root, "mail"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
-	ids := map[string]string{}
+	ids = map[string]string{}
 	for _, e := range entries {
 		if !e.IsDir() || !addr.ValidID(e.Name()) {
 			continue
 		}
-		if err := s.mailboxIDs(e.Name(), ids); err != nil {
+		wasLocked, err := s.mailboxIDs(e.Name(), ids)
+		if wasLocked {
+			locked = append(locked, e.Name())
+		}
+		if err != nil {
 			damaged(err)
 		}
 	}
-	return ids, nil
+	return ids, locked, nil
 }
 
 // MailboxHolds reports whether agent id's mailbox has the message msgID, as far
-// as the mailbox can be read.
+// as the mailbox can be read. It waits for the mailbox's shared lock when the
+// id is present, and returns false if the wait is interrupted by an error.
 func (s *Store) MailboxHolds(id, msgID string) bool {
-	ids := map[string]string{}
-	_ = s.mailboxIDs(id, ids)
-	return ids[msgID] != ""
+	ok, err := s.MailboxContainsContext(context.Background(), id, msgID)
+	return err == nil && ok
 }
 
-// mailboxIDs adds the ids in agent id's mailbox to ids, and creates nothing. It
-// takes no lock. A line still being written has no newline yet and is skipped,
-// but a whole line can be read before its writer syncs it, and is removed if
-// that sync fails. That is safe enough for the Relay, the one reader: the ids it
-// looks for come from an Outbox that it alone delivers, one message at a time,
-// so no other writer is appending one of them as it reads.
-func (s *Store) mailboxIDs(id string, ids map[string]string) error {
+// MailboxContainsContext reports whether agent id's mailbox has the message
+// msgID. It reads the mailbox without its lock first: a locked mailbox that
+// does not show msgID does not delay it. Once the id is present it waits for
+// the mailbox's shared lock until ctx ends, so a writer's unsynced line counts
+// only if the writer keeps it. Callers must not already hold that mailbox's
+// lock.
+func (s *Store) MailboxContainsContext(ctx context.Context, id, msgID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	path := s.MailboxPath(id)
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	bad := 0
+	data, err := io.ReadAll(f)
+	if err != nil {
+		f.Close()
+		return false, err
+	}
+	if !mailboxHasID(data, msgID) {
+		f.Close()
+		return false, nil
+	}
+	if err := lockSharedContext(ctx, f, path); err != nil {
+		f.Close()
+		return false, err
+	}
+	defer Unlock(f)
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	data, err = io.ReadAll(f)
+	if err != nil {
+		return false, err
+	}
+	return mailboxHasID(data, msgID), nil
+}
+
+func lockSharedContext(ctx context.Context, f *os.File, path string) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return nil
+		case err == syscall.EINTR:
+			continue
+		case err == syscall.EWOULDBLOCK || err == syscall.EAGAIN:
+		default:
+			return fmt.Errorf("lock %s: %w", path, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func mailboxHasID(data []byte, msgID string) bool {
+	for {
+		line, rest, whole := bytes.Cut(data, []byte("\n"))
+		if !whole {
+			return false
+		}
+		data = rest
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var message struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(line, &message) == nil && message.ID == msgID {
+			return true
+		}
+	}
+}
+
+type mailboxLine struct {
+	id string
+	ok bool
+}
+
+// mailboxIDs adds the ids in agent id's mailbox to ids, and creates nothing.
+// It says whether a writer held the mailbox's lock: without the lock it reads
+// the whole file, except the last complete line, whose writer may not have
+// synced it yet or may remove it if that sync fails. Callers must not already
+// hold that mailbox's lock.
+func (s *Store) mailboxIDs(id string, ids map[string]string) (bool, error) {
+	path := s.MailboxPath(id)
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	held, err := tryLockShared(f)
+	if err != nil {
+		f.Close()
+		return false, fmt.Errorf("lock %s: %w", path, err)
+	}
+	locked := !held
+	if held {
+		defer Unlock(f)
+	} else {
+		defer f.Close()
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return locked, err
+	}
+	var parsed []mailboxLine
 	for {
 		line, rest, whole := bytes.Cut(data, []byte("\n"))
 		if !whole {
@@ -68,13 +189,40 @@ func (s *Store) mailboxIDs(id string, ids map[string]string) error {
 			ID string `json:"id"`
 		}
 		if json.Unmarshal(line, &message) != nil || message.ID == "" {
+			parsed = append(parsed, mailboxLine{})
+			continue
+		}
+		parsed = append(parsed, mailboxLine{id: message.ID, ok: true})
+	}
+	if locked && len(parsed) > 0 {
+		parsed = parsed[:len(parsed)-1]
+	}
+	bad := 0
+	for _, line := range parsed {
+		if !line.ok {
 			bad++
 			continue
 		}
-		ids[message.ID] = path
+		ids[line.id] = path
 	}
 	if bad > 0 {
-		return fmt.Errorf("%s: %d unreadable lines", path, bad)
+		return locked, fmt.Errorf("%s: %d unreadable lines", path, bad)
 	}
-	return nil
+	return locked, nil
+}
+
+func tryLockShared(f *os.File) (bool, error) {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return true, nil
+		case err == syscall.EINTR:
+			continue
+		case err == syscall.EWOULDBLOCK || err == syscall.EAGAIN:
+			return false, nil
+		default:
+			return false, err
+		}
+	}
 }

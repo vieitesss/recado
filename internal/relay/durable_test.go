@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -151,7 +152,7 @@ func TestPullSyncsAStoredMessageWhoseDeliveryFailed(t *testing.T) {
 	env := appendStreamMessageTo(t, rig.remote, "host", "boss", "done")
 	// The relay reads the ids before another writer stores the message and dies
 	// before its sync, so it delivers the message and finds it stored.
-	if _, err := rig.dealt.holder(rig.local, rig.base+".undeliverable", env.ID, rig.log, t0); err != nil {
+	if _, err := rig.dealt.holder(context.Background(), rig.local, rig.base+".undeliverable", env.ID, rig.log, t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.local.Append(bossID, env, false); err != nil {
@@ -216,7 +217,7 @@ func TestPullRecordsAnUndeliverableMessageOnlyOnceItIsSynced(t *testing.T) {
 	if err := os.Remove(records); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.dealt.holder(rig.local, records, env.ID, rig.log, t0); err != nil {
+	if _, err := rig.dealt.holder(context.Background(), rig.local, records, env.ID, rig.log, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(records, []byte(line), store.FileMode); err != nil {
@@ -237,7 +238,7 @@ func TestPullPassesASkippedMessageWhoseMailboxWasRemoved(t *testing.T) {
 	rig.settle(t, t0)
 	rig.forgetCursor(t)
 	// The ids are read while the mailbox is there.
-	if _, err := rig.dealt.holder(rig.local, rig.base+".undeliverable", "", rig.log, t0); err != nil {
+	if _, err := rig.dealt.holder(context.Background(), rig.local, rig.base+".undeliverable", "", rig.log, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(filepath.Dir(rig.inbox(bossID))); err != nil {
