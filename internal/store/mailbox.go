@@ -188,6 +188,7 @@ type Message struct {
 // Appended is what Append found in the mailbox it stored into.
 type Appended struct {
 	Message       Message   // the message under the envelope's id
+	Existed       bool      // the id was already in the mailbox; nothing was appended
 	Claimed       []Message // the messages the claim marked queued, in append order
 	ClaimRecorded bool      // a claim was asked for and did not fail, even one with nothing to write
 }
@@ -213,7 +214,8 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 		return Appended{}, err
 	}
 	at := slices.IndexFunc(envs, func(e envelope.Envelope) bool { return e.ID == env.ID })
-	if at >= 0 {
+	existed := at >= 0
+	if existed {
 		if err := s.SyncStored(f.Name()); err != nil {
 			return Appended{}, err
 		}
@@ -233,10 +235,11 @@ func (s *Store) Append(id string, env envelope.Envelope, claim bool) (Appended, 
 		got := Appended{}
 		if len(msgs) == len(envs) {
 			got.Message = msgs[at]
+			got.Existed = existed
 		}
 		return got, err
 	}
-	got := Appended{Message: msgs[at]}
+	got := Appended{Message: msgs[at], Existed: existed}
 	if !claim {
 		return got, nil
 	}

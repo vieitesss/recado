@@ -196,17 +196,23 @@ This is the one entry point for remote sends, the relay and other software.`,
 					if err != nil {
 						return usage(err)
 					}
-					if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
-						return usage(err)
+					ans := svc.Accept(env, deliver.UnknownMachine, deliver.Route{})
+					switch ans.Outcome {
+					case deliver.Accepted, deliver.AlreadyHad:
+					case deliver.Refused:
+						if ans.Refusal == deliver.RefusedAttachment {
+							return usage(ans.Err)
+						}
+						return ans.Err
+					case deliver.TryLater:
+						if !ans.Stored {
+							return ans.Err
+						}
+						remark(cmd, "warning: message stored, but %v\n", ans.Err)
+					default:
+						return fmt.Errorf("deliver: unexpected outcome %d", ans.Outcome)
 					}
-					res, err := svc.Deliver(env)
-					if err != nil && res.Message.Envelope.ID == "" {
-						return err
-					}
-					if err != nil {
-						remark(cmd, "warning: message stored, but %v\n", err)
-					}
-					delivered = append(delivered, view(res))
+					delivered = append(delivered, view(ans.Result))
 				}
 				if rerr != nil {
 					if errors.Is(rerr, io.EOF) {

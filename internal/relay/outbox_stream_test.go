@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,20 @@ func streamStore(t testing.TB) *store.Store {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func deliverTest(svc *deliver.Service, env envelope.Envelope) error {
+	ans := svc.Accept(env, "rpi", deliver.Route{
+		AcceptedUpstream:   []string{"host"},
+		NoteBadAttachments: true,
+	})
+	if ans.Outcome == deliver.Accepted || ans.Outcome == deliver.AlreadyHad {
+		return nil
+	}
+	if ans.Err != nil {
+		return ans.Err
+	}
+	return fmt.Errorf("deliver: unexpected outcome %d", ans.Outcome)
 }
 
 func appendStreamMessage(t *testing.T, st *store.Store, host, body string) envelope.Envelope {
@@ -96,7 +111,7 @@ func TestOutboxStreamSkipsOtherHostsAndAdvancesWatermark(t *testing.T) {
 	consumer := store.OutboxConsumer{
 		Cursor: &cursor,
 		Deliver: func(env envelope.Envelope) error {
-			return (&puller{svc: svc, machine: "rpi", dealt: new(dealtWith)}).deliver([]string{"host"}, env)
+			return deliverTest(svc, env)
 		},
 		SaveCursor: func(n int64) error { saved = n; return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
@@ -127,7 +142,7 @@ func TestOutboxStreamReplaysAfterSavedCursor(t *testing.T) {
 	consumer := store.OutboxConsumer{
 		Cursor: &cursor,
 		Deliver: func(env envelope.Envelope) error {
-			return (&puller{svc: svc, machine: "rpi", dealt: new(dealtWith)}).deliver([]string{"host"}, env)
+			return deliverTest(svc, env)
 		},
 		SaveCursor: func(n int64) error { saved = n; return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
@@ -186,7 +201,7 @@ func TestOutboxStreamDoesNotAdvancePastFailedDelivery(t *testing.T) {
 	consumer := store.OutboxConsumer{
 		Cursor: &cursor,
 		Deliver: func(env envelope.Envelope) error {
-			return (&puller{svc: svc, machine: "rpi", dealt: new(dealtWith)}).deliver([]string{"host"}, env)
+			return deliverTest(svc, env)
 		},
 		SaveCursor: func(n int64) error { saved = n; return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },
@@ -227,7 +242,7 @@ func TestOutboxStreamRetriesAfterCursorSaveFailure(t *testing.T) {
 	consumer := store.OutboxConsumer{
 		Cursor: &cursor,
 		Deliver: func(env envelope.Envelope) error {
-			return (&puller{svc: svc, machine: "rpi", dealt: new(dealtWith)}).deliver([]string{"host"}, env)
+			return deliverTest(svc, env)
 		},
 		SaveCursor: func(n int64) error {
 			if failSave {
@@ -293,7 +308,7 @@ func TestOutboxStreamRejectsInvalidReturnRoutesWithoutAdvancing(t *testing.T) {
 			consumer := store.OutboxConsumer{
 				Cursor: &cursor,
 				Deliver: func(env envelope.Envelope) error {
-					return (&puller{svc: svc, machine: "rpi", dealt: new(dealtWith)}).deliver([]string{"host"}, env)
+					return deliverTest(svc, env)
 				},
 				SaveCursor: func(int64) error { saved = true; return nil },
 				CaughtUp:   func() (bool, error) { t.Error("unexpected watermark"); return true, nil },
@@ -342,7 +357,7 @@ func TestOutboxStreamIgnoresPartialTrailingLine(t *testing.T) {
 	consumer := store.OutboxConsumer{
 		Cursor: &cursor,
 		Deliver: func(env envelope.Envelope) error {
-			return (&puller{svc: svc, machine: "rpi", dealt: new(dealtWith)}).deliver([]string{"host"}, env)
+			return deliverTest(svc, env)
 		},
 		SaveCursor: func(int64) error { return nil },
 		CaughtUp:   func() (bool, error) { return true, nil },

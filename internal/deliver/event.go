@@ -82,24 +82,16 @@ func (s *Service) started(agent store.Agent, goesOn, keepStored bool, configure 
 	if goesOn {
 		return h, nil
 	}
-	if keepStored {
-		release, err := s.Store.LockDelivery(agent.ID)
-		if err != nil {
-			return handover{}, err
-		}
-		drained, err := s.drainLocked(agent.ID)
-		if err == nil && len(drained.Stored) > 0 {
-			_, _ = s.release(agent.ID, drained.Stored)
-			drained.Stored = nil
-		}
-		release()
-		if err != nil {
-			return handover{}, err
-		}
-		h.drained = drained
-		return h, nil
+	release, err = s.Store.LockDelivery(agent.ID)
+	if err != nil {
+		return handover{}, err
 	}
-	drained, err := s.drain(agent.ID)
+	drained, err := s.drainLocked(agent.ID)
+	if keepStored && err == nil && len(drained.Stored) > 0 {
+		_, _ = s.release(agent.ID, drained.Stored)
+		drained.Stored = nil
+	}
+	release()
 	if err != nil {
 		return handover{}, err
 	}
@@ -123,6 +115,10 @@ func (s *Service) prepareTurn(agent *store.Agent, process int, busy bool, config
 		old, err := s.Store.Lookup(agent.ID)
 		switch {
 		case isMissingOrDamaged(err):
+			if err := configureAgent(agent, configure, busy); err != nil {
+				return turnPrepare{}, false, err
+			}
+			return turnPrepare{missing: true}, false, nil
 		case err != nil:
 			return turnPrepare{}, false, err
 		case old.PID > 0 && old.ReplacedBy(process):
@@ -136,6 +132,7 @@ func (s *Service) prepareTurn(agent *store.Agent, process int, busy bool, config
 				return turnPrepare{repair: true}, false, nil
 			}
 		}
+		return turnPrepare{}, false, nil
 	}
 	_, err := s.Store.Lookup(agent.ID)
 	if isMissingOrDamaged(err) {
@@ -154,66 +151,66 @@ func (s *Service) prepareTurn(agent *store.Agent, process int, busy bool, config
 // its delivery lock held. A turn of a missing entry configures and registers
 // it under one lock; a replaced dead process is registered, then its process's
 // other sessions retired before fn runs.
-func (s *Service) turn(agent store.Agent, process int, busy bool, configure func(*store.Agent) error, fn func() error) (bool, error) {
+func (s *Service) turn(agent store.Agent, process int, busy bool, configure func(*store.Agent) error, fn func() error) error {
 	prep, handled, err := s.prepareTurn(&agent, process, busy, configure)
 	if err != nil || handled {
-		return handled, err
+		return err
 	}
 	release, err := s.Store.LockDelivery(agent.ID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if prep.repair {
 		old, lookupErr := s.Store.Lookup(agent.ID)
 		if lookupErr == nil && !old.KnownGone() {
 			if old.Live() && old.ReplacedBy(process) {
 				release()
-				return true, nil
+				return nil
 			}
 			err = fn()
 			release()
-			return false, err
+			return err
 		}
 		if err := s.registerLocked(agent, false); err != nil {
 			release()
-			return false, err
+			return err
 		}
 		release()
 		if err := s.retirePrior(agent); err != nil {
-			return false, err
+			return err
 		}
 		release, err = s.Store.LockDelivery(agent.ID)
 		if err != nil {
-			return false, err
+			return err
 		}
 		err = fn()
 		release()
-		return false, err
+		return err
 	}
 	if prep.missing {
 		_, lookupErr := s.Store.Lookup(agent.ID)
 		if isMissingOrDamaged(lookupErr) {
 			if err := s.registerReplacing(agent, lookupErr); err != nil {
 				release()
-				return false, err
+				return err
 			}
 		} else if lookupErr != nil {
 			release()
-			return false, lookupErr
+			return lookupErr
 		} else if err := s.refuseForeignAgent(agent); err != nil {
 			release()
-			return false, err
+			return err
 		}
 	}
 	err = fn()
 	release()
-	return false, err
+	return err
 }
 
 // turnBegan handles a turn start: restores a retired thread, marks the agent
 // busy and reconciles the messages the turn carried.
 func (s *Service) turnBegan(agent store.Agent, process int, thread string, prompt *string, configure func(*store.Agent) error) (handover, error) {
-	_, err := s.turn(agent, process, true, configure, func() error {
+	err := s.turn(agent, process, true, configure, func() error {
 		if err := s.restoreThreadLocked(agent.ID, agent.Harness, thread); err != nil {
 			return err
 		}
@@ -232,10 +229,11 @@ func (s *Service) turnBegan(agent store.Agent, process int, thread string, promp
 }
 
 // turnEnded handles a turn end: restores a retired thread, records the state
-// the turn's dialect asks for, and claims messages to hand over when it holds.
+// the turn's dialect asks for, and claims messages to hand over when it holds
+// or drains them otherwise.
 func (s *Service) turnEnded(agent store.Agent, process int, thread string, turnEnd harness.TurnEnd, configure func(*store.Agent) error) (handover, error) {
 	h := handover{id: agent.ID}
-	_, err := s.turn(agent, process, false, configure, func() error {
+	err := s.turn(agent, process, false, configure, func() error {
 		if err := s.restoreThreadLocked(agent.ID, agent.Harness, thread); err != nil {
 			return err
 		}

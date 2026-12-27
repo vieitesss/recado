@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -89,12 +90,20 @@ func (s *Service) hasStoredMessage(recipientID, msgID string) bool {
 		return true
 	}
 	damaged := false
-	ids, err := s.Store.MessageIDs(func(error) { damaged = true })
+	ids, locked, err := s.Store.MessageIDsWithLocked(func(error) { damaged = true })
 	if err != nil || damaged {
 		return true
 	}
-	_, ok := ids[msgID]
-	return ok
+	if _, ok := ids[msgID]; ok {
+		return true
+	}
+	for _, mailbox := range locked {
+		ok, err := s.Store.MailboxContainsContext(context.Background(), mailbox, msgID)
+		if err != nil || ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) cleanupUnstoredAttachments(recipientID, msgID string) error {
