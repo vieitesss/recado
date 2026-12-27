@@ -13,8 +13,8 @@ import (
 	"github.com/vieitesss/recado/internal/agents"
 )
 
-func testModel(source Source) *Model {
-	m := New(source)
+func testModel(source Source, remotes ...Remote) *Model {
+	m := New(source, remotes...)
 	m.now = func() time.Time { return testNow }
 	m.home = "/home/me"
 	return m
@@ -212,7 +212,7 @@ func TestSlowReadNeverOverlapsTheNext(t *testing.T) {
 	if got := peak.Load(); got != 1 {
 		t.Errorf("peak concurrent reads = %d, want 1", got)
 	}
-	if m.refreshing {
+	if m.machines[0].refreshing {
 		t.Error("model still refreshing after the read finished")
 	}
 }
@@ -237,7 +237,7 @@ func TestRefreshKeepsAtMostOneTimer(t *testing.T) {
 		}
 	}
 
-	for gen := uint64(1); gen < m.tickGen; gen++ {
+	for gen := uint64(1); gen < m.machines[0].tickGen; gen++ {
 		if _, next := m.Update(tickMsg{gen: gen}); next != nil {
 			t.Errorf("superseded timer %d started a read", gen)
 		}
@@ -245,7 +245,7 @@ func TestRefreshKeepsAtMostOneTimer(t *testing.T) {
 	if _, next := m.Update(tickMsg{}); next != nil {
 		t.Error("a superseded tick started a read")
 	}
-	if _, load := m.Update(tickMsg{gen: m.tickGen}); load == nil {
+	if _, load := m.Update(tickMsg{gen: m.machines[0].tickGen}); load == nil {
 		t.Error("the current timer did not start a read")
 	}
 }

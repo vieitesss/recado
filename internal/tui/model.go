@@ -1,5 +1,5 @@
-// Package tui shows the live agents of this Machine in a read-only terminal
-// view.
+// Package tui shows the live agents of this Machine and of the configured ones
+// in a read-only terminal view.
 package tui
 
 import (
@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/agents"
 )
 
@@ -32,65 +33,176 @@ func LocalSource(lister agents.Lister) Source {
 	return func() ([]agents.Agent, []error, error) { return Read(lister) }
 }
 
+// Remote is another Machine the view reads.
+type Remote struct {
+	Machine string
+	Source  Source
+}
+
+// RemoteSource makes a Source that asks machineName's recado, giving up after
+// remoteTimeout or when ctx ends. selfID is this installation's id, which that
+// Machine knows this one by.
+func RemoteSource(ctx context.Context, lister agents.Lister, machineName, selfID string) Source {
+	return func() ([]agents.Agent, []error, error) {
+		ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
+		defer cancel()
+		list, damaged, err := lister.List(ctx, machineName, false)
+		if err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				err = fmt.Errorf("no answer in %s", remoteTimeout)
+			}
+			return nil, nil, err
+		}
+		for i := range list {
+			list[i].LaunchedBy = creatorFromHere(list[i].LaunchedBy, machineName, selfID)
+		}
+		return list, damaged, nil
+	}
+}
+
+// creatorFromHere rewrites a creator address recorded on machineName as this
+// Machine writes it. One it cannot translate, such as an agent on a third
+// Machine, becomes unknownCreator: the agent is still a Subagent.
+func creatorFromHere(launchedBy, machineName, selfID string) string {
+	if launchedBy == "" {
+		return ""
+	}
+	a, err := addr.Parse(launchedBy)
+	switch {
+	case err != nil:
+		return unknownCreator
+	case a.IsLocal():
+		return addr.Address{Machine: machineName, Agent: a.Agent}.String()
+	case a.Upstream && selfID != "" && a.Machine == selfID:
+		return addr.Local(a.Agent).String()
+	}
+	return unknownCreator
+}
+
+// unknownCreator is no valid address, so it never matches a listed agent.
+const unknownCreator = "?"
+
 const (
 	refreshInterval = 2 * time.Second
-	keysLine        = "↑↓/jk move  r refresh  q/esc/ctrl+c quit"
+	remoteInterval  = 10 * time.Second
+	retryInterval   = time.Minute // while a remote Machine fails
+	remoteTimeout   = 10 * time.Second
+
+	keysLine = "↑↓/jk move  r refresh  q/esc/ctrl+c quit"
 )
 
 type loadMsg struct {
+	machine int
 	list    []agents.Agent
 	damaged []error
 	err     error
 }
 
-type tickMsg struct{ gen uint64 }
+type tickMsg struct {
+	machine int
+	gen     uint64
+}
+
+// machineView is the last listing of one Machine and its refresh timer. Each
+// Machine is read on its own, so a slow one never delays the others.
+type machineView struct {
+	name       string
+	source     Source
+	loaded     bool // has been read at least once
+	refreshing bool
+	tickGen    uint64
+	agents     []agents.Agent
+	damaged    []error
+	err        error     // of the last read
+	readAt     time.Time // of the last good read
+}
+
+func (v *machineView) local() bool { return addr.IsLocalMachine(v.name) }
+
+// interval is the wait before the next read.
+func (v *machineView) interval() time.Duration {
+	switch {
+	case v.local():
+		return refreshInterval
+	case v.err != nil:
+		return retryInterval
+	}
+	return remoteInterval
+}
+
+// heading is the line above the Machine's agents.
+func (v *machineView) heading(now time.Time) string {
+	switch {
+	case v.local():
+		return v.name
+	case v.err != nil && v.loaded:
+		return fmt.Sprintf("%s   unreachable, as of %s ago: %s", v.name, formatAge(now, v.readAt, true), printable(v.err.Error()))
+	case v.err != nil:
+		return fmt.Sprintf("%s   unreachable: %s", v.name, printable(v.err.Error()))
+	case !v.loaded:
+		return v.name + "   connecting"
+	}
+	return v.name
+}
 
 // Model is the Bubble Tea model of the agent view.
 type Model struct {
-	source Source
-	now    func() time.Time
-	home   string
+	now  func() time.Time
+	home string
 
 	width, height int
-	loaded        bool
-	refreshing    bool
-	tickGen       uint64
-	agents        []agents.Agent
-	damaged       []error
+	machines      []*machineView // this Machine first
 	rows          []Row
-	err           error
-	selected      int
-	offset        int
+	selected      int // in rows
+	offset        int // in body
 }
 
-// New makes a model that reads through source.
-func New(source Source) *Model {
+// New makes a model that reads this Machine through local, and each of remotes.
+func New(local Source, remotes ...Remote) *Model {
 	home, _ := os.UserHomeDir()
-	return &Model{source: source, now: time.Now, home: home}
+	m := &Model{now: time.Now, home: home}
+	m.machines = append(m.machines, &machineView{name: addr.LocalMachine, source: local})
+	for _, r := range remotes {
+		m.machines = append(m.machines, &machineView{name: r.Machine, source: r.Source})
+	}
+	return m
 }
 
 // Run starts the view on in and out.
-func Run(source Source, in io.Reader, out io.Writer) error {
-	p := tea.NewProgram(New(source), tea.WithInput(in), tea.WithOutput(out))
+func Run(in io.Reader, out io.Writer, local Source, remotes ...Remote) error {
+	p := tea.NewProgram(New(local, remotes...), tea.WithInput(in), tea.WithOutput(out))
 	_, err := p.Run()
 	return err
 }
 
-func (m *Model) Init() tea.Cmd { return m.load() }
+func (m *Model) Init() tea.Cmd { return m.loadAll() }
 
-func (m *Model) load() tea.Cmd {
-	m.refreshing = true
-	source := m.source
+// loadAll reads every Machine that is not being read already.
+func (m *Model) loadAll() tea.Cmd {
+	var cmds []tea.Cmd
+	for i, v := range m.machines {
+		if !v.refreshing {
+			cmds = append(cmds, m.load(i))
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *Model) load(machine int) tea.Cmd {
+	v := m.machines[machine]
+	v.refreshing = true
+	source := v.source
 	return func() tea.Msg {
 		list, damaged, err := source()
-		return loadMsg{list: list, damaged: damaged, err: err}
+		return loadMsg{machine: machine, list: list, damaged: damaged, err: err}
 	}
 }
 
-func (m *Model) scheduleTick() tea.Cmd {
-	m.tickGen++
-	gen := m.tickGen
-	return tea.Tick(refreshInterval, func(time.Time) tea.Msg { return tickMsg{gen: gen} })
+func (m *Model) scheduleTick(machine int) tea.Cmd {
+	v := m.machines[machine]
+	v.tickGen++
+	gen := v.tickGen
+	return tea.Tick(v.interval(), func(time.Time) tea.Msg { return tickMsg{machine: machine, gen: gen} })
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -107,49 +219,53 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "down", "j":
 			m.move(1)
 		case "r":
-			if !m.refreshing {
-				return m, m.load()
-			}
+			return m, m.loadAll()
 		}
 	case tickMsg:
-		if msg.gen != m.tickGen {
-			return m, nil
-		}
-		if !m.refreshing {
-			return m, m.load()
+		if v := m.machines[msg.machine]; msg.gen == v.tickGen && !v.refreshing {
+			return m, m.load(msg.machine)
 		}
 	case loadMsg:
-		m.refreshing = false
-		if msg.err != nil {
-			m.err = msg.err
-		} else {
-			m.err = nil
-			m.loaded = true
-			m.agents = msg.list
-			m.damaged = msg.damaged
-			previous := m.selectedID()
-			m.rows = BuildRows(m.agents, m.now(), m.home)
-			m.restoreSelection(previous)
+		v := m.machines[msg.machine]
+		v.refreshing = false
+		v.err = msg.err
+		if msg.err == nil {
+			v.loaded = true
+			v.readAt = m.now()
+			v.agents = msg.list
+			v.damaged = msg.damaged
 		}
-		m.clamp()
-		return m, m.scheduleTick()
+		m.rebuild()
+		return m, m.scheduleTick(msg.machine)
 	}
 	return m, nil
 }
 
-func (m *Model) selectedID() string {
+// rebuild works out the rows from the last listings, keeping the selected agent.
+func (m *Model) rebuild() {
+	groups := make([]Group, len(m.machines))
+	for i, v := range m.machines {
+		groups[i] = Group{Machine: v.name, Agents: v.agents, Stale: v.err != nil && !v.local()}
+	}
+	previous := m.selectedAddress()
+	m.rows = BuildRows(groups, m.now(), m.home)
+	m.restoreSelection(previous)
+	m.clamp()
+}
+
+func (m *Model) selectedAddress() string {
 	if m.selected >= 0 && m.selected < len(m.rows) {
-		return m.rows[m.selected].ID
+		return m.rows[m.selected].Address
 	}
 	return ""
 }
 
-func (m *Model) restoreSelection(id string) {
-	if id == "" {
+func (m *Model) restoreSelection(address string) {
+	if address == "" {
 		return
 	}
 	for i, r := range m.rows {
-		if r.ID == id {
+		if r.Address == address {
 			m.selected = i
 			return
 		}
@@ -172,10 +288,11 @@ func (m *Model) move(delta int) {
 
 func (m *Model) notes() []string {
 	notes := []string{}
-	if m.err != nil {
-		notes = append(notes, "error: "+printable(m.err.Error()))
+	local := m.machines[0] // another Machine's failure shows in its heading
+	if local.err != nil {
+		notes = append(notes, "error: "+printable(local.err.Error()))
 	}
-	if note := damageNote(m.damaged); note != "" {
+	if note := damageNote(local.damaged); note != "" {
 		notes = append(notes, note)
 	}
 	return notes
@@ -207,14 +324,14 @@ func (m *Model) viewHeight() int {
 }
 
 type frame struct {
-	header, blank, local, notes bool
-	rows                        int
+	header, blank, heading, notes bool
+	rows                          int
 }
 
 func (m *Model) layout() frame {
 	height := m.viewHeight()
 	noteCount := len(m.notes())
-	f := frame{header: true, blank: true, local: true, notes: true}
+	f := frame{header: true, blank: true, heading: true, notes: true}
 	minRows := 1
 	if height < 2 {
 		minRows = 0
@@ -227,7 +344,7 @@ func (m *Model) layout() frame {
 		if f.blank {
 			n++
 		}
-		if f.local {
+		if f.heading {
 			n++
 		}
 		if f.notes {
@@ -235,7 +352,7 @@ func (m *Model) layout() frame {
 		}
 		return n
 	}
-	for _, drop := range []*bool{&f.blank, &f.notes, &f.local, &f.header} {
+	for _, drop := range []*bool{&f.blank, &f.notes, &f.heading, &f.header} {
 		if fixed()+minRows <= height {
 			break
 		}
@@ -252,38 +369,66 @@ func (m *Model) visibleHeight() int {
 	return m.layout().rows
 }
 
+// bodyLine is one line of the scrolling part of the view: a row, or plain text.
+type bodyLine struct {
+	row   int // index in rows, or -1 for text
+	text  string
+	group int // whose heading belongs above the view when this line is its first
+}
+
+// body is every line below the first Machine's heading, which stays fixed above
+// it and changes as the body scrolls into other Machines.
+func (m *Model) body() []bodyLine {
+	rowLines := RenderRows(m.rows, m.viewWidth())
+	var lines []bodyLine
+	next := 0
+	for g, v := range m.machines {
+		if g > 0 {
+			lines = append(lines,
+				bodyLine{row: -1, group: g - 1},
+				bodyLine{row: -1, text: v.heading(m.now()), group: g - 1})
+		}
+		first := next
+		for ; next < len(m.rows) && m.rows[next].Group == g; next++ {
+			lines = append(lines, bodyLine{row: next, text: rowLines[next], group: g})
+		}
+		if next > first || !v.loaded {
+			continue
+		}
+		text := "  no live agents"
+		if len(v.agents) > 0 {
+			text = "  only Subagents, shown under the agents that launched them"
+		}
+		lines = append(lines, bodyLine{row: -1, text: text, group: g})
+	}
+	return lines
+}
+
+// clamp keeps the selection on a row and scrolls the body to show it. The first
+// and last rows also bring in the text before and after them.
 func (m *Model) clamp() {
-	if len(m.rows) == 0 {
-		m.selected, m.offset = 0, 0
-		return
-	}
-	if m.selected < 0 {
-		m.selected = 0
-	}
-	if m.selected >= len(m.rows) {
-		m.selected = len(m.rows) - 1
-	}
+	m.selected = max(0, min(m.selected, len(m.rows)-1))
 	h := m.visibleHeight()
-	if h < 1 {
+	if len(m.rows) == 0 || h < 1 {
 		m.offset = 0
 		return
 	}
-	if m.selected < m.offset {
-		m.offset = m.selected
+	lines := m.body()
+	at := 0
+	for i, l := range lines {
+		if l.row == m.selected {
+			at = i
+			break
+		}
 	}
-	if m.selected >= m.offset+h {
-		m.offset = m.selected - h + 1
+	if m.selected == len(m.rows)-1 {
+		m.offset = max(m.offset, len(lines)-h)
 	}
-	maxOffset := len(m.rows) - h
-	if maxOffset < 0 {
-		maxOffset = 0
-	}
-	if m.offset > maxOffset {
-		m.offset = maxOffset
-	}
-	if m.offset < 0 {
+	if m.selected == 0 {
 		m.offset = 0
 	}
+	m.offset = max(m.offset, at-h+1)
+	m.offset = min(m.offset, at, max(0, len(lines)-h))
 }
 
 func (m *Model) View() tea.View {
@@ -301,27 +446,22 @@ func (m *Model) View() tea.View {
 	if f.blank {
 		lines = append(lines, "")
 	}
-	if f.local {
-		lines = append(lines, "local")
-	}
-
-	listStart := len(lines)
-	if f.rows > 0 {
-		if len(m.rows) == 0 {
-			if m.loaded {
-				lines = append(lines, clip("  no live agents", width))
-			} else {
-				lines = append(lines, "")
-			}
-		} else {
-			rowLines := RenderRows(m.rows, width)
-			end := min(m.offset+f.rows, len(rowLines))
-			for i := m.offset; i < end; i++ {
-				lines = append(lines, styleRow(rowLines[i], m.rows[i], i == m.selected))
-			}
+	body := m.body()
+	if f.heading {
+		top := 0
+		if m.offset < len(body) {
+			top = body[m.offset].group
 		}
-		for len(lines)-listStart < f.rows {
+		lines = append(lines, clip(m.machines[top].heading(m.now()), width))
+	}
+	for i := m.offset; i < m.offset+f.rows; i++ {
+		switch {
+		case i >= len(body):
 			lines = append(lines, "")
+		case body[i].row >= 0:
+			lines = append(lines, styleRow(body[i].text, m.rows[body[i].row], body[i].row == m.selected))
+		default:
+			lines = append(lines, clip(body[i].text, width))
 		}
 	}
 	if f.notes {
@@ -340,6 +480,9 @@ func styleRow(line string, row Row, selected bool) string {
 	s := lipgloss.NewStyle()
 	if row.Waiting {
 		s = s.Foreground(lipgloss.Yellow).Bold(true)
+	}
+	if row.Stale {
+		s = s.Bold(false).Faint(true)
 	}
 	if selected {
 		s = s.Reverse(true).Bold(true)

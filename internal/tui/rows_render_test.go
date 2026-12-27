@@ -14,7 +14,7 @@ func renderFixture(t *testing.T) []Row {
 	a := liveAgent("main", "/home/me/projects/recado-45", "idle", 14)
 	a.Model = "anthropic/claude-deepseek-v4.1"
 	a.Harness = "claude"
-	rows := BuildRows([]agents.Agent{a}, testNow, "/home/me")
+	rows := BuildRows(localGroup([]agents.Agent{a}), testNow, "/home/me")
 	if len(rows) != 1 {
 		t.Fatalf("rows = %d, want 1", len(rows))
 	}
@@ -68,7 +68,7 @@ func TestRenderRowsKeepsSubagentMarkWhenNarrow(t *testing.T) {
 	a.Harness = "codex"
 	a.Model = "claude-opus-5-6"
 	a.LaunchedBy = "recado://local/gone"
-	rows := BuildRows([]agents.Agent{a}, testNow, "/home/me")
+	rows := BuildRows(localGroup([]agents.Agent{a}), testNow, "/home/me")
 	lines := RenderRows(rows, 34)
 	if len(lines) != 1 || !strings.Contains(lines[0], "subagent") {
 		t.Fatalf("width 34 = %q, want subagent mark", lines)
@@ -82,7 +82,7 @@ func TestRenderRowsIndentAndAlignColumns(t *testing.T) {
 	root := liveAgent("root", "/home/me/a", "busy", 2)
 	child := liveAgent("child", "/home/me/b", "idle", 3)
 	child.LaunchedBy = "recado://local/root"
-	rows := BuildRows([]agents.Agent{root, child}, testNow, "/home/me")
+	rows := BuildRows(localGroup([]agents.Agent{root, child}), testNow, "/home/me")
 	lines := RenderRows(rows, 80)
 	if len(lines) != 2 {
 		t.Fatalf("lines = %d, want 2", len(lines))
