@@ -99,7 +99,7 @@ func TestPushDecision(t *testing.T) {
 			f := setup(t, c.queues)
 			f.register(t, "worker", c.pid, c.state)
 
-			res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil))
+			res, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +134,7 @@ func TestDeliverReturnsMailboxShortIDWithBacklogCollision(t *testing.T) {
 	newer := f.env(t, "asker", "worker", envelope.KindMessage, "newer", nil)
 	newer.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
 
-	res, err := f.svc.Deliver(newer)
+	res, err := f.svc.Send(newer, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestPushIsNotDeliveredAgainByDrain(t *testing.T) {
 	f := setup(t, true)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 
-	res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil))
+	res, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestRejectedPushStaysStored(t *testing.T) {
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	f.fake.Fail = true
 
-	res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil))
+	res, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil), nil)
 	if err != nil {
 		t.Fatalf("Deliver: %v; a rejected push is not a send failure", err)
 	}
@@ -250,7 +250,7 @@ func TestDrainReleasesWhatTheHarnessRefuses(t *testing.T) {
 	for _, body := range []string{"first", "second"} {
 		env := f.env(t, "asker", "worker", envelope.KindMessage, body, nil)
 		ids = append(ids, env.ID)
-		if _, err := f.svc.Deliver(env); err != nil {
+		if _, err := f.svc.Send(env, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -279,7 +279,7 @@ func TestDrainReleasesWhatTheHarnessRefuses(t *testing.T) {
 func TestDrainOfGoneAgentReturnsStoredWithoutPush(t *testing.T) {
 	f := setup(t, true)
 	f.register(t, "worker", deadPID, "")
-	if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil)); err != nil {
+	if _, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil), nil); err != nil {
 		t.Fatal(err)
 	}
 	drained, err := f.svc.drain("worker")
@@ -335,7 +335,7 @@ func TestConcurrentDrainsClaimEachMessageOnce(t *testing.T) {
 
 func TestUnknownRecipient(t *testing.T) {
 	f := setup(t, true)
-	_, err := f.svc.Deliver(f.env(t, "asker", "nobody", envelope.KindMessage, "hi", nil))
+	_, err := f.svc.Send(f.env(t, "asker", "nobody", envelope.KindMessage, "hi", nil), nil)
 	if !errors.Is(err, store.ErrUnknownAgent) {
 		t.Errorf("Deliver(unknown) error = %v, want store.ErrUnknownAgent", err)
 	}
@@ -352,7 +352,7 @@ func TestRemoteRecipientIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.Deliver(env); err == nil {
+	if _, err := f.svc.Send(env, nil); err == nil {
 		t.Error("Deliver(remote) without a machine registry succeeded")
 	}
 }
@@ -368,7 +368,7 @@ func TestRepliesReachTheRightAsker(t *testing.T) {
 		env := f.env(t, asker, "worker", envelope.KindQuestion, asker+" asks", map[string]string{
 			"item": asker, "report": ".agents/reports/" + asker + ".md",
 		})
-		if _, err := f.svc.Deliver(env); err != nil {
+		if _, err := f.svc.Send(env, nil); err != nil {
 			t.Fatal(err)
 		}
 		questions[asker] = env
@@ -379,7 +379,7 @@ func TestRepliesReachTheRightAsker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := f.svc.Reply(addr.Local("worker"), msg.Short, "answer for "+asker)
+		res, err := f.svc.Reply(addr.Local("worker"), msg.Short, "answer for "+asker, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -421,7 +421,7 @@ func TestRepliesReachTheRightAsker(t *testing.T) {
 func TestReplyToUnknownID(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
-	if _, err := f.svc.Reply(addr.Local("worker"), "abcd", "x"); !errors.Is(err, store.ErrUnknownID) {
+	if _, err := f.svc.Reply(addr.Local("worker"), "abcd", "x", nil); !errors.Is(err, store.ErrUnknownID) {
 		t.Errorf("Reply(unknown id) error = %v, want store.ErrUnknownID", err)
 	}
 }
@@ -437,7 +437,7 @@ func TestDeliverPushesOlderStoredMessagesFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "newer", nil))
+	res, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "newer", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +500,7 @@ func TestTurnEndWaitsForInFlightFailedPush(t *testing.T) {
 
 	delivered := make(chan error, 1)
 	go func() {
-		_, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "wake", nil))
+		_, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "wake", nil), nil)
 		delivered <- err
 	}()
 	<-h.started
@@ -571,7 +571,7 @@ func TestTurnStartWaitsForInFlightDelivery(t *testing.T) {
 
 	delivered := make(chan error, 1)
 	go func() {
-		_, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "mid-turn", nil))
+		_, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "mid-turn", nil), nil)
 		delivered <- err
 	}()
 	<-h.entered
@@ -612,7 +612,7 @@ func TestDeliverRendersTheMessageForTheRecipient(t *testing.T) {
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
 	env := f.env(t, "asker", "worker", envelope.KindQuestion, "which branch?", map[string]string{"item": "login"})
 	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
 	texts, err := f.fake.Texts()
@@ -680,7 +680,7 @@ func TestDrainReportsEachMessageItHandedOver(t *testing.T) {
 func TestDrainLeavesMessagesForABusyNonQueueingHarness(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
-	if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil)); err != nil {
+	if _, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -700,7 +700,7 @@ func TestDrainLockedLeavesMessagesForAnAskingNonQueueingHarness(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentAsking)
 	env := f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil)
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
 

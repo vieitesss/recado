@@ -100,7 +100,7 @@ func TestTurnBeganEvent(t *testing.T) {
 	t.Run("marks the agent busy and queued messages read", func(t *testing.T) {
 		f := setup(t, true)
 		f.register(t, "worker", os.Getpid(), store.AgentIdle)
-		res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "hello", nil))
+		res, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "hello", nil), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -276,7 +276,7 @@ func TestPromptStateEvent(t *testing.T) {
 func TestSessionEndedEvent(t *testing.T) {
 	f := setup(t, true)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
-	res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "hello", nil))
+	res, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "hello", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

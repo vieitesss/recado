@@ -58,7 +58,7 @@ func TestHookRejectsUnknownEvent(t *testing.T) {
 func TestHookAdapterOutputFailureRetriesHeldMessages(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
-	msg, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil))
+	msg, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestHookPushFailureAndOutputFailurePreserveBacklogOrder(t *testing.T) {
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	var ids []string
 	for _, body := range []string{"first", "second", "third"} {
-		msg, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, body, nil))
+		msg, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, body, nil), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +135,7 @@ func TestHookPushFailureAndOutputFailurePreserveBacklogOrder(t *testing.T) {
 func TestHookDoesNotHoldDeliveryLockDuringResponse(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
-	if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "first", nil)); err != nil {
+	if _, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "first", nil), nil); err != nil {
 		t.Fatal(err)
 	}
 	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
@@ -159,7 +159,7 @@ func TestHookDoesNotHoldDeliveryLockDuringResponse(t *testing.T) {
 
 	env := f.env(t, "asker", "worker", envelope.KindMessage, "second", nil)
 	delivered := make(chan error, 1)
-	go func() { _, err := f.svc.Deliver(env); delivered <- err }()
+	go func() { _, err := f.svc.Send(env, nil); delivered <- err }()
 	select {
 	case err := <-delivered:
 		close(resume)
@@ -180,7 +180,7 @@ func TestHookDoesNotHoldDeliveryLockDuringResponse(t *testing.T) {
 func TestHookTurnStartMarksHeldMessagesReadAndUsesAdapterResponse(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
-	msg, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil))
+	msg, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestHookHoldHandsOverBacklogWithoutPushing(t *testing.T) {
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
 	var ids []string
 	for _, body := range []string{"first", "second"} {
-		msg, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, body, nil))
+		msg, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, body, nil), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -460,7 +460,7 @@ func TestHookInterruptedTurnKeepsTheSessionBusy(t *testing.T) {
 		t.Fatalf("message after an interrupted turn = %q, want %q", got, store.StateStored)
 	}
 
-	sent, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "after the interrupt", nil))
+	sent, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "after the interrupt", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +543,7 @@ func TestHookEveryTurnEndValue(t *testing.T) {
 func TestHookSessionStartKeepsUnpushableBacklog(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", deadPID, store.AgentBusy)
-	msg, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil))
+	msg, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,11 +573,11 @@ func TestHookSessionStartKeepsUnpushableBacklog(t *testing.T) {
 func TestHookOutputFailureReleasesClaimsForRetry(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", deadPID, store.AgentBusy)
-	first, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "first", nil))
+	first, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "first", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "second", nil))
+	second, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "second", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -720,7 +720,7 @@ func TestDeliverDoesNotPushToARetiredID(t *testing.T) {
 		}
 	}
 
-	msg, err := f.svc.Deliver(f.env(t, "asker", "old", envelope.KindMessage, "waiting", nil))
+	msg, err := f.svc.Send(f.env(t, "asker", "old", envelope.KindMessage, "waiting", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +747,7 @@ func TestResumedSessionGetsTheMessagesThatWaitedForIt(t *testing.T) {
 	}
 	start("old")
 	start("new")
-	msg, err := f.svc.Deliver(f.env(t, "asker", "old", envelope.KindMessage, "waiting", nil))
+	msg, err := f.svc.Send(f.env(t, "asker", "old", envelope.KindMessage, "waiting", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -928,7 +928,7 @@ func (f *fixture) archived(t *testing.T, id string) bool {
 func TestHookSessionStartHandsOverMailWhenArchivingFails(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", deadPID, store.AgentBusy)
-	if _, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil)); err != nil {
+	if _, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil), nil); err != nil {
 		t.Fatal(err)
 	}
 	f.register(t, "stuck", deadPID, "")
@@ -1024,7 +1024,7 @@ func TestHookSessionStartKeepsOrReplacesTheRecordedModel(t *testing.T) {
 func TestHookPromptStateChangesOnlyBetweenBusyAndAsking(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentBusy)
-	res, err := f.svc.Deliver(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil))
+	res, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

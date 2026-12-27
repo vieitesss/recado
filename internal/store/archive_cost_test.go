@@ -71,7 +71,7 @@ func TestGoneAgentsCostNoEntryReads(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := svc.Deliver(env); err != nil {
+				if _, err := svc.Send(env, nil); err != nil {
 					t.Fatal(err)
 				}
 			}),

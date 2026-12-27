@@ -15,7 +15,6 @@ import (
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
-	"github.com/vieitesss/recado/internal/relay"
 	"github.com/vieitesss/recado/internal/remote"
 )
 
@@ -150,7 +149,7 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 // was delivered is reported as sent even when enrollment then failed: an error
 // would invite a retry that stores a second copy.
 func printDelivered(cmd *cobra.Command, res deliver.Result, err error) error {
-	var enrollment *relay.EnrollError
+	var enrollment *deliver.EnrollError
 	switch {
 	case errors.As(err, &enrollment):
 		remark(cmd, "warning: %v\n", enrollment)

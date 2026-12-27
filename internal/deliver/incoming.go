@@ -125,7 +125,7 @@ func (s *Service) Accept(env envelope.Envelope, fromMachine string, route Route)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := s.Deliver(env)
+	res, err := s.PassOn(env)
 	if err != nil {
 		if agent == "" {
 			agent = res.Message.Envelope.To.Agent

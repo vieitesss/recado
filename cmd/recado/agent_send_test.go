@@ -66,7 +66,7 @@ func TestAgentSendAndReplyUpstreamDoNotEnroll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Deliver(question); err != nil {
+	if _, err := svc.PassOn(question); err != nil {
 		t.Fatal(err)
 	}
 	r := relay.Relay{Delivery: svc, Start: func(machine string) error {
@@ -226,7 +226,7 @@ func TestRemoteSendWarnsWhenRepliesMayNotArrive(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if _, err := svc.Deliver(question); err != nil {
+						if _, err := svc.PassOn(question); err != nil {
 							t.Fatal(err)
 						}
 						args[1] = question.ID
@@ -375,7 +375,7 @@ func TestAgentReplyEnrollsRemoteSender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Deliver(question); err != nil {
+	if _, err := svc.PassOn(question); err != nil {
 		t.Fatal(err)
 	}
 	var started []string

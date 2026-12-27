@@ -22,7 +22,7 @@ func TestLocalDeliveryStoresPathsWithoutCopying(t *testing.T) {
 	env := f.env(t, "asker", "worker", envelope.KindQuestion, "which?", nil)
 	source := filepath.Join(t.TempDir(), "notes.txt")
 	env.Attachments = []envelope.Attachment{{Name: "notes.txt", Path: source, Data: []byte("payload")}}
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
 	msg, err := f.st.Resolve("worker", env.ID)
@@ -76,7 +76,7 @@ func TestIncomingAttachmentsMaterializeBeforeStoring(t *testing.T) {
 		return file.Sync()
 	}
 
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.PassOn(env); err != nil {
 		t.Fatal(err)
 	}
 	if !sawAttachedBeforeStore {
@@ -141,7 +141,7 @@ func TestIncomingAttachmentWriteFailureStoresNothingAndCleansPartialFiles(t *tes
 		{Name: "first.txt", Data: []byte("written before failure")},
 		{Name: strings.Repeat("x", 300), Data: []byte("cannot be a file name")},
 	}
-	if _, err := f.svc.Deliver(env); err == nil {
+	if _, err := f.svc.PassOn(env); err == nil {
 		t.Fatal("Deliver succeeded despite an unwritable attachment name")
 	}
 	if _, err := f.st.Resolve("worker", env.ID); !errors.Is(err, store.ErrUnknownID) {
@@ -176,7 +176,7 @@ func TestIncomingAttachmentNameValidation(t *testing.T) {
 			f.register(t, "worker", deadPID, "")
 			env := f.env(t, "remote", "worker", envelope.KindMessage, "bad", nil)
 			env.Attachments = attachments
-			if _, err := f.svc.Deliver(env); err == nil {
+			if _, err := f.svc.PassOn(env); err == nil {
 				t.Fatal("Deliver accepted invalid attachments")
 			}
 			if _, err := f.st.Resolve("worker", env.ID); !errors.Is(err, store.ErrUnknownID) {
@@ -224,7 +224,7 @@ func TestIncomingAttachmentReplacesSymlinkPathsWithoutTouchingTargets(t *testing
 			} else if err := os.Symlink(outside, final); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.svc.Deliver(env); err != nil {
+			if _, err := f.svc.PassOn(env); err != nil {
 				t.Fatalf("Deliver over symlink path: %v", err)
 			}
 			data, err := os.ReadFile(filepath.Join(final, "escape.txt"))
@@ -262,7 +262,7 @@ func TestRetryAfterStoringTheMessageFailsSucceeds(t *testing.T) {
 		}
 		return file.Sync()
 	}
-	if _, err := f.svc.Deliver(env); !errors.Is(err, errSync) {
+	if _, err := f.svc.PassOn(env); !errors.Is(err, errSync) {
 		t.Fatalf("first Deliver = %v, want the mailbox sync error", err)
 	}
 	final := filepath.Join(f.st.Root(), "files", env.ID)
@@ -274,7 +274,7 @@ func TestRetryAfterStoringTheMessageFailsSucceeds(t *testing.T) {
 	}
 
 	failMailbox = false
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.PassOn(env); err != nil {
 		t.Fatalf("retry after failed store: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(final, "note.txt"))
@@ -309,7 +309,7 @@ func TestLookupFailureAfterWritingFilesCleansThem(t *testing.T) {
 		}
 		return file.Sync()
 	}
-	if _, err := f.svc.Deliver(env); !errors.Is(err, store.ErrUnknownAgent) {
+	if _, err := f.svc.PassOn(env); !errors.Is(err, store.ErrUnknownAgent) {
 		t.Fatalf("Deliver = %v, want the lookup error", err)
 	}
 	if !removed {
@@ -338,7 +338,7 @@ func TestDeliveryClearsLeftoverFilesFromAKilledProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.PassOn(env); err != nil {
 		t.Fatalf("Deliver over a killed process's files: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(final, "note.txt"))
@@ -360,13 +360,13 @@ func TestFilesNamedByAnotherRecipientAreNeverDeleted(t *testing.T) {
 	env := f.env(t, "remote", "first", envelope.KindMessage, "first", nil)
 	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
 	env.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("first")}}
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.PassOn(env); err != nil {
 		t.Fatal(err)
 	}
 	other := env
 	other.To = addr.Local("second")
 	other.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("second")}}
-	if _, err := f.svc.Deliver(other); err == nil {
+	if _, err := f.svc.PassOn(other); err == nil {
 		t.Fatal("Deliver overwrote files for a message id another recipient holds")
 	}
 	data, err := os.ReadFile(filepath.Join(f.st.Root(), "files", env.ID, "note.txt"))
@@ -384,12 +384,12 @@ func TestRepeatedMessageIDLeavesItsFilesIntact(t *testing.T) {
 	env := f.env(t, "remote", "worker", envelope.KindMessage, "first", nil)
 	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
 	env.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("first")}}
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.PassOn(env); err != nil {
 		t.Fatal(err)
 	}
 	repeat := env
 	repeat.Attachments = []envelope.Attachment{{Name: "note.txt", Data: []byte("second")}}
-	if _, err := f.svc.Deliver(repeat); err != nil {
+	if _, err := f.svc.PassOn(repeat); err != nil {
 		t.Fatalf("repeat delivery failed: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(f.st.Root(), "files", env.ID, "note.txt"))
@@ -434,14 +434,14 @@ func TestConcurrentRecipientsWithSameIDWaitForEachOther(t *testing.T) {
 	}
 	doneA := make(chan outcome, 1)
 	go func() {
-		res, err := f.svc.Deliver(envA)
+		res, err := f.svc.PassOn(envA)
 		doneA <- outcome{res, err}
 	}()
 	<-aPaused
 
 	doneB := make(chan outcome, 1)
 	go func() {
-		res, err := f.svc.Deliver(envB)
+		res, err := f.svc.PassOn(envB)
 		doneB <- outcome{res, err}
 	}()
 	var b outcome
@@ -518,7 +518,7 @@ func TestMessagesWithoutAttachmentBytesSkipTheFilesLock(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
-				_, err := f.svc.Deliver(tc.env)
+				_, err := f.svc.Send(tc.env, nil)
 				done <- err
 			}()
 			select {
@@ -549,7 +549,7 @@ func TestAttachmentsToUpstreamTravelInOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.Attachments = []envelope.Attachment{{Name: "x.txt", Path: source, Data: []byte("payload")}}
-	if _, err := f.svc.Deliver(env); err != nil {
+	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatalf("Deliver = %v, want attachments stored in the outbox", err)
 	}
 	if err := os.Remove(source); err != nil {
@@ -587,10 +587,10 @@ func TestAttachmentsToUpstreamTravelInOutbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.Deliver(question); err != nil {
+	if _, err := f.svc.PassOn(question); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.Reply(addr.Local("worker"), question.ID, "answer", envelope.Attachment{Name: "x.txt", Path: source, Data: []byte("reply")}); err != nil {
+	if _, err := f.svc.Reply(addr.Local("worker"), question.ID, "answer", nil, envelope.Attachment{Name: "x.txt", Path: source, Data: []byte("reply")}); err != nil {
 		t.Fatalf("Reply = %v, want attachment stored in the outbox", err)
 	}
 	batch, err = f.st.ReadOutbox(0, []string{"host"})
@@ -606,7 +606,7 @@ func TestAttachmentsToUpstreamTravelInOutbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.Deliver(plain); err != nil {
+	if _, err := f.svc.Send(plain, nil); err != nil {
 		t.Fatal(err)
 	}
 	line, err := plain.Line()

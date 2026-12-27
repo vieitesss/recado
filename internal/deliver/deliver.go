@@ -6,7 +6,6 @@ package deliver
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
@@ -33,53 +32,6 @@ type Result struct {
 	Pushed   bool // handed to the live harness now, rather than left to drain
 	Gone     bool // the recipient is registered but has no live session
 	Repeated bool // the id was already in the recipient's Mailbox
-}
-
-// Deliver stores env and, when the recipient is live and its harness can take
-// messages now, hands it over behind any older stored messages, in order.
-// Everything from reading the recipient's state to the push happens under the
-// recipient's delivery lock, so a turn boundary cannot interleave.
-func (s *Service) Deliver(env envelope.Envelope) (Result, error) {
-	from, to := env.From, env.To
-	if len(env.Attachments) > 0 {
-		if to.Upstream {
-			// Only the bytes travel; the sender's local path stays local.
-			wire := make([]envelope.Attachment, len(env.Attachments))
-			for i, a := range env.Attachments {
-				wire[i] = envelope.Attachment{Name: a.Name, Data: a.Data}
-			}
-			env.Attachments = wire
-		} else if to.IsLocal() && hasAttachmentPaths(env.Attachments) {
-			local, err := localAttachments(env.Attachments)
-			if err != nil {
-				return Result{}, err
-			}
-			env.Attachments = local
-		}
-	}
-	if to.Upstream {
-		if !from.IsLocal() {
-			return Result{}, fmt.Errorf("%w for upstream send: %s", ErrNonLocalSender, from)
-		}
-		if err := s.Store.AppendOutbox(env); err != nil {
-			return Result{}, err
-		}
-		return Result{Message: store.Message{Envelope: env, Short: strings.ToLower(env.ID), State: store.StateStored}}, nil
-	}
-	if !to.IsLocal() {
-		if !from.IsLocal() {
-			return Result{}, fmt.Errorf("%w for remote send: %s", ErrNonLocalSender, from)
-		}
-		return s.deliverRemote(env, from, to)
-	}
-	agent, err := s.Store.ResolveRecipient(to.Agent)
-	if err != nil {
-		return Result{}, err
-	}
-	if agent.ID != to.Agent {
-		env.To = addr.Local(agent.ID)
-	}
-	return s.deliverTo(env, agent.ID)
 }
 
 func (s *Service) deliverTo(env envelope.Envelope, id string) (Result, error) {
@@ -198,8 +150,9 @@ func (s *Service) release(id string, msgs []store.Message) (map[string]store.Mes
 }
 
 // Reply answers the message query in from's mailbox. The answer goes to that
-// message's sender, carries its id in reply_to, and copies its meta.
-func (s *Service) Reply(from addr.Address, query, body string, attachments ...envelope.Attachment) (Result, error) {
+// message's sender, carries its id in reply_to, and copies its meta. It sends
+// like Send, so its Result and error are read the same way.
+func (s *Service) Reply(from addr.Address, query, body string, enroll Enroller, attachments ...envelope.Attachment) (Result, error) {
 	if !from.IsLocal() {
 		return Result{}, fmt.Errorf("%w for reply: %s", ErrNonLocalSender, from)
 	}
@@ -216,7 +169,7 @@ func (s *Service) Reply(from addr.Address, query, body string, attachments ...en
 	if len(attachments) > 0 {
 		env.Attachments = append([]envelope.Attachment(nil), attachments...)
 	}
-	return s.Deliver(env)
+	return s.Send(env, enroll)
 }
 
 type drainResult struct {
