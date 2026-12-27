@@ -133,6 +133,32 @@ type EndpointCapturer interface {
 	SessionEndpoint(env []string) (endpoint, token string, ok bool)
 }
 
+// SessionVars is the optional capability of a harness that exports variables
+// about its session to every command it spawns. A harness whose variable names
+// its session puts it first. The launcher unsets them all so a nested session
+// does not inherit the outer one.
+type SessionVars interface {
+	SessionVars() []string
+}
+
+// ProcessMatcher is the optional capability of a harness that names the
+// executable its process runs as, so identity can find the innermost harness
+// in the process chain.
+type ProcessMatcher interface {
+	MatchesProcess(command string) bool
+}
+
+// EndpointRule is the optional capability of a harness whose push endpoint
+// names its session, so refreshing the stored endpoint must keep the same
+// session. Antigravity's endpoint is the language-server address and
+// conversation id joined by "/".
+type EndpointRule interface {
+	// MayReplaceEndpoint reports whether captured may replace stored without
+	// moving the agent to another session. An empty stored endpoint records no
+	// session yet.
+	MayReplaceEndpoint(stored, captured string) bool
+}
+
 // Set is the harnesses this binary knows.
 type Set []Harness
 

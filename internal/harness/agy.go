@@ -51,6 +51,12 @@ func (a *Agy) SessionID(env []string) (string, bool) {
 	return id, true
 }
 
+// SessionVars returns the variables Antigravity exports to every command it
+// spawns, the conversation id first.
+func (a *Agy) SessionVars() []string {
+	return []string{"ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"}
+}
+
 // SessionEndpoint extracts the Antigravity language-server endpoint and CSRF
 // token from a tool command's environment. Lifecycle hooks never receive these
 // variables, so non-hook CLI commands capture them passively to arm idle push.
@@ -84,6 +90,14 @@ func (a *Agy) SessionEndpoint(env []string) (endpoint, token string, ok bool) {
 	return lsAddr + "/" + convID, token, true
 }
 
+// MayReplaceEndpoint reports whether a captured endpoint names the same
+// Antigravity conversation as the stored one.
+func (a *Agy) MayReplaceEndpoint(stored, captured string) bool {
+	_, storedConv, hasStored := strings.Cut(stored, "/")
+	_, capturedConv, _ := strings.Cut(captured, "/")
+	return !hasStored || storedConv == "" || storedConv == capturedConv
+}
+
 // QueuesWhileBusy reports Antigravity's limit: `agentapi send-message` delivers
 // at the next model invocation inside a running turn, so recado pushes only
 // while idle and lets Stop hand over messages that arrived mid-turn.
@@ -97,6 +111,9 @@ func (a *Agy) SingleSession() bool { return false }
 // FailOpen reports that a broken hook must not block the user's Antigravity
 // session.
 func (a *Agy) FailOpen() bool { return true }
+
+// MatchesProcess reports whether command runs an Antigravity process.
+func (a *Agy) MatchesProcess(command string) bool { return isAgyProcess(command) }
 
 // Shims is empty: Antigravity is installed by merging a "recado" section into
 // ~/.gemini/config/hooks.json. See HookSettings.

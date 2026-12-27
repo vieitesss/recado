@@ -60,6 +60,12 @@ func (c *Codex) SessionID(env []string) (string, bool) {
 	return id, true
 }
 
+// SessionVars returns the variables Codex exports to every command it spawns,
+// the thread id first and the older session id second.
+func (c *Codex) SessionVars() []string {
+	return []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"}
+}
+
 // QueuesWhileBusy reports Codex's limit: a queued message becomes a new turn
 // once the running one ends, so recado pushes only while idle and lets Stop
 // hand over messages that arrived mid-turn.
@@ -74,6 +80,13 @@ func (c *Codex) SingleSession() bool { return false }
 
 // FailOpen reports that a broken hook must not block the user's Codex session.
 func (c *Codex) FailOpen() bool { return true }
+
+// IgnoreFailure reports that Codex's asking and resumed hooks only observe a
+// prompt, so a failure must not block it.
+func (c *Codex) IgnoreFailure(event string) bool { return promptObservation(event) }
+
+// MatchesProcess reports whether command runs a Codex process.
+func (c *Codex) MatchesProcess(command string) bool { return isProcess(command, "codex") }
 
 // Shims is empty: Codex is installed by merging hook entries into its hooks
 // file. See HookSettings.

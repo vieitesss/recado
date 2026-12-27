@@ -1,6 +1,10 @@
 package harness
 
-import "testing"
+import (
+	"regexp"
+	"slices"
+	"testing"
+)
 
 func TestSetLookup(t *testing.T) {
 	echo := &Fake{Dir: t.TempDir()}
@@ -31,6 +35,62 @@ func TestSingleSessionIsAPerHarnessCapability(t *testing.T) {
 		}
 		if single, ok := h.(SingleSession); !ok || single.SingleSession() {
 			t.Errorf("%s reports one session per process, though its server can host several conversations", name)
+		}
+	}
+}
+
+func TestDefaultHarnessFacts(t *testing.T) {
+	want := map[string]struct {
+		vars     []string
+		asking   bool
+		resumed  bool
+		failOpen bool
+	}{
+		"pi":       {},
+		"claude":   {vars: []string{"CLAUDECODE"}, asking: true, resumed: true, failOpen: true},
+		"opencode": {},
+		"agy":      {vars: []string{"ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"}, failOpen: true},
+		"codex":    {vars: []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"}, asking: true, resumed: true, failOpen: true},
+	}
+	namePattern := regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	seen := map[string]bool{}
+	for _, h := range Default() {
+		seen[h.Name()] = true
+		w, ok := want[h.Name()]
+		if !ok {
+			t.Errorf("Default() includes %q without an entry in TestDefaultHarnessFacts", h.Name())
+			continue
+		}
+		var vars []string
+		if env, ok := h.(SessionVars); ok {
+			vars = env.SessionVars()
+		}
+		if !slices.Equal(vars, w.vars) {
+			t.Errorf("%s session variables = %v, want %v", h.Name(), vars, w.vars)
+		}
+		for _, name := range vars {
+			if !namePattern.MatchString(name) {
+				t.Errorf("%s session variable %q is not a plain variable name", h.Name(), name)
+			}
+		}
+		var asking, resumed, failOpen bool
+		if policy, ok := h.(HookFailurePolicy); ok {
+			asking = policy.IgnoreFailure("asking")
+			resumed = policy.IgnoreFailure("resumed")
+			if policy.IgnoreFailure("turn-end") {
+				t.Errorf("%s ignores a failed turn-end hook", h.Name())
+			}
+		}
+		if hooks, ok := h.(Hooks); ok {
+			failOpen = hooks.FailOpen()
+		}
+		if asking != w.asking || resumed != w.resumed || failOpen != w.failOpen {
+			t.Errorf("%s ignores asking/resumed = %v/%v and fails open = %v, want %v/%v and %v", h.Name(), asking, resumed, failOpen, w.asking, w.resumed, w.failOpen)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("Default() has no %s harness, which TestDefaultHarnessFacts pins", name)
 		}
 	}
 }

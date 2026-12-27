@@ -64,6 +64,17 @@ func (c *Claude) QueuesWhileBusy() bool { return false }
 // new session id in the same process, so the ids it registered before are gone.
 func (c *Claude) SingleSession() bool { return true }
 
+// SessionVars returns the variable Claude Code exports to every command it
+// spawns.
+func (c *Claude) SessionVars() []string { return []string{"CLAUDECODE"} }
+
+// MatchesProcess reports whether command runs a Claude Code process.
+func (c *Claude) MatchesProcess(command string) bool { return isClaudeProcess(command) }
+
+// IgnoreFailure reports that Claude Code's asking and resumed hooks only
+// observe a prompt, so a failure must not block it.
+func (c *Claude) IgnoreFailure(event string) bool { return promptObservation(event) }
+
 // DefaultHook is the ordinary shim protocol. The installed Claude flags also
 // retain their historical meaning for callers without a custom hook dialect.
 func DefaultHook(req HookRequest) HookPlan {

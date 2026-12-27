@@ -102,7 +102,7 @@ func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 	// its settings file runs hooks in the environment it started with, so there
 	// a pair naming that harness came from a parent session.
 	_, fromSettings := h.(Settings)
-	codexEnv := hasCodexSessionEnv(i.Env)
+	codexEnv := i.hasCodexSessionEnv()
 	// A Codex hook that sees Codex's shell variables is running in a Codex
 	// nested inside another Codex: the variable names the parent and the
 	// payload names this session, so neither a launcher address nor the
@@ -152,7 +152,7 @@ func (i Identity) LaunchedBy(launched bool) string {
 		return ""
 	}
 	marker := EnvHarness(i.Env)
-	if hasCodexSessionEnv(i.Env) && (marker == "" || i.settingsMarker(marker)) {
+	if i.hasCodexSessionEnv() && (marker == "" || i.settingsMarker(marker)) {
 		return ""
 	}
 	if launched || marker == "" {
@@ -230,7 +230,7 @@ func (i Identity) innermost(found []detection) detection {
 			break
 		}
 		for _, d := range found {
-			if matchesHarnessProcess(d.harness.Name(), p.command) {
+			if match, ok := d.harness.(ProcessMatcher); ok && match.MatchesProcess(p.command) {
 				matched = append(matched, d)
 				break
 			}
@@ -289,7 +289,11 @@ func (i Identity) knownCodexThread() (string, bool) {
 	if i.KnownAgent == nil {
 		return "", false
 	}
-	thread, ok := lookupEnv(i.Env, "CODEX_THREAD_ID")
+	vars := codexSessionVars()
+	if len(vars) == 0 {
+		return "", false
+	}
+	thread, ok := lookupEnv(i.Env, vars[0])
 	if !ok {
 		return "", false
 	}
@@ -300,14 +304,19 @@ func (i Identity) knownCodexThread() (string, bool) {
 	return id, true
 }
 
+// codexSessionVars asks the Codex adapter which variables name its session.
+func codexSessionVars() []string {
+	return (&Codex{}).SessionVars()
+}
+
 // hasCodexSessionEnv reports whether a shell inherited Codex's session
-// variables. Codex exports both to every command it spawns, so a hook that
-// sees either was started from a Codex command and its RECADO_ADDR belongs to
+// variables. Codex exports them to every command it spawns, so a hook that
+// sees one was started from a Codex command and its RECADO_ADDR belongs to
 // that outer session. A blank value counts as unset, as Codex.SessionID treats
 // it; any non-blank value counts as set even when it names no valid id.
-func hasCodexSessionEnv(env []string) bool {
-	for _, name := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
-		if value, ok := lookupEnv(env, name); ok && strings.TrimSpace(value) != "" {
+func (i Identity) hasCodexSessionEnv() bool {
+	for _, name := range codexSessionVars() {
+		if value, ok := lookupEnv(i.Env, name); ok && strings.TrimSpace(value) != "" {
 			return true
 		}
 	}
@@ -353,19 +362,6 @@ type detection struct {
 	id      string
 	named   bool
 	native  bool
-}
-
-var harnessProcesses = map[string]func(string) bool{
-	"agy":      isAgyProcess,
-	"claude":   isClaudeProcess,
-	"codex":    func(command string) bool { return isProcess(command, "codex") },
-	"opencode": func(command string) bool { return isProcess(command, "opencode") },
-	"pi":       func(command string) bool { return isProcess(command, "pi") },
-}
-
-func matchesHarnessProcess(name, command string) bool {
-	match, ok := harnessProcesses[name]
-	return ok && match(command)
 }
 
 func isProcess(command string, names ...string) bool {
