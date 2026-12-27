@@ -625,6 +625,35 @@ func TestIdentityWhoamiPrefersTheInnermostHarness(t *testing.T) {
 	}
 }
 
+func TestIdentityWhoamiIsStableAcrossTheRecadoChildStep(t *testing.T) {
+	env := []string{
+		"ANTIGRAVITY_CONVERSATION_ID=11111111-1111-1111-1111-111111111111",
+		"CODEX_THREAD_ID=" + identityCodex,
+	}
+	for _, tc := range []struct {
+		name  string
+		chain map[int]process
+		want  string
+	}{
+		{"codex innermost behind a recado child", ancestorChain("recado", "sh", "codex", "agy"), identityCodexID},
+		{"codex innermost in process", ancestorChain("sh", "codex", "agy"), identityCodexID},
+		{"agy innermost behind a recado child", ancestorChain("recado", "sh", "agy", "codex"), "11111111"},
+		{"agy innermost in process", ancestorChain("sh", "agy", "codex"), "11111111"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := (Identity{
+				Harnesses: Default(),
+				Env:       env,
+				start:     400,
+				processes: func() map[int]process { return tc.chain },
+			}).Whoami()
+			if err != nil || got != addr.Local(tc.want) {
+				t.Fatalf("Whoami(%v) = %v, %v; want recado://local/%s", env, got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestIdentityWhoamiKeepsTheNativeAnswerBehindAnUnrecognisedProcess(t *testing.T) {
 	const claudeID = "01a177db"
 	env := []string{

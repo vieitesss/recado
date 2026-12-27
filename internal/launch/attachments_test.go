@@ -529,8 +529,8 @@ func TestLaunchFileFailedOrInterruptedCleansUp(t *testing.T) {
 		marker := filepath.Join(rf.root, "after-validation")
 		gatePath := filepath.Join(rf.root, "validation-gate")
 		releaseGate := newFIFOGate(t, gatePath)
-		wrapRecado(t, rf.fixture, fmt.Sprintf(`
-if [ "${1:-}" = "whoami" ] && [ ! -f %q ]; then
+		wrapSSH(t, rf, fmt.Sprintf(`
+if [ ! -f %q ]; then
     : > %q
     read _ < %q || true
 fi`, marker, marker, gatePath))

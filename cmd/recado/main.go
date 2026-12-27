@@ -17,6 +17,7 @@ import (
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/agents"
+	"github.com/vieitesss/recado/internal/caller"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
@@ -239,28 +240,12 @@ func (a *app) service() (*deliver.Service, error) {
 	return &deliver.Service{Store: st, Harnesses: a.Harnesses, Machines: r}, nil
 }
 
-func (a *app) identity(env []string) harness.Identity {
-	return harness.Identity{Harnesses: a.Harnesses, Env: env, KnownAgent: a.hasAgent}
-}
-
-func (a *app) hasAgent(id string) bool {
-	root, err := a.storeRoot()
-	if err != nil {
-		return false
-	}
-	if _, err := os.Stat(filepath.Join(root, "agents")); err != nil {
-		return false
-	}
-	st, err := store.Open(root)
-	if err != nil {
-		return false
-	}
-	_, err = st.Lookup(id)
-	return err == nil
+func (a *app) caller() caller.Resolver {
+	return caller.Resolver{Harnesses: a.Harnesses, Env: os.Environ(), Root: a.Root, Machines: a.Machines}
 }
 
 func (a *app) whoami() (addr.Address, error) {
-	self, err := a.identity(os.Environ()).Whoami()
+	self, err := a.caller().Whoami()
 	if err != nil {
 		return addr.Address{}, usage(err)
 	}

@@ -446,6 +446,7 @@ func newFixture(t *testing.T) *fixture {
 			"SUBAGENT_STARTUP_POLLS":       "0",
 			"SUBAGENT_BRIEF_POLLS":         "10",
 			"SUBAGENT_REGISTER_TIMEOUT_MS": "20",
+			"RECADO_ADDR":                  "manager",
 			"CLAUDECODE":                   "1",
 			"PATH":                         binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		},
@@ -801,31 +802,7 @@ exec /bin/sh -c "$@"
 	recadoStub := `#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$FIXTURE_DIR/recado.log"
-case "${1:-}" in
-    whoami)
-        if [ -f "$FIXTURE_DIR/recado-whoami-fail" ]; then
-            exit 1
-        fi
-        if [ "${2:-}" = "--upstream" ]; then
-            if [ -f "$FIXTURE_DIR/recado-upstream-fail" ]; then
-                printf 'recado: installation id: cannot write machines.toml\n' >&2
-                exit 1
-            fi
-            printf 'recado+upstream://testinstallationid/manager\n'
-        elif [ -f "$FIXTURE_DIR/recado-whoami" ]; then
-            cat "$FIXTURE_DIR/recado-whoami"
-        else
-            printf 'recado://local/manager\n'
-        fi
-        ;;
-    send)
-        if [ -f "$FIXTURE_DIR/recado-send-fail" ]; then
-            printf 'Error: relay unreachable\n' >&2
-            exit 1
-        fi
-        exit 0
-        ;;
-esac
+exit 1
 `
 	piStub := `#!/bin/sh
 set -eu
@@ -1437,16 +1414,6 @@ func holdLaunchLock(t *testing.T, stateDir string) func() {
 	}
 	t.Cleanup(release)
 	return release
-}
-
-func wrapRecado(t *testing.T, f *fixture, body string) {
-	t.Helper()
-	path := filepath.Join(f.binDir, "recado")
-	orig := path + ".orig"
-	if err := os.Rename(path, orig); err != nil {
-		t.Fatalf("rename recado stub: %v", err)
-	}
-	writeExe(t, path, "#!/bin/sh\nset -eu\n"+body+"\nexec \""+orig+"\" \"$@\"\n")
 }
 
 func gitOutput(t *testing.T, repo string, args ...string) string {
