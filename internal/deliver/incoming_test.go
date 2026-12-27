@@ -161,6 +161,22 @@ func TestAcceptHandlesBadAttachmentsByRoute(t *testing.T) {
 			}
 		}
 	})
+	t.Run("relay hands the cleaned envelope to a refusal", func(t *testing.T) {
+		f := setup(t, false)
+		env, err := envelope.New(addr.Local("asker"), upstream(t, "host", "ghost"), envelope.KindMessage, "bad", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.Attachments = []envelope.Attachment{{Name: "../escape", Data: []byte("x")}}
+		route := Route{AcceptedUpstream: []string{"host"}, NoteBadAttachments: true}
+		ans := f.svc.Accept(env, "rpi", route)
+		if ans.Outcome != Refused || ans.Refusal != RefusedRecipient {
+			t.Fatalf("Accept = %+v, want recipient refusal", ans)
+		}
+		if len(ans.Envelope.Attachments) != 0 || !strings.Contains(ans.Envelope.Body, "attachments rejected") {
+			t.Fatalf("refusal envelope = %+v, want bad attachments dropped and noted", ans.Envelope)
+		}
+	})
 }
 
 func TestAcceptFindsRepeatsForEachRoute(t *testing.T) {

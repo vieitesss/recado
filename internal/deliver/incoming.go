@@ -54,6 +54,9 @@ type Route struct {
 type Answer struct {
 	Outcome Outcome
 	Result  Result
+	// Envelope is the incoming envelope after the route dropped bad
+	// Attachments and noted them in its Body, before route rewrites.
+	Envelope envelope.Envelope
 	// Agent is the local agent id the envelope was resolved to, when resolved.
 	Agent string
 	// Refusal says why when Outcome is Refused.
@@ -75,49 +78,52 @@ func (s *Service) Accept(env envelope.Envelope, fromMachine string, route Route)
 	if len(env.Attachments) > 0 {
 		if err := ValidateIncomingAttachments(env.Attachments); err != nil {
 			if !route.NoteBadAttachments {
-				return Answer{Outcome: Refused, Refusal: RefusedAttachment, Reason: err.Error(), Err: err}
+				return Answer{Outcome: Refused, Refusal: RefusedAttachment, Envelope: env, Reason: err.Error(), Err: err}
 			}
 			env.Attachments = nil
 			env.Body = envelope.AttachmentsRejected(env.Body, err.Error())
 		}
 	}
+	incoming := env
 	if route.AlreadyDealt != nil {
 		file, err := route.AlreadyDealt(env.ID)
 		if err != nil {
-			return Answer{Outcome: TryLater, Err: err}
+			return Answer{Outcome: TryLater, Envelope: incoming, Err: err}
 		}
 		if file != "" {
-			return Answer{Outcome: AlreadyHad, File: file}
+			return Answer{Outcome: AlreadyHad, Envelope: incoming, File: file}
 		}
 	}
 	if fromMachine != UnknownMachine && !env.From.IsLocal() {
 		err := fmt.Errorf("invalid remote sender %q", env.From)
-		return Answer{Outcome: Refused, Refusal: RefusedRoute, Reason: err.Error(), Err: err}
+		return Answer{Outcome: Refused, Refusal: RefusedRoute, Envelope: incoming, Reason: err.Error(), Err: err}
 	}
 	if route.AcceptedUpstream != nil {
 		if !env.To.Upstream || !slices.Contains(route.AcceptedUpstream, env.To.Machine) {
 			err := fmt.Errorf("invalid upstream recipient %q", env.To)
-			return Answer{Outcome: Refused, Refusal: RefusedRoute, Reason: err.Error(), Err: err}
+			return Answer{Outcome: Refused, Refusal: RefusedRoute, Envelope: incoming, Reason: err.Error(), Err: err}
 		}
 		if fromMachine != UnknownMachine {
 			env.From = addr.Address{Machine: fromMachine, Agent: env.From.Agent}
 		}
-		return s.acceptUpstream(env, route)
+		ans := s.acceptUpstream(env, route)
+		ans.Envelope = incoming
+		return ans
 	}
 	res, err := s.Deliver(env)
 	if err != nil {
 		agent := res.Message.Envelope.To.Agent
 		if isUnresolvedRecipient(err) {
-			return Answer{Outcome: Refused, Refusal: RefusedRecipient, Agent: agent, Reason: NoticeReason(env, err), Err: err}
+			return Answer{Outcome: Refused, Refusal: RefusedRecipient, Envelope: incoming, Agent: agent, Reason: NoticeReason(env, err), Err: err}
 		}
 		stored := res.Message.Envelope.ID != ""
-		return Answer{Outcome: TryLater, Result: res, Agent: agent, Err: err, Stored: stored}
+		return Answer{Outcome: TryLater, Result: res, Envelope: incoming, Agent: agent, Err: err, Stored: stored}
 	}
 	agent := res.Message.Envelope.To.Agent
 	if res.Repeated {
-		return Answer{Outcome: AlreadyHad, Result: res, Agent: agent, File: s.Store.MailboxPath(agent)}
+		return Answer{Outcome: AlreadyHad, Result: res, Envelope: incoming, Agent: agent, File: s.Store.MailboxPath(agent)}
 	}
-	return Answer{Outcome: Accepted, Result: res, Agent: agent}
+	return Answer{Outcome: Accepted, Result: res, Envelope: incoming, Agent: agent}
 }
 
 func (s *Service) acceptUpstream(env envelope.Envelope, route Route) Answer {
