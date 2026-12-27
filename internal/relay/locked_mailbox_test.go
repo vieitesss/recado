@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -221,5 +222,75 @@ func TestPullStopsWaitingForALockedMailboxThatHoldsTheMessage(t *testing.T) {
 	}
 	if bodies := rig.bodies(t, "bob"); len(bodies) != 1 || bodies[0] != "held" {
 		t.Fatalf("bob got %q after the writer removed its unsynced line", bodies)
+	}
+}
+
+func appendRaw(t *testing.T, path, data string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(data); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A locked mailbox that already showed damage when ids were read is not
+// reported again when its lock frees up and it is absorbed, while a mailbox
+// whose only damage was the unsynced last line still reports once then.
+func TestDealtWithLogsEachDamagedMailboxOnce(t *testing.T) {
+	rig := newPullRig(t)
+	for _, name := range []string{"alice", "bob"} {
+		seed, err := envelope.New(addr.Local("worker"), addr.Local(name), envelope.KindMessage, "seed "+name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		createMailbox(t, rig.inbox(name), seed)
+	}
+	appendRaw(t, rig.inbox("alice"), "{broken\nstill broken\n")
+	appendRaw(t, rig.inbox("bob"), "{broken\n")
+	_, unlockAlice := lockMailbox(t, rig.inbox("alice"))
+	_, unlockBob := lockMailbox(t, rig.inbox("bob"))
+	other, err := envelope.New(addr.Local("worker"), addr.Local("other"), envelope.KindMessage, "other", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	holder := func() {
+		t.Helper()
+		if _, err := rig.dealt.holder(context.Background(), rig.local, rig.base+".undeliverable", other.ID, &log, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const warning = "a replay may repeat what it cannot read"
+
+	holder()
+	if got := strings.Count(log.String(), warning); got != 1 {
+		t.Fatalf("warnings = %d, want 1 from alice's unsynced read: %s", got, log.String())
+	}
+	if !strings.Contains(log.String(), rig.inbox("alice")) || strings.Contains(log.String(), rig.inbox("bob")) {
+		t.Fatalf("warnings = %q, want only alice", log.String())
+	}
+
+	unlockAlice()
+	holder()
+	if got := strings.Count(log.String(), warning); got != 1 {
+		t.Fatalf("warnings after absorbing alice = %d, want 1: %s", got, log.String())
+	}
+
+	unlockBob()
+	holder()
+	if got := strings.Count(log.String(), warning); got != 2 {
+		t.Fatalf("warnings after absorbing bob = %d, want 2: %s", got, log.String())
+	}
+	for _, name := range []string{"alice", "bob"} {
+		if got := strings.Count(log.String(), rig.inbox(name)); got != 1 {
+			t.Fatalf("%s appears %d times, want one warning: %s", name, got, log.String())
+		}
 	}
 }
