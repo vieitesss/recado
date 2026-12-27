@@ -13,6 +13,8 @@ all delivery. We accepted
 per-harness shims and file locking as the price of having nothing to keep
 running.
 
+The process that listens for Peers ([ADR 0015](0015-peers-deliver-directly.md))
+follows the same rule: it opens its port only while a local agent is alive.
 Sending held messages to a Peer is the one exception to living only while a
 local agent does: that process runs while messages are held, for at most 24
 hours after the last local agent is gone. A peer can't ask for them, so without
