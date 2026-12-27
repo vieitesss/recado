@@ -42,16 +42,26 @@ func (d *dealtWith) holder(ctx context.Context, st *store.Store, records, id str
 	if file := d.ids[id]; file != "" {
 		return file, nil
 	}
-	for _, mailbox := range d.locked {
-		ok, err := st.MailboxContainsContext(ctx, mailbox, id)
+	damaged := func(err error) {
+		fmt.Fprintf(log, "%s: a replay may repeat what it cannot read: %v\n", formatTime(now), err)
+	}
+	for i := 0; i < len(d.locked); {
+		mailbox := d.locked[i]
+		ok, read, err := st.MailboxIDsContext(ctx, mailbox, id, d.ids, damaged)
 		if err != nil {
 			return "", fmt.Errorf("read the delivered messages: %w", err)
 		}
-		if ok {
-			file := st.MailboxPath(mailbox)
-			d.ids[id] = file
-			return file, nil
+		if read {
+			d.locked = append(d.locked[:i], d.locked[i+1:]...)
+			if ok {
+				return st.MailboxPath(mailbox), nil
+			}
+			continue
 		}
+		if ok {
+			return st.MailboxPath(mailbox), nil
+		}
+		i++
 	}
 	return "", nil
 }

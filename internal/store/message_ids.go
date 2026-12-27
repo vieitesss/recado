@@ -102,6 +102,79 @@ func (s *Store) MailboxContainsContext(ctx context.Context, id, msgID string) (b
 	return mailboxHasID(data, msgID), nil
 }
 
+// MailboxIDsContext adds the ids in agent id's mailbox to ids once its lock is
+// free. A writer-held mailbox is not read or waited on unless it appears to
+// hold msgID; then it waits for the shared lock until ctx ends, so an unsynced
+// line counts only if the writer keeps it. It reports whether msgID is present
+// and whether the mailbox was read under its lock. Callers must not already
+// hold that mailbox's lock.
+func (s *Store) MailboxIDsContext(ctx context.Context, id, msgID string, ids map[string]string, damaged func(error)) (contains, read bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
+	path := s.MailboxPath(id)
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	defer f.Close()
+	free, err := tryLockShared(f)
+	if err != nil {
+		return false, false, fmt.Errorf("lock %s: %w", path, err)
+	}
+	if free {
+		defer Unlock(f)
+	} else {
+		data, err := io.ReadAll(f)
+		if err != nil {
+			return false, false, err
+		}
+		if msgID == "" || !mailboxHasID(data, msgID) {
+			return false, false, nil
+		}
+		if err := lockSharedContext(ctx, f, path); err != nil {
+			return false, false, err
+		}
+		defer Unlock(f)
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return false, false, err
+		}
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return false, false, err
+	}
+	bad := 0
+	for {
+		line, rest, whole := bytes.Cut(data, []byte("\n"))
+		if !whole {
+			break
+		}
+		data = rest
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var message struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(line, &message) != nil || message.ID == "" {
+			bad++
+			continue
+		}
+		ids[message.ID] = path
+		if message.ID == msgID {
+			contains = true
+		}
+	}
+	if bad > 0 && damaged != nil {
+		damaged(fmt.Errorf("%s: %d unreadable lines", path, bad))
+	}
+	return contains, true, nil
+}
+
 func lockSharedContext(ctx context.Context, f *os.File, path string) error {
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)

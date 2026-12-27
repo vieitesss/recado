@@ -120,6 +120,50 @@ func TestPullDoesNotWaitOnALockedMailboxWithoutTheMessage(t *testing.T) {
 	_ = lock
 }
 
+func TestDealtWithAbsorbsALockedMailboxOnceItsLockIsFree(t *testing.T) {
+	rig := newPullRig(t)
+	register(t, rig, "alice", "alice")
+	seed, err := envelope.New(addr.Local("worker"), addr.Local("alice"), envelope.KindMessage, "seed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createMailbox(t, rig.inbox("alice"), seed)
+	_, unlock := lockMailbox(t, rig.inbox("alice"))
+	other, err := envelope.New(addr.Local("worker"), addr.Local("bob"), envelope.KindMessage, "other", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.dealt.holder(context.Background(), rig.local, rig.base+".undeliverable", other.ID, rig.log, t0); err != nil {
+		t.Fatal(err)
+	}
+	if len(rig.dealt.locked) != 1 || rig.dealt.locked[0] != "alice" {
+		t.Fatalf("locked = %v, want alice", rig.dealt.locked)
+	}
+	if _, ok := rig.dealt.ids[seed.ID]; ok {
+		t.Fatalf("ids = %v, want the unsynced line left out", rig.dealt.ids)
+	}
+	unlock()
+
+	if _, err := rig.dealt.holder(context.Background(), rig.local, rig.base+".undeliverable", other.ID, rig.log, t0); err != nil {
+		t.Fatal(err)
+	}
+	if len(rig.dealt.locked) != 0 {
+		t.Fatalf("locked = %v, want the mailbox absorbed", rig.dealt.locked)
+	}
+	if got := rig.dealt.ids[seed.ID]; got != rig.inbox("alice") {
+		t.Fatalf("ids[%s] = %q, want %q", seed.ID, got, rig.inbox("alice"))
+	}
+
+	// Once absorbed, later messages use the remembered ids instead of reading
+	// the mailbox again.
+	if err := os.Remove(rig.inbox("alice")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := rig.dealt.holder(context.Background(), rig.local, rig.base+".undeliverable", seed.ID, rig.log, t0); err != nil || got != rig.inbox("alice") {
+		t.Fatalf("holder = %q, %v; want the absorbed mailbox", got, err)
+	}
+}
+
 func TestPullStopsWaitingForALockedMailboxThatHoldsTheMessage(t *testing.T) {
 	rig := newPullRig(t)
 	register(t, rig, "alice", "alice")
