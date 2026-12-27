@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -366,34 +367,19 @@ func (s *Service) restoreThreadLocked(id, harnessName, thread string) error {
 // old thread after /new, or of a gone session, changes nothing. When the state
 // does not change it only reads the entry, without locking or writing.
 func (s *Service) changePromptState(id, event, thread string) error {
-	agent, err := s.Store.Lookup(id)
+	err := s.Store.UpdateAgent(id, func(agent *store.Agent) bool {
+		want, moves := promptState(*agent, event, thread)
+		if !moves {
+			return false
+		}
+		agent.State = want
+		agent.StateTS = envelope.FormatTime(time.Now())
+		return true
+	})
 	if errors.Is(err, store.ErrUnknownAgent) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	_, moves := promptState(agent, event, thread)
-	if !moves {
-		return nil
-	}
-	release, err := s.Store.LockDelivery(id)
-	if err != nil {
-		return err
-	}
-	defer release()
-	agent, err = s.Store.Lookup(id)
-	if errors.Is(err, store.ErrUnknownAgent) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	want, moves := promptState(agent, event, thread)
-	if !moves {
-		return nil
-	}
-	return s.Store.SetState(id, want)
+	return err
 }
 
 func promptState(agent store.Agent, event, thread string) (store.AgentState, bool) {
