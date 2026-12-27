@@ -1373,6 +1373,34 @@ func startCmd(t *testing.T, cmd *exec.Cmd, releases ...func()) *runningCmd {
 	return p
 }
 
+func TestStartCmdCleanupEndsProcessGroupBeforeTempDirRemoval(t *testing.T) {
+	var childPID int
+	var dir string
+	t.Run("fixture command with a background child", func(t *testing.T) {
+		dir = t.TempDir()
+		pidFile := filepath.Join(dir, "child.pid")
+		cmd := exec.Command("/bin/sh", "-c", `sleep 300 & echo $! >"$1"; wait`, "_", pidFile)
+		startCmd(t, cmd)
+		childPID = waitForPIDFile(t, pidFile)
+	})
+	if childPID == 0 {
+		t.Fatal("background child pid was not recorded")
+	}
+	t.Cleanup(func() {
+		if pidAlive(childPID) {
+			if err := syscall.Kill(childPID, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+				t.Errorf("kill leaked child %d: %v", childPID, err)
+			}
+		}
+	})
+	if pidAlive(childPID) {
+		t.Fatalf("background child %d outlived the fixture command", childPID)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("fixture directory %s still exists: %v", dir, err)
+	}
+}
+
 func (p *runningCmd) wait() error {
 	p.t.Helper()
 	select {
