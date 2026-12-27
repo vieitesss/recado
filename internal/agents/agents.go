@@ -3,6 +3,7 @@
 package agents
 
 import (
+	"context"
 	"fmt"
 	"io"
 
@@ -45,12 +46,12 @@ type Lister struct {
 // List returns the agents of the Machine named machineName, where "" and
 // addr.LocalMachine are this one, and the gone ones only withGone. An agent of
 // this Machine whose registry entry is damaged is left out and its
-// *store.DamagedError is in damaged.
-func (l Lister) List(machineName string, withGone bool) (list []Agent, damaged []error, err error) {
+// *store.DamagedError is in damaged. It stops when ctx ends.
+func (l Lister) List(ctx context.Context, machineName string, withGone bool) (list []Agent, damaged []error, err error) {
 	if addr.IsLocalMachine(machineName) {
-		list, damaged, err = l.local(withGone)
+		list, damaged, err = l.local(ctx, withGone)
 	} else {
-		list, err = l.remote(machineName, withGone)
+		list, err = l.remote(ctx, machineName, withGone)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -69,7 +70,10 @@ func (l Lister) List(machineName string, withGone bool) (list []Agent, damaged [
 	return shown, damaged, nil
 }
 
-func (l Lister) local(withGone bool) ([]Agent, []error, error) {
+func (l Lister) local(ctx context.Context, withGone bool) ([]Agent, []error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	root := l.Root
 	if root == "" {
 		var err error
@@ -77,10 +81,7 @@ func (l Lister) local(withGone bool) ([]Agent, []error, error) {
 			return nil, nil, err
 		}
 	}
-	st, err := store.Open(root)
-	if err != nil {
-		return nil, nil, err
-	}
+	st := store.At(root)
 	var archived func(string) bool
 	if withGone {
 		archived = store.Every
@@ -96,7 +97,7 @@ func (l Lister) local(withGone bool) ([]Agent, []error, error) {
 		}
 	}
 	entries = shown
-	rexSessions := l.Rex.rexSessions(entries)
+	rexSessions := l.Rex.rexSessions(ctx, entries)
 	list := make([]Agent, 0, len(entries))
 	for _, e := range entries {
 		started := ""
@@ -110,12 +111,15 @@ func (l Lister) local(withGone bool) ([]Agent, []error, error) {
 			RexSession: rexSessions[e.ID].ID, RexBlock: e.RexBlock, RexLabel: rexSessions[e.ID].Label,
 		})
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	return list, damaged, nil
 }
 
 // remote asks machineName's recado, whose registry decides liveness, names and
 // Rex labels.
-func (l Lister) remote(machineName string, withGone bool) ([]Agent, error) {
+func (l Lister) remote(ctx context.Context, machineName string, withGone bool) ([]Agent, error) {
 	registry := l.Machines
 	if registry == nil {
 		var err error
@@ -126,7 +130,7 @@ func (l Lister) remote(machineName string, withGone bool) ([]Agent, error) {
 	var response struct {
 		Agents []Agent `json:"agents"`
 	}
-	if err := (remote.Client{Machines: registry, Stderr: l.Stderr}).Agents(machineName, withGone, &response); err != nil {
+	if err := (remote.Client{Machines: registry, Stderr: l.Stderr}).Agents(ctx, machineName, withGone, &response); err != nil {
 		return nil, err
 	}
 	for i := range response.Agents {

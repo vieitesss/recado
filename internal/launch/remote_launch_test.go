@@ -44,6 +44,7 @@ if [ -f "$FIXTURE_DIR/mise-fail" ]; then
     exit 1
 fi
 `)
+	installRemoteRecadoStub(t, remoteBinDir)
 
 	f.setEnv("SSH_STUB_HOME", remoteHome)
 	f.setEnv("SSH_STUB_REMOTE_BIN", remoteBinDir)

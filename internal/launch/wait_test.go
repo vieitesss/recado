@@ -7,11 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/vieitesss/recado/internal/store"
 )
 
 type waitResponse struct {
@@ -72,12 +73,6 @@ func seedWaitRecordInDir(t *testing.T, f *fixture, item, worktree string) (windo
 	return window, block, name, report
 }
 
-func makeInboxJSON(t *testing.T, from, kind, report string) string {
-	t.Helper()
-	return fmt.Sprintf(`{"messages":[{"id":"01MA0000000000000000000001","short":"0001","state":"stored","text":%q,"envelope":{"v":1,"id":"01MA0000000000000000000001","ts":"2026-12-19T12:00:00Z","from":%q,"to":"recado://local/manager","kind":%q,"body":"TASK COMPLETE","meta":{"report":%q}}}]}`,
-		"[recado] from "+from, from, kind, report)
-}
-
 func wrapRexOnBlock(t *testing.T, f *fixture, body string) {
 	t.Helper()
 	orig := filepath.Join(f.binDir, "rex.orig")
@@ -125,38 +120,34 @@ func TestWaitAfterCompletion(t *testing.T) {
 
 	t.Run("--after ignores completions up to the id and completes on a later one", func(t *testing.T) {
 		f := newFixture(t)
-		window, _, name, report := seedWaitRecord(t, f, "afterlater")
+		window, block, name, report := seedWaitRecord(t, f, "afterlater")
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		const idPrefix = "01J0000000000000000000"
 		from := "recado://local/" + name
-		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
-			{"short":"old1","state":"read","envelope":{"id":"01MA00000000000000000000OLD1","from":%q,"kind":"complete","meta":{"report":%q}}},
-			{"short":"old2","state":"read","envelope":{"id":"01MA00000000000000000000OLD2","from":%q,"kind":"complete","meta":{"report":%q}}}
-		]}`, from, report, from, report))
+		seedManagerReadMessage(t, f, idPrefix+"A1BZ", from, "complete", report)
+		seedManagerReadMessage(t, f, idPrefix+"A2BZ", from, "complete", report)
 
-		done := f.runAsync("wait", window, "--after", "old2", "--idle-seconds", "60")
-		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "inbox --peek --all", 3)
+		done := f.runAsync("wait", window, "--after", "A2BZ", "--idle-seconds", "60")
+		waitForPollCountOrEarlyExit(t, done, f, block, 3)
 		select {
 		case res := <-done:
 			t.Fatalf("wait exited at the anchor or an earlier completion: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
 		default:
 		}
 
-		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
-			{"short":"old1","state":"read","envelope":{"id":"01MA00000000000000000000OLD1","from":%q,"kind":"complete","meta":{"report":%q}}},
-			{"short":"old2","state":"read","envelope":{"id":"01MA00000000000000000000OLD2","from":%q,"kind":"complete","meta":{"report":%q}}},
-			{"short":"other3","state":"stored","envelope":{"id":"01MA0000000000000000000OTHER3","from":"recado://local/other","kind":"complete","meta":{"report":%q}}},
-			{"short":"later3","state":"stored","envelope":{"id":"01MA000000000000000000LATER3","from":%q,"kind":"complete","meta":{"report":%q}}}
-		]}`, from, report, from, report, report, from, report))
+		seedManagerMessage(t, f, idPrefix+"A4BZ", "recado://local/other", "complete", report)
+		seedManagerMessage(t, f, idPrefix+"A5BZ", from, "complete", report)
+		laterShort := recadoShortID(t, f, "manager", idPrefix+"A5BZ")
 		select {
 		case res := <-done:
 			if res.code != 0 {
 				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
 			}
 			resp := parseWaitJSON(t, res.stdout)
-			if resp.Reason != "complete" || resp.Message != "later3" {
-				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
+			if resp.Reason != "complete" || resp.Message != laterShort {
+				t.Fatalf("reason = %q, message = %q; want complete and %q", resp.Reason, resp.Message, laterShort)
 			}
 		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not complete on the later completion")
@@ -165,16 +156,15 @@ func TestWaitAfterCompletion(t *testing.T) {
 
 	t.Run("--after keeps idle waiting for idle-seconds", func(t *testing.T) {
 		f := newFixture(t)
-		window, _, name, report := seedWaitRecord(t, f, "afteridle")
+		window, block, name, report := seedWaitRecord(t, f, "afteridle")
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		from := "recado://local/" + name
-		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, from, "complete", report))
-		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"idle"}]}`, name))
+		seedManagerMessage(t, f, "", "recado://local/"+name, "complete", report)
+		setRecadoAgent(t, f, name, name, "idle")
 
 		done := f.runAsync("wait", window, "--after", "0001", "--idle-seconds", "30")
-		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "agents --json", 2)
+		waitForPollCountOrEarlyExit(t, done, f, block, 2)
 		select {
 		case res := <-done:
 			t.Fatalf("wait returned before idle-seconds elapsed: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
@@ -186,7 +176,7 @@ func TestWaitAfterCompletion(t *testing.T) {
 		f := newFixture(t)
 		window, _, name, report := seedWaitRecord(t, f, "afterunknown")
 		from := "recado://local/" + name
-		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, from, "complete", report))
+		seedManagerMessage(t, f, "", from, "complete", report)
 		_, stderr, code := f.run("wait", window, "--after", "missing")
 		if code == 0 {
 			t.Fatal("expected non-zero exit for unknown --after id")
@@ -194,7 +184,8 @@ func TestWaitAfterCompletion(t *testing.T) {
 		assertContains(t, stderr, "--after missing")
 		assertContains(t, stderr, "matches no completion")
 
-		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/other", "complete", report))
+		resetRecadoMailbox(t, f, "manager")
+		seedManagerMessage(t, f, "", "recado://local/other", "complete", report)
 		_, stderr, code = f.run("wait", window, "--after", "0001")
 		if code == 0 {
 			t.Fatal("expected non-zero exit for --after id from another Subagent")
@@ -205,37 +196,34 @@ func TestWaitAfterCompletion(t *testing.T) {
 
 	t.Run("--after survives the anchor short id growing", func(t *testing.T) {
 		f := newFixture(t)
-		window, _, name, report := seedWaitRecord(t, f, "aftergrowth")
+		window, block, name, report := seedWaitRecord(t, f, "aftergrowth")
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		from := "recado://local/" + name
-		anchorID := "01MA00000000000000000000OLD2"
-		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
-			{"short":"old2","state":"read","envelope":{"id":%q,"from":%q,"kind":"complete","meta":{"report":%q}}}
-		]}`, anchorID, from, report))
+		const idPrefix = "01J0000000000000000000"
+		anchorID := idPrefix + "A2BZ"
+		seedManagerReadMessage(t, f, anchorID, from, "complete", report)
 
-		done := f.runAsync("wait", window, "--after", "old2", "--idle-seconds", "60")
-		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "inbox --peek --all", 3)
+		done := f.runAsync("wait", window, "--after", "a2bz", "--idle-seconds", "60")
+		waitForPollCountOrEarlyExit(t, done, f, block, 3)
 		select {
 		case res := <-done:
 			t.Fatalf("wait exited before a later completion: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
 		default:
 		}
 
-		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
-			{"short":"dold2","state":"read","envelope":{"id":%q,"from":%q,"kind":"complete","meta":{"report":%q}}},
-			{"short":"xold2","state":"stored","envelope":{"id":"01MA000000000000000000XOLD2","from":"recado://local/other","kind":"complete","meta":{"report":%q}}},
-			{"short":"later3","state":"stored","envelope":{"id":"01MA000000000000000000LATER3","from":%q,"kind":"complete","meta":{"report":%q}}}
-		]}`, anchorID, from, report, report, from, report))
+		seedManagerMessage(t, f, "01K0000000000000000000A2BZ", "recado://local/other", "complete", report)
+		seedManagerMessage(t, f, idPrefix+"A5BZ", from, "complete", report)
+		laterShort := recadoShortID(t, f, "manager", idPrefix+"A5BZ")
 		select {
 		case res := <-done:
 			if res.code != 0 {
 				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
 			}
 			resp := parseWaitJSON(t, res.stdout)
-			if resp.Reason != "complete" || resp.Message != "later3" {
-				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
+			if resp.Reason != "complete" || resp.Message != laterShort {
+				t.Fatalf("reason = %q, message = %q; want complete and %q", resp.Reason, resp.Message, laterShort)
 			}
 		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not complete after the anchor short id grew")
@@ -244,35 +232,32 @@ func TestWaitAfterCompletion(t *testing.T) {
 
 	t.Run("--after accepts a unique suffix of the envelope id", func(t *testing.T) {
 		f := newFixture(t)
-		window, _, name, report := seedWaitRecord(t, f, "aftersuffix")
+		window, block, name, report := seedWaitRecord(t, f, "aftersuffix")
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		from := "recado://local/" + name
-		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
-			{"short":"old2","state":"read","envelope":{"id":"01MA00000000000000000000OLD2","from":%q,"kind":"complete","meta":{"report":%q}}}
-		]}`, from, report))
+		const idPrefix = "01J0000000000000000000"
+		seedManagerReadMessage(t, f, idPrefix+"A2BZ", from, "complete", report)
 
-		done := f.runAsync("wait", window, "--after", "0000OLD2", "--idle-seconds", "60")
-		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "inbox --peek --all", 3)
+		done := f.runAsync("wait", window, "--after", "0000A2BZ", "--idle-seconds", "60")
+		waitForPollCountOrEarlyExit(t, done, f, block, 3)
 		select {
 		case res := <-done:
 			t.Fatalf("wait exited before a later completion: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
 		default:
 		}
 
-		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
-			{"short":"old2","state":"read","envelope":{"id":"01MA00000000000000000000OLD2","from":%q,"kind":"complete","meta":{"report":%q}}},
-			{"short":"later3","state":"stored","envelope":{"id":"01MA000000000000000000LATER3","from":%q,"kind":"complete","meta":{"report":%q}}}
-		]}`, from, report, from, report))
+		seedManagerMessage(t, f, idPrefix+"A5BZ", from, "complete", report)
+		laterShort := recadoShortID(t, f, "manager", idPrefix+"A5BZ")
 		select {
 		case res := <-done:
 			if res.code != 0 {
 				t.Fatalf("wait exit = %d, want 0; stderr:\n%s", res.code, res.stderr)
 			}
 			resp := parseWaitJSON(t, res.stdout)
-			if resp.Reason != "complete" || resp.Message != "later3" {
-				t.Fatalf("reason = %q, message = %q; want complete and later3", resp.Reason, resp.Message)
+			if resp.Reason != "complete" || resp.Message != laterShort {
+				t.Fatalf("reason = %q, message = %q; want complete and %q", resp.Reason, resp.Message, laterShort)
 			}
 		case <-time.After(testWaitTimeout):
 			t.Fatal("wait did not complete after a unique suffix")
@@ -297,6 +282,15 @@ func waitForLogCountOrEarlyExit(t *testing.T, done <-chan runResult, log func() 
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func rexBlockPollCount(f *fixture, block string) int {
+	return strings.Count(f.readLog("rex.log"), "block call -b "+block+" process")
+}
+
+func waitForPollCountOrEarlyExit(t *testing.T, done <-chan runResult, f *fixture, block string, n int) {
+	t.Helper()
+	waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("rex.log") }, "block call -b "+block+" process", n)
 }
 
 func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
@@ -359,18 +353,16 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("report exists and complete outranks exited and idle and uses --peek", func(t *testing.T) {
+	t.Run("report exists and complete outranks exited and idle without claiming", func(t *testing.T) {
 		f := newFixture(t)
 		launched := launchLocalForWait(t, f, "watch")
 		f.setRexProcessBlock(launched.Block, `{"last_exit":0}`)
 		if err := os.WriteFile(launched.Report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+launched.Name, "complete", launched.Report))
-		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
-			`{"agents":[{"id":%q,"address":"recado://local/%s","name":"watch","state":"idle"}]}`,
-			launched.Name, launched.Name,
-		))
+		seedManagerMessage(t, f, "", "recado://local/"+launched.Name, "complete", launched.Report)
+		setRecadoAgent(t, f, launched.Name, launched.Name, "idle")
+		wantMessage := recadoShortID(t, f, "manager", defaultCompletionID)
 		stdout, stderr, code := f.run("wait", launched.Window, "--idle-seconds=0")
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -379,10 +371,9 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		if resp.Reason != "complete" {
 			t.Fatalf("reason = %q, want complete", resp.Reason)
 		}
-		if resp.Message != "0001" {
-			t.Fatalf("message = %q, want 0001", resp.Message)
+		if resp.Message != wantMessage {
+			t.Fatalf("message = %q, want %q", resp.Message, wantMessage)
 		}
-		assertContains(t, f.readLog("recado.log"), "inbox --peek --all --as recado://local/manager --json")
 	})
 
 	t.Run("complete finds read completions and uses the latest", func(t *testing.T) {
@@ -392,20 +383,19 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		from := "recado://local/" + name
-		f.writeFixtureFile("recado-inbox.json", fmt.Sprintf(`{"messages":[
-			{"short":"old1","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}},
-			{"short":"new2","state":"read","envelope":{"from":%q,"kind":"complete","meta":{"report":%q}}},
-			{"short":"othe","state":"stored","envelope":{"from":"recado://local/other","kind":"complete","meta":{"report":%q}}}
-		]}`, from, report, from, report, report))
+		const idPrefix = "01J0000000000000000000"
+		seedManagerReadMessage(t, f, idPrefix+"A1BZ", from, "complete", report)
+		seedManagerReadMessage(t, f, idPrefix+"A2BZ", from, "complete", report)
+		seedManagerMessage(t, f, idPrefix+"A4BZ", "recado://local/other", "complete", report)
+		wantMessage := recadoShortID(t, f, "manager", idPrefix+"A2BZ")
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		resp := parseWaitJSON(t, stdout)
-		if resp.Reason != "complete" || resp.Message != "new2" {
-			t.Fatalf("reason = %q, message = %q; want complete and new2", resp.Reason, resp.Message)
+		if resp.Reason != "complete" || resp.Message != wantMessage {
+			t.Fatalf("reason = %q, message = %q; want complete and %q", resp.Reason, resp.Message, wantMessage)
 		}
-		assertContains(t, f.readLog("recado.log"), "inbox --peek --all --as recado://local/manager --json")
 	})
 
 	t.Run("inbox matches meta.report, handles null messages, and ignores other senders", func(t *testing.T) {
@@ -415,19 +405,19 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Null messages and unrelated sender complete message must not trigger inbox;
+		// An empty mailbox and unrelated sender complete message must not trigger inbox;
 		// once exited, wait falls through to exited.
-		f.writeFixtureFile("recado-inbox.json", `{"messages":null}`)
 		f.setRexProcessBlock(block, `{"last_exit":0}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
-			t.Fatalf("wait (null messages) exit = %d, want 0; stderr:\n%s", code, stderr)
+			t.Fatalf("wait (no mailbox) exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		if resp := parseWaitJSON(t, stdout); resp.Reason != "exited" {
-			t.Fatalf("reason = %q, want exited for null messages", resp.Reason)
+			t.Fatalf("reason = %q, want exited for no mailbox", resp.Reason)
 		}
 
-		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/other-agent", "complete", report))
+		resetRecadoMailbox(t, f, "manager")
+		seedManagerMessage(t, f, "", "recado://local/other-agent", "complete", report)
 		stdout, stderr, code = f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait (other sender) exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -437,13 +427,15 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		}
 
 		// Matching sender with kind=message and matching meta.report returns complete.
-		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+name, "message", report))
+		resetRecadoMailbox(t, f, "manager")
+		seedManagerMessage(t, f, "", "recado://local/"+name, "message", report)
+		wantMessage := recadoShortID(t, f, "manager", defaultCompletionID)
 		stdout, stderr, code = f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait (meta.report) exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
-		if resp := parseWaitJSON(t, stdout); resp.Reason != "complete" || resp.Message != "0001" {
-			t.Fatalf("reason = %q, message = %q; want complete and 0001", resp.Reason, resp.Message)
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "complete" || resp.Message != wantMessage {
+			t.Fatalf("reason = %q, message = %q; want complete and %q", resp.Reason, resp.Message, wantMessage)
 		}
 	})
 
@@ -453,10 +445,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		if err := os.WriteFile(launched.Report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
-			`{"agents":[{"id":%q,"address":"recado://local/%s","name":"watch","state":"idle"}]}`,
-			launched.Name, launched.Name,
-		))
+		setRecadoAgent(t, f, launched.Name, launched.Name, "idle")
 		stdout, stderr, code := f.run("wait", launched.Window, "--idle-seconds", "1")
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -474,10 +463,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(
-			`{"agents":[{"id":%q,"address":"recado://local/other-addr","name":"other-name","state":"idle"}]}`,
-			name,
-		))
+		setRecadoAgent(t, f, name, "other-name", "idle")
 		stdout, stderr, code := f.run("wait", window, "--idle-seconds=0")
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -491,45 +477,36 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 	t.Run("idle timer resets when agent becomes busy again", func(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "100")
-		window, _, name, report := seedWaitRecord(t, f, "idlereset")
+		window, block, name, report := seedWaitRecord(t, f, "idlereset")
 		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-
-		// Sequence agents calls: idle, then busy while sleeping past the idle
-		// timeout, then idle again. A fresh idle window needs at least two idle
-		// observations; stale idle time would return on the first one.
-		counter := filepath.Join(f.root, "idle-agent-calls")
-		busyStarted := filepath.Join(f.root, "idle-busy-started")
-		wrapRecado(t, f, fmt.Sprintf(`
-if [ "${1:-}" = agents ]; then
-    printf '%%s\n' "$*" >> "$FIXTURE_DIR/recado.log"
-    calls=1
-    [ -f %q ] && calls=$(($(cat %q) + 1))
-    printf '%%s\n' "$calls" > %q
-    case "$calls" in
-        1)
-            printf '{"agents":[{"id":%q,"address":"recado://local/%s","name":%q,"state":"idle"}]}\n'
-            ;;
-        2)
-            : > %q
-            sleep 1.2
-            printf '{"agents":[{"id":%q,"address":"recado://local/%s","name":%q,"state":"busy"}]}\n'
-            ;;
-        *)
-            printf '{"agents":[{"id":%q,"address":"recado://local/%s","name":%q,"state":"idle"}]}\n'
-            ;;
-    esac
-    exit 0
-fi`, counter, counter, counter, name, name, name, busyStarted, name, name, name, name, name, name))
+		setRecadoAgent(t, f, name, name, "idle")
 
 		done := f.runAsync("wait", window, "--idle-seconds", "1")
-
-		waitForCondition(t, "busy agents call to start", func() bool {
-			_, err := os.Stat(busyStarted)
-			return err == nil
+		waitForCondition(t, "wait to observe the agent idle", func() bool {
+			select {
+			case res := <-done:
+				t.Fatalf("wait exited before the agent became busy: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+			default:
+			}
+			return rexBlockPollCount(f, block) >= 2
 		})
 
+		setRecadoAgent(t, f, name, name, "busy")
+		busyPolls := rexBlockPollCount(f, block)
+		waitForCondition(t, "wait to observe the agent busy", func() bool {
+			return rexBlockPollCount(f, block) >= busyPolls+2
+		})
+		time.Sleep(1200 * time.Millisecond)
+		select {
+		case res := <-done:
+			t.Fatalf("wait exited idle while the agent was busy: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+		default:
+		}
+
+		setRecadoAgent(t, f, name, name, "idle")
+		pollsAtIdle := rexBlockPollCount(f, block)
 		var res runResult
 		select {
 		case res = <-done:
@@ -542,17 +519,8 @@ fi`, counter, counter, counter, name, name, name, busyStarted, name, name, name,
 		if resp := parseWaitJSON(t, res.stdout); resp.Reason != "idle" {
 			t.Fatalf("reason = %q, want idle", resp.Reason)
 		}
-		data, err := os.ReadFile(counter)
-		if err != nil {
-			t.Fatalf("read agents call count: %v", err)
-		}
-		calls := strings.TrimSpace(string(data))
-		n, err := strconv.Atoi(calls)
-		if err != nil {
-			t.Fatalf("parse agents call count %q: %v", calls, err)
-		}
-		if n < 4 {
-			t.Fatalf("idle returned after %d agents calls; want a fresh idle window after busy (call 3)", n)
+		if polls := rexBlockPollCount(f, block) - pollsAtIdle; polls < 5 {
+			t.Fatalf("idle returned after %d polls; want a fresh idle window after the agent was busy", polls)
 		}
 	})
 
@@ -673,48 +641,27 @@ func TestWaitHarnessErrors(t *testing.T) {
 		f := newFixture(t)
 		f.setEnv("SUBAGENT_WAIT_POLL_MS", "5")
 		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "60")
-		window, _, name, _ := seedWaitRecord(t, f, "busyretry")
+		window, block, name, _ := seedWaitRecord(t, f, "busyretry")
 		line := "API Error: 429 rate limit exceeded"
 		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
-		calls := filepath.Join(f.root, "agent-calls")
-		idleMarker := filepath.Join(f.root, "agent-idle")
-		wrapRecado(t, f, fmt.Sprintf(`
-if [ "${1:-}" = agents ]; then
-    printf 'call\n' >> %q
-    if [ -f %q ]; then
-        printf '{"agents":[{"name":%q,"state":"idle"}]}\n'
-    else
-        printf '{"agents":[{"name":%q,"state":"busy"}]}\n'
-    fi
-    exit 0
-fi`, calls, idleMarker, name, name))
+		setRecadoAgent(t, f, name, name, "busy")
 
 		done := f.runAsync("wait", window)
-		deadline := time.Now().Add(testWaitTimeout)
-		for {
-			data, _ := os.ReadFile(calls)
-			if strings.Count(string(data), "call") >= 5 {
-				break
-			}
+		waitForCondition(t, "wait to query the busy agent", func() bool {
 			select {
 			case res := <-done:
 				t.Fatalf("wait exited while agent was busy: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
 			default:
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("wait did not query recado agents while the agent was busy")
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+			return rexBlockPollCount(f, block) >= 5
+		})
 		select {
 		case res := <-done:
 			t.Fatalf("wait exited after busy polls with a busy agent: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
 		default:
 		}
 
-		if err := os.WriteFile(idleMarker, []byte("1"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		setRecadoAgent(t, f, name, name, "idle")
 		select {
 		case res := <-done:
 			if res.code != 0 {
@@ -740,7 +687,7 @@ fi`, calls, idleMarker, name, name))
 			return strings.Contains(f.readLog("rex.log"), "block call")
 		})
 		line := "API Error: 429 rate limit exceeded"
-		f.writeFixtureFile("recado-agents.json", `{"agents":[{"name":"someone-else","state":"busy"}]}`)
+		setRecadoAgent(t, f, "someone-else", "someone-else", "busy")
 		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
 		select {
 		case res := <-done:
@@ -762,20 +709,17 @@ fi`, calls, idleMarker, name, name))
 		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
 		window, block, _, _ := seedWaitRecord(t, f, "agentsfailretry")
 		line := "API Error: 429 rate limit exceeded"
-		f.writeFixtureFile("recado-agents-fail", "1")
+		breakRecadoRegistry(t, f)
 		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
 		f.setRexProcessBlock(block, `{"last_exit":null}`)
 		done := f.runAsync("wait", window)
-		waitForLogCountOrEarlyExit(t, done, func() string { return f.readLog("recado.log") }, "agents --json", 3)
+		waitForPollCountOrEarlyExit(t, done, f, block, 3)
 		select {
 		case res := <-done:
-			t.Fatalf("wait exited at once when recado agents failed: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
+			t.Fatalf("wait exited at once when the agent listing failed: exit %d; stdout:\n%s stderr:\n%s", res.code, res.stdout, res.stderr)
 		default:
 		}
-		if err := os.Remove(filepath.Join(f.root, "recado-agents-fail")); err != nil {
-			t.Fatal(err)
-		}
-		f.writeFixtureFile("recado-agents.json", `{"agents":[{"name":"someone-else","state":"busy"}]}`)
+		healRecadoRegistry(t, f)
 		select {
 		case res := <-done:
 			if res.code != 0 {
@@ -796,7 +740,7 @@ fi`, calls, idleMarker, name, name))
 		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "1")
 		window, block, _, _ := seedWaitRecord(t, f, "agentsfailgrace")
 		line := "API Error: 429 rate limit exceeded"
-		f.writeFixtureFile("recado-agents-fail", "1")
+		breakRecadoRegistry(t, f)
 		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n")
 		f.setRexProcessBlock(block, `{"last_exit":null}`)
 		done := f.runAsync("wait", window)
@@ -833,7 +777,7 @@ fi`, calls, idleMarker, name, name))
 		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
 		window, block, name, _ := seedWaitRecord(t, f, "agyquota")
 		line := "Quota limit reached  (Google AI Pro)"
-		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"busy"}]}`, name))
+		setRecadoAgent(t, f, name, name, "busy")
 		f.writeFixtureFile("rex-capture", line+"\n> Upgrade to AI Ultra\n")
 		f.setRexProcessBlock(block, `{"last_exit":0}`)
 		stdout, stderr, code := f.run("wait", window)
@@ -852,7 +796,7 @@ fi`, calls, idleMarker, name, name))
 		f.setEnv("SUBAGENT_WAIT_ERROR_GRACE_MS", "3600000")
 		window, _, name, _ := seedWaitRecord(t, f, "agyquotaolder")
 		line := "Quota limit reached  (Google AI Pro)"
-		f.writeFixtureFile("recado-agents.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"busy"}]}`, name))
+		setRecadoAgent(t, f, name, name, "busy")
 		f.writeFixtureFile("rex-capture", "API error: rate limit exceeded\nWorking...\n"+line+"\n> Upgrade to AI Ultra\n")
 		done := f.runAsync("wait", window)
 		select {
@@ -898,15 +842,16 @@ fi`, calls, idleMarker, name, name))
 		}
 		line := "Quota limit reached  (Google AI Pro)"
 		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n> Upgrade to AI Ultra\n")
-		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+name, "complete", report))
+		seedManagerMessage(t, f, "", "recado://local/"+name, "complete", report)
+		wantMessage := recadoShortID(t, f, "manager", defaultCompletionID)
 		f.setRexProcessBlock(block, `{"last_exit":0}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		resp := parseWaitJSON(t, stdout)
-		if resp.Reason != "complete" || resp.Message != "0001" {
-			t.Fatalf("unexpected resp: %+v", resp)
+		if resp.Reason != "complete" || resp.Message != wantMessage {
+			t.Fatalf("unexpected resp: %+v, want message %q", resp, wantMessage)
 		}
 	})
 
@@ -1068,7 +1013,7 @@ func TestWaitEnvProblemsCounting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			window, _, name, report := seedWaitRecord(t, f, "env")
-			f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+name, "complete", report))
+			seedManagerMessage(t, f, "", "recado://local/"+name, "complete", report)
 			if err := os.WriteFile(report, []byte(tc.body), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -1521,15 +1466,16 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 		if err := os.WriteFile(report, []byte("## Report\nok\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		f.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://local/"+name, "complete", report))
+		seedManagerMessage(t, f, "", "recado://local/"+name, "complete", report)
+		wantMessage := recadoShortID(t, f, "manager", defaultCompletionID)
 
 		stdout, stderr, code := f.run("wait", "recado://local/"+name)
 		if code != 0 {
 			t.Fatalf("wait recado://local exit=%d stderr:\n%s", code, stderr)
 		}
 		resp := parseWaitJSON(t, stdout)
-		if resp.Name != name || resp.Reason != "complete" || resp.Message != "0001" {
-			t.Fatalf("unexpected wait response: %+v", resp)
+		if resp.Name != name || resp.Reason != "complete" || resp.Message != wantMessage {
+			t.Fatalf("unexpected wait response: %+v, want message %q", resp, wantMessage)
 		}
 
 		f.seedRecord("win-rpi.json", stateRecord{
@@ -1616,6 +1562,128 @@ func TestWaitIgnoredSignalsDoNotStopWait(t *testing.T) {
 	}
 }
 
+func TestWaitReadsStoredStateWithoutRecadoOnPath(t *testing.T) {
+	t.Run("completes from a stored message", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, name, report := seedWaitRecord(t, f, "norecado-complete")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		seedManagerMessage(t, f, "", "recado://local/"+name, "complete", report)
+		wantMessage := recadoShortID(t, f, "manager", defaultCompletionID)
+		f.setRexProcessBlock(block, `{"last_exit":null}`)
+		setPathWithoutRecado(t, f)
+
+		stdout, stderr, code := f.run("wait", window)
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		resp := parseWaitJSON(t, stdout)
+		if resp.Reason != "complete" || resp.Message != wantMessage {
+			t.Fatalf("reason = %q, message = %q; want complete and %q", resp.Reason, resp.Message, wantMessage)
+		}
+	})
+
+	t.Run("returns idle from the registry", func(t *testing.T) {
+		f := newFixture(t)
+		window, block, name, report := seedWaitRecord(t, f, "norecado-idle")
+		if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		setRecadoAgent(t, f, name, name, "idle")
+		f.setRexProcessBlock(block, `{"last_exit":null}`)
+		setPathWithoutRecado(t, f)
+
+		stdout, stderr, code := f.run("wait", window, "--idle-seconds", "0")
+		if code != 0 {
+			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if resp := parseWaitJSON(t, stdout); resp.Reason != "idle" {
+			t.Fatalf("reason = %q, want idle", resp.Reason)
+		}
+	})
+}
+
+func TestWaitCompletionReadLeavesMessageClaimable(t *testing.T) {
+	f := newFixture(t)
+	window, block, name, report := seedWaitRecord(t, f, "peekclaim")
+	if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedManagerMessage(t, f, "", "recado://local/"+name, "complete", report)
+	f.setRexProcessBlock(block, `{"last_exit":null}`)
+
+	stdout, stderr, code := f.run("wait", window)
+	if code != 0 {
+		t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if resp := parseWaitJSON(t, stdout); resp.Reason != "complete" {
+		t.Fatalf("reason = %q, want complete", resp.Reason)
+	}
+
+	st := fixtureRecadoStore(t, f)
+	claimable, err := st.Mailbox("manager", store.MailboxOptions{ClaimableOnly: true})
+	if err != nil {
+		t.Fatalf("read claimable messages: %v", err)
+	}
+	if len(claimable) != 1 || claimable[0].Envelope.ID != defaultCompletionID || claimable[0].State != store.StateStored {
+		t.Fatalf("after wait peek: claimable = %+v, want the stored completion %s", claimable, defaultCompletionID)
+	}
+	claimed, err := st.Mailbox("manager", store.MailboxOptions{Claim: true})
+	if err != nil {
+		t.Fatalf("claim stored completion: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].Envelope.ID != defaultCompletionID || claimed[0].State != store.StateQueued {
+		t.Fatalf("claim = %+v, want queued completion %s", claimed, defaultCompletionID)
+	}
+	msgs, err := st.Messages("manager")
+	if err != nil {
+		t.Fatalf("read mailbox after claim: %v", err)
+	}
+	if len(msgs) != 1 || msgs[0].State != store.StateQueued {
+		t.Fatalf("mailbox after claim = %+v, want queued completion", msgs)
+	}
+}
+
+func TestWaitSurvivesDamagedMailboxLine(t *testing.T) {
+	f := newFixture(t)
+	window, block, name, report := seedWaitRecord(t, f, "damagedmail")
+	if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedManagerMessage(t, f, "", "recado://local/"+name, "complete", report)
+	appendDamagedMailboxLine(t, f, "manager")
+	setRecadoAgent(t, f, name, name, "idle")
+	f.setRexProcessBlock(block, `{"last_exit":null}`)
+
+	stdout, stderr, code := f.run("wait", window, "--idle-seconds", "0")
+	if code != 0 {
+		t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if resp := parseWaitJSON(t, stdout); resp.Reason != "idle" {
+		t.Fatalf("reason = %q, want idle", resp.Reason)
+	}
+}
+
+func TestWaitSurvivesDamagedRegistryEntry(t *testing.T) {
+	f := newFixture(t)
+	window, block, name, report := seedWaitRecord(t, f, "damagedreg")
+	if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setRecadoAgent(t, f, name, name, "idle")
+	writeDamagedRecadoRegistryEntry(t, f, "damagedpeer")
+	f.setRexProcessBlock(block, `{"last_exit":null}`)
+
+	stdout, stderr, code := f.run("wait", window, "--idle-seconds", "0")
+	if code != 0 {
+		t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if resp := parseWaitJSON(t, stdout); resp.Reason != "idle" {
+		t.Fatalf("reason = %q, want idle", resp.Reason)
+	}
+}
+
 func TestWaitRemoteFinalCopyFailureClearsWhenAgentContinues(t *testing.T) {
 	rf := newRemoteFixture(t)
 	rf.setEnv("SUBAGENT_WAIT_POLL_MS", "10")
@@ -1625,7 +1693,7 @@ func TestWaitRemoteFinalCopyFailureClearsWhenAgentContinues(t *testing.T) {
 	rec := rf.onlyRecord()
 	writeRemoteReport(t, rec.RemoteReport, "Done.\n")
 	rf.setRexProcessBlock(resp.Block, `{"last_exit":null}`)
-	rf.writeFixtureFile("recado-agents-rpi.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"idle"}]}`, rec.Name))
+	rf.writeFixtureFile("recado-agents-rpi.json", fmt.Sprintf(`{"agents":[{"id":%q,"address":"recado://rpi/%s","name":%q,"state":"idle","live":true}]}`, rec.Name, rec.Name, rec.Name))
 
 	sshPath := filepath.Join(rf.binDir, "ssh")
 	orig, err := os.ReadFile(sshPath)
@@ -1636,12 +1704,12 @@ func TestWaitRemoteFinalCopyFailureClearsWhenAgentContinues(t *testing.T) {
 case "$*" in *'exit 3; fi; cat'*)
     echo x >>"$FIXTURE_DIR/copies"
     if [ "$(wc -l <"$FIXTURE_DIR/copies")" -eq 2 ]; then
-        printf '{"agents":[{"name":%q,"state":"busy"}]}\n' >"$FIXTURE_DIR/recado-agents-rpi.json"
+        printf '{"agents":[{"id":%q,"address":"recado://rpi/%s","name":%q,"state":"busy","live":true}]}\n' >"$FIXTURE_DIR/recado-agents-rpi.json"
         exit 255
     fi
     ;;
 esac
-`, rec.Name)+string(orig))
+`, rec.Name, rec.Name, rec.Name)+string(orig))
 
 	done := rf.runAsync("wait", rec.Name, "--idle-seconds", "0")
 
@@ -1661,7 +1729,7 @@ esac
 		return strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process") >= basePolls+15
 	})
 
-	rf.writeFixtureFile("recado-agents-rpi.json", fmt.Sprintf(`{"agents":[{"name":%q,"state":"idle"}]}`, rec.Name))
+	rf.writeFixtureFile("recado-agents-rpi.json", fmt.Sprintf(`{"agents":[{"id":%q,"address":"recado://rpi/%s","name":%q,"state":"idle","live":true}]}`, rec.Name, rec.Name, rec.Name))
 	var res runResult
 	select {
 	case res = <-done:

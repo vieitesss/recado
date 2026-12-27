@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -192,11 +191,11 @@ func (a *app) refreshSessionEndpoint(env []string) {
 		if !ok {
 			continue
 		}
-		a.updateSessionEndpoint(h.Name(), id, endpoint, token)
+		a.updateSessionEndpoint(h, id, endpoint, token)
 	}
 }
 
-func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
+func (a *app) updateSessionEndpoint(h harness.Harness, id, endpoint, token string) {
 	root, err := a.storeRoot()
 	if err != nil {
 		return
@@ -209,7 +208,7 @@ func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
 		return
 	}
 	_ = st.UpdateAgent(id, func(ag *store.Agent) bool {
-		if !canRefreshEndpoint(*ag, harnessName, endpoint, token) {
+		if !canRefreshEndpoint(*ag, endpoint, token, h) {
 			return false
 		}
 		ag.Endpoint = endpoint
@@ -218,16 +217,12 @@ func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
 	})
 }
 
-func canRefreshEndpoint(ag store.Agent, harnessName, endpoint, token string) bool {
-	if ag.Harness != harnessName || !ag.Live() {
+func canRefreshEndpoint(ag store.Agent, endpoint, token string, h harness.Harness) bool {
+	if ag.Harness != h.Name() || !ag.Live() {
 		return false
 	}
-	if ag.Endpoint != "" {
-		_, oldConv, hasOld := strings.Cut(ag.Endpoint, "/")
-		_, newConv, _ := strings.Cut(endpoint, "/")
-		if hasOld && oldConv != "" && oldConv != newConv {
-			return false
-		}
+	if rule, ok := h.(harness.EndpointRule); ok && !rule.MayReplaceEndpoint(ag.Endpoint, endpoint) {
+		return false
 	}
 	return ag.Endpoint != endpoint || ag.Token != token
 }
@@ -295,39 +290,12 @@ func (a *app) target(as string) (addr.Address, error) {
 	if err != nil {
 		return addr.Address{}, err
 	}
-	ag, err := st.ResolveRecipient(t.Agent)
-	if err == nil && ag.ID == t.Agent {
-		return addr.Local(ag.ID), nil
-	}
-	if err != nil && !errors.Is(err, store.ErrUnknownAgent) && !errors.Is(err, store.ErrAmbiguousName) {
-		return addr.Address{}, err
-	}
-	// The caller's own mailbox is always readable. An exact mailbox id wins over
-	// a name that resolves to another agent. Otherwise an ambiguous name stays
-	// an error, and an unknown id is read only if its mailbox exists: a mistyped
-	// one creates nothing.
+	self, selfErr := a.whoami()
+	id, err := st.ResolveMailbox(t.Agent, selfErr == nil && self == t)
 	if err != nil {
-		if self, selfErr := a.whoami(); selfErr == nil && self == t {
-			return t, nil
-		}
-	}
-	found, statErr := st.HasMailbox(t.Agent)
-	if found && statErr == nil {
-		return t, nil
-	}
-	if err == nil {
-		return addr.Local(ag.ID), nil
-	}
-	if errors.Is(err, store.ErrAmbiguousName) {
 		return addr.Address{}, err
 	}
-	if errors.Is(statErr, syscall.ENAMETOOLONG) {
-		return addr.Address{}, err
-	}
-	if statErr != nil {
-		return addr.Address{}, statErr
-	}
-	return addr.Address{}, err
+	return addr.Local(id), nil
 }
 
 func (a *app) registry(h harness.Harness, id string) store.Agent {

@@ -818,59 +818,6 @@ case "${1:-}" in
             printf 'recado://local/manager\n'
         fi
         ;;
-    inbox)
-        has_peek=0
-        as_addr=""
-        prev=""
-        for arg in "$@"; do
-            if [ "$prev" = "--as" ]; then as_addr="$arg"; fi
-            case "$arg" in
-                --peek) has_peek=1 ;;
-                --as=*) as_addr="${arg#--as=}" ;;
-            esac
-            prev="$arg"
-        done
-        if [ "$has_peek" -eq 0 ]; then
-            printf 'error: recado inbox called without --peek\n' >&2
-            exit 1
-        fi
-        case "$as_addr" in
-            ""|recado://local/*) ;;
-            *)
-                printf 'machines not supported yet\n' >&2
-                exit 2
-                ;;
-        esac
-        if [ -f "$FIXTURE_DIR/recado-inbox-fail" ]; then
-            exit 1
-        fi
-        if [ -f "$FIXTURE_DIR/recado-inbox.json" ]; then
-            cat "$FIXTURE_DIR/recado-inbox.json"
-        else
-            printf '{"messages":[]}\n'
-        fi
-        ;;
-    agents)
-        machine="local"
-        prev=""
-        for arg in "$@"; do
-            if [ "$prev" = "--machine" ]; then machine="$arg"; fi
-            case "$arg" in
-                --machine=*) machine="${arg#--machine=}" ;;
-            esac
-            prev="$arg"
-        done
-        if [ -f "$FIXTURE_DIR/recado-agents-fail" ]; then
-            exit 1
-        fi
-        if [ -f "$FIXTURE_DIR/recado-agents-$machine.json" ]; then
-            cat "$FIXTURE_DIR/recado-agents-$machine.json"
-        elif [ "$machine" = "local" ] && [ -f "$FIXTURE_DIR/recado-agents.json" ]; then
-            cat "$FIXTURE_DIR/recado-agents.json"
-        else
-            printf '{"agents":[]}\n'
-        fi
-        ;;
     send)
         if [ -f "$FIXTURE_DIR/recado-send-fail" ]; then
             printf 'Error: relay unreachable\n' >&2

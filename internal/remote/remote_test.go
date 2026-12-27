@@ -1,10 +1,16 @@
 package remote_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -54,7 +60,7 @@ func TestFailuresClassifyTransportErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := remote.Client{Machines: fakeRegistry(t, tc.script)}.Agents("rpi", false, &struct{}{})
+			err := remote.Client{Machines: fakeRegistry(t, tc.script)}.Agents(context.Background(), "rpi", false, &struct{}{})
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("error = %v, want %q", err, tc.want)
 			}
@@ -77,8 +83,62 @@ func TestAgentsIgnoresWarningsThatCannotBeWritten(t *testing.T) {
 	var got struct {
 		Agents []struct{} `json:"agents"`
 	}
-	if err := client.Agents("rpi", false, &got); err != nil {
+	if err := client.Agents(context.Background(), "rpi", false, &got); err != nil {
 		t.Fatalf("Agents = %v, want success despite an unwritable warning", err)
+	}
+}
+
+func TestAgentsAcceptsWaitDelayAfterSuccessfulExit(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || pid <= 0 {
+			return
+		}
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+	script := fmt.Sprintf(`sleep 30 &
+printf '%%s\n' "$!" > %q
+printf '%%s\n' '{"agents":[{"id":"subagent-build-one","state":"busy"}]}'
+exit 0
+`, pidFile)
+	var got struct {
+		Agents []struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"agents"`
+	}
+	start := time.Now()
+	if err := (remote.Client{Machines: fakeRegistry(t, script)}).Agents(context.Background(), "rpi", false, &got); err != nil {
+		t.Fatalf("Agents = %v, want success despite the background child", err)
+	}
+	elapsed := time.Since(start)
+	if elapsed < 150*time.Millisecond {
+		t.Fatalf("Agents took %s, want at least the 200ms WaitDelay", elapsed)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("Agents took %s, want it to stop waiting near the 200ms WaitDelay", elapsed)
+	}
+	if len(got.Agents) != 1 || got.Agents[0].ID != "subagent-build-one" || got.Agents[0].State != "busy" {
+		t.Fatalf("Agents decoded = %+v", got.Agents)
+	}
+}
+
+func TestAgentsCancelsPromptly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := (remote.Client{Machines: fakeRegistry(t, `while :; do sleep 0.05; done`)}).Agents(ctx, "rpi", false, &struct{}{})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("Agents = nil, want a cancellation error")
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("Agents took %s to stop after cancellation", elapsed)
 	}
 }
 
@@ -92,7 +152,7 @@ func TestAgentsAsksForGoneAgentsOnlyWhenTold(t *testing.T) {
 		var got struct {
 			Command string `json:"command"`
 		}
-		if err := client.Agents("rpi", withGone, &got); err != nil {
+		if err := client.Agents(context.Background(), "rpi", withGone, &got); err != nil {
 			t.Fatal(err)
 		}
 		if got.Command != want {

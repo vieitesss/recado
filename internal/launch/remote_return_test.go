@@ -78,16 +78,17 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		}
 		writeRemoteReport(t, rec.RemoteReport, "Verdict: done.\n")
 		rf.setRexProcessBlock(resp.Block, `{"last_exit":null}`)
-		rf.writeFixtureFile("recado-inbox.json", makeInboxJSON(t, "recado://rpi/"+resp.Name, "complete", rec.RemoteReport))
+		seedManagerMessage(t, rf.fixture, "", "recado://rpi/"+resp.Name, "complete", rec.RemoteReport)
+		wantMessage := recadoShortID(t, rf.fixture, "manager", defaultCompletionID)
 
 		stdout, stderr, code := rf.run("wait", resp.Window)
 		if code != 0 {
 			t.Fatalf("wait exit = %d, stderr:\n%s", code, stderr)
 		}
-		if got := parseWaitJSON(t, stdout); got.Reason != "complete" || got.Message != "0001" {
-			t.Fatalf("reason = %q, message = %q; want complete and 0001", got.Reason, got.Message)
+		if got := parseWaitJSON(t, stdout); got.Reason != "complete" || got.Message != wantMessage {
+			t.Fatalf("reason = %q, message = %q; want complete and %q", got.Reason, got.Message, wantMessage)
 		}
-		assertContains(t, rf.readLog("recado.log"), "inbox --peek --all --as recado://local/manager --json")
+		assertNotContains(t, rf.readLog("recado.log"), "inbox")
 	})
 
 	t.Run("remote idle agent returns idle", func(t *testing.T) {
@@ -97,9 +98,8 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		rec := rf.onlyRecord()
 		writeRemoteReport(t, rec.RemoteReport, "Verdict: done.\n")
 		rf.setRexProcessBlock(resp.Block, `{"last_exit":null}`)
-		rf.writeFixtureFile("recado-agents.json", `{"agents":[]}`)
 		rf.writeFixtureFile("recado-agents-rpi.json", fmt.Sprintf(
-			`{"agents":[{"id":%q,"address":"recado://rpi/%s","name":"widget","state":"idle"}]}`,
+			`{"agents":[{"id":%q,"address":"recado://rpi/%s","name":"widget","state":"idle","live":true}]}`,
 			resp.Name, resp.Name,
 		))
 
@@ -110,7 +110,9 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		if got := parseWaitJSON(t, stdout); got.Reason != "idle" {
 			t.Fatalf("reason = %q, want idle", got.Reason)
 		}
-		assertContains(t, rf.readLog("recado.log"), "agents --json --machine rpi")
+		sshLog := rf.readLog("ssh.log")
+		assertContains(t, sshLog, "pi-ssh")
+		assertContains(t, sshLog, "recado agents --json")
 	})
 
 	t.Run("reads screen from remote host for harness errors", func(t *testing.T) {

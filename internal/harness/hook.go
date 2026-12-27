@@ -87,3 +87,15 @@ type Hooks interface {
 	PrepareHook(HookRequest) (HookPlan, error)
 	FailOpen() bool
 }
+
+// HookFailurePolicy is the optional capability of a harness that ignores a
+// failed hook event because the event only observes the session: Claude Code
+// and Codex's asking and resumed hooks report a prompt and a tool call without
+// changing the session, so their failure must not block either.
+type HookFailurePolicy interface {
+	IgnoreFailure(event string) bool
+}
+
+// promptObservation reports whether event only observes a prompt, so a failed
+// hook must not block the prompt or the tool call that ended it.
+func promptObservation(event string) bool { return event == "asking" || event == "resumed" }
