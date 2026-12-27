@@ -1369,7 +1369,9 @@ func startCmd(t *testing.T, cmd *exec.Cmd, releases ...func()) *runningCmd {
 		close(p.done)
 	}()
 	t.Cleanup(func() {
-		if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+		// On macOS kill(-pgid, SIGKILL) returns EPERM when only zombies remain;
+		// like ESRCH, the loop below still proves the group is gone.
+		if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && err != syscall.ESRCH && err != syscall.EPERM {
 			t.Errorf("kill process group %d for %v: %v", pgid, cmd.Args, err)
 		}
 		for _, release := range releases {
