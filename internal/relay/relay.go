@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -712,52 +711,65 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		return false, false, err
 	}
 	deliverFrame := func(env envelope.Envelope) (skipped bool, err error) {
-		if len(env.Attachments) > 0 {
-			if err := deliver.ValidateIncomingAttachments(env.Attachments); err != nil {
-				env.Attachments = nil
-				env.Body = envelope.AttachmentsRejected(env.Body, err.Error())
-			}
+		route := deliver.Route{
+			AcceptedUpstream:   accepted,
+			NoteBadAttachments: true,
+			AlreadyDealt: func(id string) (string, error) {
+				return p.dealt.holder(p.svc.Store, p.base+".undeliverable", id, p.log, p.now())
+			},
+			Stored: func(agentID, msgID string) bool {
+				return p.svc.Store.MailboxHolds(agentID, msgID)
+			},
 		}
-		file, err := p.dealt.holder(p.svc.Store, p.base+".undeliverable", env.ID, p.log, p.now())
-		if err != nil {
-			return false, err
-		}
-		if file != "" {
-			// The cursor passes the message once this returns nil, so it has
-			// to be on disk. A file removed since it was read holds nothing
-			// to wait for.
-			if !syncedFiles[file] {
-				err := p.svc.Store.SyncStored(file)
-				if err == nil {
-					syncedFiles[file] = true
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return false, err
+		ans := p.svc.Accept(env, p.machine, route)
+		if ans.Outcome == deliver.AlreadyHad {
+			file := ans.File
+			if file != "" {
+				// The cursor passes the message once this returns nil, so it has
+				// to be on disk. A file removed since it was read holds nothing
+				// to wait for.
+				if !syncedFiles[file] {
+					err := p.svc.Store.SyncStored(file)
+					if err == nil {
+						syncedFiles[file] = true
+					} else if !errors.Is(err, os.ErrNotExist) {
+						return false, err
+					}
 				}
-			}
-			if file == p.base+".undeliverable" {
-				if err := deliverRecordedNotice(p.svc, failures, p.machine, p.base, env, p.now()); err != nil {
-					return false, err
+				if file == p.base+".undeliverable" {
+					if err := deliverRecordedNotice(p.svc, failures, p.machine, p.base, ans.Envelope, p.now()); err != nil {
+						return false, err
+					}
 				}
+				p.dealt.add(env.ID, file)
 			}
 			return true, failures.clear(env.ID)
 		}
-		err = p.deliver(accepted, env)
-		if err == nil {
-			if err := failures.clear(env.ID); err != nil {
-				return false, err
+		if ans.Outcome == deliver.Refused {
+			if ans.Refusal == deliver.RefusedRecipient {
+				if ans.Agent != "" && p.svc.Store.MailboxHolds(ans.Agent, env.ID) {
+					p.dealt.add(env.ID, p.svc.Store.MailboxPath(ans.Agent))
+				}
+				cause := ans.Err
+				var damaged *store.DamagedError
+				if errors.As(cause, &damaged) {
+					cause = fmt.Errorf("damaged registry entry: %w", cause)
+				}
+				return false, handleUnresolved(p.svc, failures, p.machine, p.base, ans.Envelope, cause, p.now(), p.dealt)
 			}
-			return false, nil
+			return false, ans.Err
 		}
-		unresolved := errors.Is(err, store.ErrUnknownAgent) || errors.Is(err, store.ErrAmbiguousName)
-		var damaged *store.DamagedError
-		if errors.As(err, &damaged) {
-			unresolved = true
-			err = fmt.Errorf("damaged registry entry: %w", err)
+		p.recordDealt(env.ID, ans)
+		if ans.Outcome == deliver.TryLater {
+			return false, ans.Err
 		}
-		if !unresolved {
+		if ans.Outcome != deliver.Accepted {
+			return false, fmt.Errorf("accept: unexpected outcome %d", ans.Outcome)
+		}
+		if err := failures.clear(env.ID); err != nil {
 			return false, err
 		}
-		return false, handleUnresolved(p.svc, failures, p.machine, p.base, env, err, p.now(), p.dealt)
+		return false, nil
 	}
 	// A skipped message is one already on disk, so its position can wait for
 	// the next save instead of rewriting the cursor for every message of a
@@ -830,25 +842,41 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	return idle, progressed, err
 }
 
-// deliver delivers a pulled envelope to its local recipient and adds it to
+// deliver delivers a pulled envelope to its local recipient and records it in
 // dealt once that mailbox has it, even if the delivery then failed.
 func (p *puller) deliver(names []string, env envelope.Envelope) error {
-	if !env.From.IsLocal() {
-		return fmt.Errorf("invalid remote sender %q", env.From)
+	ans := p.svc.Accept(env, p.machine, deliver.Route{
+		AcceptedUpstream:   names,
+		NoteBadAttachments: true,
+		Stored: func(agentID, msgID string) bool {
+			return p.svc.Store.MailboxHolds(agentID, msgID)
+		},
+	})
+	if ans.Outcome == deliver.Accepted || ans.Outcome == deliver.AlreadyHad || ans.Outcome == deliver.TryLater {
+		p.recordDealt(env.ID, ans)
 	}
-	if !env.To.Upstream || !slices.Contains(names, env.To.Machine) {
-		return fmt.Errorf("invalid upstream recipient %q", env.To)
+	if ans.Outcome == deliver.Accepted || ans.Outcome == deliver.AlreadyHad {
+		return nil
 	}
-	env.From = addr.Address{Machine: p.machine, Agent: env.From.Agent}
-	// Resolved here, to know whose mailbox to look in when the delivery fails.
-	agent, err := p.svc.Store.ResolveRecipient(env.To.Agent)
-	if err != nil {
-		return err
+	if ans.Err != nil {
+		return ans.Err
 	}
-	env.To = addr.Local(agent.ID)
-	_, err = p.svc.Deliver(env)
-	if err == nil || p.svc.Store.MailboxHolds(agent.ID, env.ID) {
-		p.dealt.add(env.ID, p.svc.Store.MailboxPath(agent.ID))
+	return fmt.Errorf("deliver: unexpected outcome %d", ans.Outcome)
+}
+
+func (p *puller) recordDealt(id string, ans deliver.Answer) {
+	switch ans.Outcome {
+	case deliver.Accepted:
+		if ans.Agent != "" {
+			p.dealt.add(id, p.svc.Store.MailboxPath(ans.Agent))
+		}
+	case deliver.AlreadyHad:
+		if ans.File != "" {
+			p.dealt.add(id, ans.File)
+		}
+	case deliver.TryLater:
+		if ans.Stored && ans.Agent != "" {
+			p.dealt.add(id, p.svc.Store.MailboxPath(ans.Agent))
+		}
 	}
-	return err
 }
