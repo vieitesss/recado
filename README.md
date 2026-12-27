@@ -58,7 +58,7 @@ the session; set `RECADO_ADDR` to choose one yourself.
 recado whoami                       # recado://local/manager-4123
 recado agents                       # agents whose session is live; --all adds the gone ones
 recado agents --state idle          # only live agents that are idle (or busy)
-recado tui                          # live view of local agents, marking those waiting on you
+recado tui                          # live view of the agents on every machine, marking those waiting on you
 ```
 
 `recado agents` also shows each agent's name: the repository or directory its
@@ -67,9 +67,11 @@ live agent, or to the first or last 4 or more characters of an id. One live
 match wins over any number of gone ones; if several live agents match, or
 several gone ones and no live one, recado lists them and exits 2. If one agent's
 registry file cannot be read, `recado agents` warns about it and the other
-agents keep working. `recado tui` opens a read-only live view of this machine's
-agents, with Subagents nested under the agent that launched them; arrows or
-`j`/`k` move, `r` refreshes and `q` quits.
+agents keep working. `recado tui` opens a read-only live view of the
+agents on this machine and on every configured one, grouped by machine.
+Subagents are nested under the agent that launched them, marked `@machine` when
+they run on another one. A machine that can't be reached says so and keeps its
+last known agents, dimmed. Arrows or `j`/`k` move, `r` refreshes and `q` quits.
 
 Agents use three commands:
 

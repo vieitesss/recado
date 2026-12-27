@@ -17,6 +17,8 @@ import (
 // Row is one line of the agent list, with every value ready to show.
 type Row struct {
 	ID       string
+	Address  string // as reached from this Machine, unique in the list
+	Group    int    // the group the row is shown in
 	Depth    int
 	State    string
 	Dir      string
@@ -24,7 +26,28 @@ type Row struct {
 	Model    string
 	Age      string
 	Waiting  bool
-	Subagent bool // a top-level Subagent whose creator is not listed
+	Subagent bool   // a top-level Subagent whose creator is not listed
+	Machine  string // the agent's Machine, when it is not its group's
+	Stale    bool   // from a Machine whose last read failed
+}
+
+// mark is what follows a row's columns.
+func (r Row) mark() string {
+	switch {
+	case r.Subagent:
+		return "subagent"
+	case r.Machine != "":
+		return "@" + r.Machine
+	}
+	return ""
+}
+
+// Group is one Machine's agents, with every address, creators included, as this
+// Machine writes it.
+type Group struct {
+	Machine string
+	Agents  []agents.Agent
+	Stale   bool
 }
 
 // WaitingCount is how many rows wait on the owner.
@@ -38,17 +61,27 @@ func WaitingCount(rows []Row) int {
 	return n
 }
 
-// BuildRows turns a listing of live agents into display rows at now. home is
-// written as ~ in directories. Waiting is worked out here and never stored.
-func BuildRows(list []agents.Agent, now time.Time, home string) []Row {
+// BuildRows turns the live agents of each Machine into display rows at now, in
+// the order of groups. A Subagent goes under its creator, on whichever Machine
+// that is. home is written as ~ in this Machine's directories. Waiting is worked
+// out here and never stored.
+func BuildRows(groups []Group, now time.Time, home string) []Row {
+	var list []agents.Agent
+	var groupOf []int
+	for g, group := range groups {
+		for _, a := range group.Agents {
+			list = append(list, a)
+			groupOf = append(groupOf, g)
+		}
+	}
 	n := len(list)
 	if n == 0 {
 		return nil
 	}
-	byID := make(map[string]int, n)
+	byAddress := make(map[string]int, n)
 	for i, a := range list {
-		if _, seen := byID[a.ID]; !seen {
-			byID[a.ID] = i
+		if _, seen := byAddress[a.Address]; !seen {
+			byAddress[a.Address] = i
 		}
 	}
 	parent := make([]int, n)
@@ -58,11 +91,11 @@ func BuildRows(list []agents.Agent, now time.Time, home string) []Row {
 	subagent := make([]bool, n)
 	for i, a := range list {
 		subagent[i] = a.LaunchedBy != ""
-		pid, ok := creatorID(a.LaunchedBy)
-		if !ok || pid == a.ID {
+		creator, err := addr.Parse(a.LaunchedBy)
+		if err != nil {
 			continue
 		}
-		if p, ok := byID[pid]; ok {
+		if p, ok := byAddress[creator.String()]; ok && p != i {
 			parent[i] = p
 		}
 	}
@@ -99,7 +132,11 @@ func BuildRows(list []agents.Agent, now time.Time, home string) []Row {
 	knownTime := make([]bool, n)
 	waiting := make([]bool, n)
 	for i, a := range list {
-		dirs[i] = displayDir(a.CWD, home)
+		agentHome := home
+		if !addr.IsLocalMachine(groups[groupOf[i]].Machine) {
+			agentHome = "" // not known for another Machine
+		}
+		dirs[i] = displayDir(a.CWD, agentHome)
 		harnesses[i] = displayHarness(a.Harness)
 		models[i] = displayModel(a.Model)
 		times[i], knownTime[i] = stateTime(a)
@@ -130,6 +167,9 @@ func BuildRows(list []agents.Agent, now time.Time, home string) []Row {
 	}
 
 	less := func(i, j int) bool {
+		if groupOf[i] != groupOf[j] && parent[i] == -1 && parent[j] == -1 {
+			return groupOf[i] < groupOf[j]
+		}
 		wi, wj := waiting[i], waiting[j]
 		if wi != wj {
 			return wi
@@ -146,7 +186,7 @@ func BuildRows(list []agents.Agent, now time.Time, home string) []Row {
 		if dirs[i] != dirs[j] {
 			return dirs[i] < dirs[j]
 		}
-		return list[i].ID < list[j].ID
+		return list[i].Address < list[j].Address
 	}
 	sort.SliceStable(roots, func(a, b int) bool { return less(roots[a], roots[b]) })
 	for i := range children {
@@ -154,8 +194,8 @@ func BuildRows(list []agents.Agent, now time.Time, home string) []Row {
 	}
 
 	rows := make([]Row, 0, n)
-	var visit func(i, depth int, orphan bool)
-	visit = func(i, depth int, orphan bool) {
+	var visit func(i, depth, group int, orphan bool)
+	visit = func(i, depth, group int, orphan bool) {
 		state := printable(list[i].State)
 		switch {
 		case waiting[i]:
@@ -163,31 +203,24 @@ func BuildRows(list []agents.Agent, now time.Time, home string) []Row {
 		case state == "":
 			state = "-"
 		}
+		own := groups[groupOf[i]]
+		machine := ""
+		if groupOf[i] != group {
+			machine = own.Machine
+		}
 		rows = append(rows, Row{
-			ID: list[i].ID, Depth: depth, State: state,
+			ID: list[i].ID, Address: list[i].Address, Group: group, Depth: depth, State: state,
 			Dir: dirs[i], Harness: harnesses[i], Model: models[i], Age: ages[i],
-			Waiting: waiting[i], Subagent: orphan,
+			Waiting: waiting[i], Subagent: orphan, Machine: machine, Stale: own.Stale,
 		})
 		for _, c := range children[i] {
-			visit(c, depth+1, false)
+			visit(c, depth+1, group, false)
 		}
 	}
 	for _, r := range roots {
-		visit(r, 0, subagent[r])
+		visit(r, 0, groupOf[r], subagent[r])
 	}
 	return rows
-}
-
-// creatorID is the local agent a Subagent names as its creator.
-func creatorID(launchedBy string) (string, bool) {
-	if launchedBy == "" {
-		return "", false
-	}
-	a, err := addr.Parse(launchedBy)
-	if err != nil || !a.IsLocal() {
-		return "", false
-	}
-	return a.Agent, true
 }
 
 func stateTime(a agents.Agent) (time.Time, bool) {
@@ -315,12 +348,12 @@ func RenderRows(rows []Row, width int) []string {
 		harnessW = max(harnessW, widthOf(r.Harness))
 		modelW = max(modelW, widthOf(r.Model))
 		ageW = max(ageW, widthOf(r.Age))
-		if r.Subagent {
-			suffixW = max(suffixW, 2+widthOf("subagent"))
+		if mark := r.mark(); mark != "" {
+			suffixW = max(suffixW, 2+widthOf(mark))
 		}
 	}
 	const gap = 2
-	// state, dir, [harness, [model,]] age, [subagent]
+	// state, dir, [harness, [model,]] age, [mark]
 	fits := func(harness, model bool) bool {
 		w := stateW + dirW + ageW + 2*gap + suffixW
 		if harness {
@@ -364,8 +397,8 @@ func RenderRows(rows []Row, width int) []string {
 		}
 		b.WriteString("  ")
 		b.WriteString(padLeft(r.Age, ageW))
-		if r.Subagent {
-			b.WriteString("  subagent")
+		if mark := r.mark(); mark != "" {
+			b.WriteString("  " + mark)
 		}
 		lines[i] = b.String()
 	}

@@ -25,6 +25,10 @@ func liveAgent(id, dir, state string, minutesAgo int) agents.Agent {
 	return a
 }
 
+func localGroup(list []agents.Agent) []Group {
+	return []Group{{Machine: "local", Agents: list}}
+}
+
 func rowByID(t *testing.T, rows []Row, id string) Row {
 	t.Helper()
 	for _, r := range rows {
@@ -48,7 +52,7 @@ func TestRowsMarkWhoWaitsOnTheOwner(t *testing.T) {
 	list[3].LaunchedBy = "recado://local/idle"
 	list = append(list, liveAgent("boss", "/home/me/five", "busy", 7))
 
-	rows := BuildRows(list, testNow, "/home/me")
+	rows := BuildRows(localGroup(list), testNow, "/home/me")
 
 	if r := rowByID(t, rows, "idle"); !r.Waiting || r.State != "WAITING" || r.Age != "3m" {
 		t.Errorf("idle = %+v, want waiting for 3m", r)
@@ -73,7 +77,7 @@ func TestRowsShowAskingAgentsAsWaitingEvenSubagents(t *testing.T) {
 	idleParent := liveAgent("idle-parent", "/w/idle", "idle", 1)
 	askingChild := liveAgent("asking-child", "/w/child", "asking", 2)
 	askingChild.LaunchedBy = "recado://local/idle-parent"
-	rows := BuildRows([]agents.Agent{parent, sub, idleParent, askingChild}, testNow, "/w")
+	rows := BuildRows(localGroup([]agents.Agent{parent, sub, idleParent, askingChild}), testNow, "/w")
 
 	if r := rowByID(t, rows, "sub"); !r.Waiting || r.State != "WAITING" {
 		t.Errorf("asking Subagent = %+v, want WAITING", r)
@@ -96,7 +100,7 @@ func TestRowsNestSubagentsAtAnyDepth(t *testing.T) {
 	mid.LaunchedBy = "recado://local/top"
 	low.LaunchedBy = "recado://local/mid"
 
-	rows := BuildRows([]agents.Agent{low, mid, top}, testNow, "/home")
+	rows := BuildRows(localGroup([]agents.Agent{low, mid, top}), testNow, "/home")
 	if len(rows) != 3 {
 		t.Fatalf("rows = %d, want 3", len(rows))
 	}
@@ -123,7 +127,7 @@ func TestRowsPutSubagentsWithoutTheirCreatorAtTheTop(t *testing.T) {
 	unknown := liveAgent("unknown", "/w/unknown", "idle", 1)
 	unknown.LaunchedBy = "bogus/path"
 
-	rows := BuildRows([]agents.Agent{gone, remote, localManager, unknown}, testNow, "/home")
+	rows := BuildRows(localGroup([]agents.Agent{gone, remote, localManager, unknown}), testNow, "/home")
 	for _, id := range []string{"gone", "remote", "unknown"} {
 		r := rowByID(t, rows, id)
 		if r.Depth != 0 || !r.Subagent {
@@ -143,7 +147,7 @@ func TestRowsBreakCreatorCycles(t *testing.T) {
 	self := liveAgent("self", "/w/self", "idle", 1)
 	self.LaunchedBy = "recado://local/self"
 
-	rows := BuildRows([]agents.Agent{a, b, self}, testNow, "/home")
+	rows := BuildRows(localGroup([]agents.Agent{a, b, self}), testNow, "/home")
 	if len(rows) != 3 {
 		t.Fatalf("rows = %d, want 3", len(rows))
 	}
@@ -165,7 +169,7 @@ func TestRowsOrderWaitingFirstThenStable(t *testing.T) {
 	goneIdle.Live = false
 
 	list := []agents.Agent{recent, busyZ, middle, busyA, oldest, goneIdle}
-	rows := BuildRows(list, testNow, "/home")
+	rows := BuildRows(localGroup(list), testNow, "/home")
 
 	want := []string{"oldest", "middle", "recent", "busy-a", "gone-idle", "busy-z"}
 	if len(rows) != len(want) {
@@ -178,7 +182,7 @@ func TestRowsOrderWaitingFirstThenStable(t *testing.T) {
 	}
 
 	later := testNow.Add(10 * time.Minute)
-	rowsLater := BuildRows([]agents.Agent{oldest, busyZ, recent, busyA, middle, goneIdle}, later, "/home")
+	rowsLater := BuildRows(localGroup([]agents.Agent{oldest, busyZ, recent, busyA, middle, goneIdle}), later, "/home")
 	// The ages changed, but not the order.
 	for i := range want {
 		if rowsLater[i].ID != want[i] {
@@ -217,7 +221,7 @@ func TestRowsFormatColumns(t *testing.T) {
 	d.StateTS = ago(3 * 24 * 60)
 	d.Started = ago(3 * 24 * 60)
 
-	rows := BuildRows([]agents.Agent{a, b, c, d}, testNow, "/home/me")
+	rows := BuildRows(localGroup([]agents.Agent{a, b, c, d}), testNow, "/home/me")
 	if r := rowByID(t, rows, "a"); r.Dir != "~/dotfiles" || r.Harness != "Pi" || r.Model != "opus-5-6" || r.Age != "14m" {
 		t.Errorf("a = %+v", r)
 	}
@@ -235,7 +239,7 @@ func TestRowsFormatColumns(t *testing.T) {
 func TestRowsFutureStateShowsZeroAge(t *testing.T) {
 	a := liveAgent("future", "/w/future", "idle", 1)
 	a.StateTS = testNow.Add(5 * time.Minute).Format(time.RFC3339Nano)
-	rows := BuildRows([]agents.Agent{a}, testNow, "/home")
+	rows := BuildRows(localGroup([]agents.Agent{a}), testNow, "/home")
 	if r := rowByID(t, rows, "future"); r.Age != "0s" {
 		t.Errorf("future state age = %q, want 0s", r.Age)
 	}
@@ -247,7 +251,7 @@ func TestRowsHarnessAbbreviations(t *testing.T) {
 	} {
 		a := liveAgent("a", "/w", "idle", 1)
 		a.Harness = harness
-		rows := BuildRows([]agents.Agent{a}, testNow, "/home")
+		rows := BuildRows(localGroup([]agents.Agent{a}), testNow, "/home")
 		if got := rows[0].Harness; got != want {
 			t.Errorf("harness %q shows %q, want %q", harness, got, want)
 		}
@@ -263,7 +267,7 @@ func TestRowsSanitizeControlCharacters(t *testing.T) {
 	d := liveAgent("d", "/tmp/\x1b]0;title\aX", "idle", 1)
 	e := liveAgent("e", "/tmp/\u009b31mY\u009b0m", "idle", 1)
 
-	rows := BuildRows([]agents.Agent{a, b, c, d, e}, testNow, "/home")
+	rows := BuildRows(localGroup([]agents.Agent{a, b, c, d, e}), testNow, "/home")
 	if r := rowByID(t, rows, "a"); r.Dir != "/tmp/dir FAKE_ROW" || r.Model != "mod LINE2" || r.Harness != "custom harness[31m" {
 		t.Errorf("a = %+v, want control characters gone", r)
 	}
