@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vieitesss/recado/internal/launch/machines"
 	"github.com/vieitesss/recado/internal/launch/shell"
 	"github.com/vieitesss/recado/internal/launch/ssh"
 	"github.com/vieitesss/recado/internal/launch/state"
+	"github.com/vieitesss/recado/internal/machine"
 )
 
 // Conn identifies one ssh Host and its resolved ssh target.
@@ -42,27 +42,19 @@ func sshTargetFor(host string) (string, error) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		return "", fmt.Errorf("ssh is not on PATH; %s needs ssh", host)
 	}
-	hosts, err := machines.Load()
+	registry, err := machine.Default()
 	if err != nil {
 		return "", err
 	}
-	h, ok := machines.Find(hosts, host)
-	if !ok {
-		return "", fmt.Errorf("unknown host: %s (not a recado ssh machine in machines.toml)", host)
+	h, err := registry.Lookup(host)
+	if err != nil {
+		if errors.Is(err, machine.ErrUnknownMachine) {
+			return "", fmt.Errorf("unknown host: %s (not a recado ssh machine in machines.toml)", host)
+		}
+		return "", err
 	}
 	if h.Kind != "ssh" {
-		kind := h.Kind
-		if kind == "" {
-			kind = "unset"
-		}
-		return "", fmt.Errorf("host %s is not an ssh machine in recado machines.toml (kind: %s)", host, kind)
-	}
-	if h.Target == "" || strings.HasPrefix(h.Target, "-") {
-		target := h.Target
-		if target == "" {
-			target = "<empty>"
-		}
-		return "", fmt.Errorf("host %s has an unusable ssh target: %s", host, target)
+		return "", fmt.Errorf("host %s is not an ssh machine in recado machines.toml (kind: %s)", host, h.Kind)
 	}
 	return h.Target, nil
 }

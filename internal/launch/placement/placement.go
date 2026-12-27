@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/vieitesss/recado/internal/launch/machines"
 	"github.com/vieitesss/recado/internal/launch/proc"
 	"github.com/vieitesss/recado/internal/launch/remote"
 	"github.com/vieitesss/recado/internal/launch/rex"
 	"github.com/vieitesss/recado/internal/launch/state"
+	"github.com/vieitesss/recado/internal/machine"
 )
 
 const probeScript = `set -eu
@@ -88,12 +88,22 @@ func Place(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 
-	sshHosts, err := machines.SSHHosts()
+	registry, err := machine.Default()
 	if err != nil {
 		return Result{}, err
 	}
+	allHosts, err := registry.ListInFileOrder()
+	if err != nil {
+		return Result{}, err
+	}
+	sshHosts := make([]machine.Machine, 0, len(allHosts))
+	for _, h := range allHosts {
+		if h.Kind == "ssh" {
+			sshHosts = append(sshHosts, h)
+		}
+	}
 
-	targets := []machines.Host{{Name: "local", Kind: "local", Target: "local"}}
+	targets := []machine.Machine{{Name: "local", Kind: "local", Target: "local"}}
 	for _, h := range sshHosts {
 		if h.Name != "local" {
 			targets = append(targets, h)
@@ -111,7 +121,7 @@ func Place(ctx context.Context) (Result, error) {
 
 	for i, host := range targets {
 		wg.Add(1)
-		go func(idx int, h machines.Host) {
+		go func(idx int, h machine.Machine) {
 			defer wg.Done()
 
 			recIndices := recordsByHost[h.Name]
@@ -190,7 +200,7 @@ func runLocalProbe(ctx context.Context, needPS bool) ([]byte, error) {
 	return cmd.Output()
 }
 
-func runRemoteProbe(ctx context.Context, h machines.Host, needPS bool) ([]byte, error) {
+func runRemoteProbe(ctx context.Context, h machine.Machine, needPS bool) ([]byte, error) {
 	conn, err := remote.Connect(h.Name)
 	if err != nil {
 		return nil, err

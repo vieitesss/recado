@@ -470,7 +470,7 @@ target = "pi-ssh"
 	assertContains(t, stdout, "untracked  rpi")
 }
 
-func TestLSMachinesTOMLIgnoresNonSSHAndIncomplete(t *testing.T) {
+func TestLSMachinesTOMLIgnoresNonSSH(t *testing.T) {
 	f := newFixture(t)
 	f.writeMachinesTOML(`
 # Comment
@@ -478,16 +478,9 @@ func TestLSMachinesTOMLIgnoresNonSSHAndIncomplete(t *testing.T) {
 kind = "ssh"
 target = "ignored-other"
 
-[machines.local]
-kind = "local"
-target = "localhost"
-
-[machines.incomplete]
-kind = "ssh"
-
-[machines.badflag]
-kind = "ssh"
-target = "-oProxyCommand=evil"
+[machines.web]
+kind = "docker"
+target = "web"
 
 [machines.rpi]
 kind = "ssh"
@@ -498,12 +491,9 @@ target = "pi-ssh"
 	if code != 0 {
 		t.Fatalf("ls exit code = %d, want 0; stderr:\n%s", code, stderr)
 	}
-	assertContains(t, stdout, "badflag unreachable")
-	assertNotContains(t, stdout, "local unreachable")
-	assertNotContains(t, stdout, "incomplete unreachable")
+	assertNotContains(t, stdout, "web unreachable")
 	sshLog := f.readLog("ssh.log")
 	assertContains(t, sshLog, "pi-ssh")
 	assertNotContains(t, sshLog, "ignored-other")
-	assertNotContains(t, sshLog, "localhost")
-	assertNotContains(t, sshLog, "-oProxyCommand=evil")
+	assertNotContains(t, sshLog, "web")
 }

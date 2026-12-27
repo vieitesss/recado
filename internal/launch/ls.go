@@ -6,10 +6,10 @@ import (
 	"io"
 	"sync"
 
-	"github.com/vieitesss/recado/internal/launch/machines"
 	"github.com/vieitesss/recado/internal/launch/rex"
 	"github.com/vieitesss/recado/internal/launch/ssh"
 	"github.com/vieitesss/recado/internal/launch/state"
+	"github.com/vieitesss/recado/internal/machine"
 )
 
 func runLS(ctx context.Context, out io.Writer) error {
@@ -24,9 +24,19 @@ func runLS(ctx context.Context, out io.Writer) error {
 		return err
 	}
 
-	sshHosts, err := machines.SSHHosts()
+	registry, err := machine.Default()
 	if err != nil {
 		return err
+	}
+	allHosts, err := registry.ListInFileOrder()
+	if err != nil {
+		return err
+	}
+	var sshHosts []machine.Machine
+	for _, h := range allHosts {
+		if h.Kind == "ssh" {
+			sshHosts = append(sshHosts, h)
+		}
 	}
 
 	tracked := make(map[string]map[string]bool)
@@ -63,7 +73,7 @@ func runLS(ctx context.Context, out io.Writer) error {
 
 	for i, h := range sshHosts {
 		wg.Add(1)
-		go func(idx int, host machines.Host) {
+		go func(idx int, host machine.Machine) {
 			defer wg.Done()
 			if !ssh.Reachable(ctx, host.Target) {
 				remoteResults[idx] = hostResult{unreachable: true}
