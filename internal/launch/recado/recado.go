@@ -1,5 +1,5 @@
 // Package recado adapts the core for the Launcher: caller identity, return
-// routes, Mailboxes and agent state all work in process.
+// routes and Mailboxes work in process, as does agent state on this machine.
 package recado
 
 import (
@@ -247,19 +247,25 @@ func AgentStateChecked(ctx context.Context, name, host string) (string, bool, er
 	return a.State, true, nil
 }
 
-// OpenReturnRoute enrolls caller as a sender for machine so the local Relay
+// OpenReturnRoute enrolls callerAddr as a Sender for host so the local Relay
 // carries the Subagent's reply back, starting the Relay when none runs.
-func OpenReturnRoute(machine string, callerAddr addr.Address) error {
+func OpenReturnRoute(host string, callerAddr addr.Address) error {
 	r, err := defaultRelay()
 	if err != nil {
 		return err
 	}
-	return EnrollReturnRoute(r, machine, callerAddr)
-}
-
-// EnrollReturnRoute enrolls caller as a sender for machine on r.
-func EnrollReturnRoute(r relay.Relay, machine string, callerAddr addr.Address) error {
-	return r.Enroll(machine, callerAddr.Agent)
+	machines := r.Delivery.Machines
+	if _, err := machines.Lookup(host); err != nil {
+		return err
+	}
+	self, err := machines.SelfID()
+	if err != nil {
+		return err
+	}
+	if !callerAddr.Upstream || callerAddr.Machine != self {
+		return fmt.Errorf("%w for remote send: %s", deliver.ErrNonLocalSender, callerAddr)
+	}
+	return r.Enroll(host, callerAddr.Agent)
 }
 
 func defaultRelay() (relay.Relay, error) {

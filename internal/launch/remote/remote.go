@@ -397,8 +397,7 @@ func (r *remoteTarget) AfterBriefRead(_ context.Context, rec state.Record) error
 		err = recado.OpenReturnRoute(rec.Host, callerAddr)
 	}
 	if err != nil {
-		detail := util.FirstNonEmptyLine(err.Error())
-		return fmt.Errorf("relay return route failed: %s; remote window %s (%s) on %s is open", detail, rec.Window, rec.Block, rec.Host)
+		return fmt.Errorf("relay return route failed: %s; remote window %s (%s) on %s is open", err, rec.Window, rec.Block, rec.Host)
 	}
 	return nil
 }

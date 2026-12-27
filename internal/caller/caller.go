@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/harness"
@@ -15,8 +14,8 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-// ErrNotLocalAgent reports that an address names an Agent that is not an agent
-// on this machine, so it has no upstream address here.
+// ErrNotLocalAgent reports that an address names an Agent on another Machine,
+// so it has no Upstream address here.
 var ErrNotLocalAgent = errors.New("not an agent on this machine")
 
 // Resolver resolves the caller from an environment and state directory.
@@ -70,43 +69,12 @@ func (r Resolver) root() (string, error) {
 	if r.Root != "" {
 		return r.Root, nil
 	}
-	return store.DefaultRootFromEnv(func(name string) string {
-		v, _ := lookupEnv(r.Env, name)
-		return v
-	})
+	return store.DefaultRoot()
 }
 
 func (r Resolver) machineRegistry() (*machine.Registry, error) {
 	if r.Machines != nil {
 		return r.Machines, nil
 	}
-	if r.Env == nil {
-		return machine.Default()
-	}
-	base, _ := lookupEnv(r.Env, "XDG_CONFIG_HOME")
-	if base == "" {
-		home, _ := lookupEnv(r.Env, "HOME")
-		if home == "" {
-			var err error
-			home, err = os.UserHomeDir()
-			if err != nil {
-				return nil, err
-			}
-		}
-		base = filepath.Join(home, ".config")
-	}
-	return &machine.Registry{
-		Path:  filepath.Join(base, "recado", "machines.toml"),
-		Kinds: machine.DefaultKinds(),
-	}, nil
-}
-
-func lookupEnv(env []string, name string) (string, bool) {
-	prefix := name + "="
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, prefix); ok {
-			return v, v != ""
-		}
-	}
-	return "", false
+	return machine.Default()
 }
