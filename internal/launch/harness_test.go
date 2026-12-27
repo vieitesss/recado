@@ -1355,20 +1355,43 @@ type runningCmd struct {
 
 func startCmd(t *testing.T, cmd *exec.Cmd, releases ...func()) *runningCmd {
 	t.Helper()
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %v: %v", cmd.Args, err)
 	}
+	pgid := cmd.Process.Pid
 	p := &runningCmd{t: t, cmd: cmd, done: make(chan struct{})}
 	go func() {
 		p.err = cmd.Wait()
 		close(p.done)
 	}()
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
+		if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+			t.Errorf("kill process group %d for %v: %v", pgid, cmd.Args, err)
+		}
 		for _, release := range releases {
 			release()
 		}
 		<-p.done
+		deadline := time.Now().Add(testWaitTimeout)
+		for {
+			err := syscall.Kill(-pgid, 0)
+			if err == syscall.ESRCH {
+				return
+			}
+			if err != nil && err != syscall.EPERM {
+				t.Errorf("check process group %d for %v: %v", pgid, cmd.Args, err)
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("process group %d for %v did not exit within %s", pgid, cmd.Args, testWaitTimeout)
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	})
 	return p
 }
