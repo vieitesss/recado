@@ -206,14 +206,27 @@ func readMailbox(ctx context.Context, caller string) ([]store.Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	msgs, err := st.Mailbox(id, store.MailboxOptions{ExcludeRead: false, Claim: false, HandOver: false})
-	if err != nil {
-		return nil, err
+	type mailboxResult struct {
+		msgs []store.Message
+		err  error
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	read := make(chan mailboxResult, 1)
+	go func() {
+		msgs, err := st.Mailbox(id, store.MailboxOptions{ExcludeRead: false, Claim: false, HandOver: false})
+		read <- mailboxResult{msgs: msgs, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-read:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if result.err != nil {
+			return nil, result.err
+		}
+		return result.msgs, nil
 	}
-	return msgs, nil
 }
 
 // mailboxID resolves caller's mailbox the way `recado inbox --as ADDR` does:
