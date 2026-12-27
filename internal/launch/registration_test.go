@@ -116,31 +116,30 @@ func TestLaunchRegistrationCheckFailureIsDistinct(t *testing.T) {
 func TestRemoteLaunchChecksRegistrationAfterReturnRoute(t *testing.T) {
 	rf := newRemoteFixture(t)
 	rf.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "10000")
+	logPath := filepath.Join(rf.root, "recado.log")
+	senderPath := filepath.Join(rf.stateDir, "recado", "relay", "rpi.senders")
 	wrapRemoteRecado(t, rf, fmt.Sprintf(`
 if [ "${1:-}" = agents ]; then
     printf '%%s\n' "$*" >> %q
+    if [ -s %q ]; then printf 'return-route-open\n' >> %q; else printf 'return-route-missing\n' >> %q; fi
     %s
     printf '{"agents":[{"id":"%%s","address":"recado://rpi/%%s","name":"%%s","state":"busy","live":true}]}\n' "$n" "$n" "$n"
     exit 0
-fi`, filepath.Join(rf.root, "recado.log"), fmt.Sprintf(stateNameLookup, fmt.Sprintf("%q", rf.windowsDir()))))
+fi`, logPath, senderPath, logPath, logPath, fmt.Sprintf(stateNameLookup, fmt.Sprintf("%q", rf.windowsDir()))))
 
 	stdout, stderr, code := rf.runInDir(rf.workRepo, "Register remotely.\n",
 		"launch", "--host", "rpi", "--stage", "build", "--item", "registered")
 	if code != 0 {
 		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
 	}
-	resp := parseLaunchJSON(t, stdout)
+	parseLaunchJSON(t, stdout)
 	assertNotContains(t, stderr, "hasn't registered")
 	assertNotContains(t, stderr, "registration check failed")
 
 	log := rf.readLog("recado.log")
-	returnRoute := "send recado://rpi/" + resp.Name + " Return route open. This is not a reply to any question. Carry on with your brief."
-	registration := "agents --json"
-	assertContains(t, log, returnRoute)
-	assertContains(t, log, registration)
-	if strings.Index(log, returnRoute) > strings.Index(log, registration) {
-		t.Fatalf("registration check ran before return route opened; log:\n%s", log)
-	}
+	assertContains(t, log, "return-route-open")
+	assertNotContains(t, log, "return-route-missing")
+	assertContains(t, log, "agents --json")
 	assertContains(t, rf.readLog("ssh.log"), "recado agents --json")
 }
 

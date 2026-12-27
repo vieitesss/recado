@@ -1,9 +1,8 @@
-// Package recado wraps the recado CLI for caller identity and opening the
-// return route, and reads Mailboxes and agent state from the core in process.
+// Package recado adapts the core for the Launcher: caller identity, return
+// routes, Mailboxes and agent state all work in process.
 package recado
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,49 +11,29 @@ import (
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/agents"
-	"github.com/vieitesss/recado/internal/launch/util"
+	"github.com/vieitesss/recado/internal/caller"
+	"github.com/vieitesss/recado/internal/deliver"
+	"github.com/vieitesss/recado/internal/harness"
+	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/relay"
 	"github.com/vieitesss/recado/internal/store"
 )
 
 const (
-	whoamiErr = "recado whoami cannot identify the caller; run recado skill setup and restart the session"
-
+	whoamiErr      = "recado whoami cannot identify the caller; run recado skill setup and restart the session"
 	upstreamScheme = "recado+upstream://"
 )
 
 // Whoami returns the caller's recado address.
-func Whoami(ctx context.Context) (string, error) {
+func Whoami(r caller.Resolver) (addr.Address, error) {
 	if _, err := exec.LookPath("recado"); err != nil {
-		return "", errors.New("recado is not on PATH; install it and run recado skill setup")
+		return addr.Address{}, errors.New("recado is not on PATH; install it and run recado skill setup")
 	}
-	out, err := exec.CommandContext(ctx, "recado", "whoami").Output()
+	self, err := r.Whoami()
 	if err != nil {
-		return "", errors.New(whoamiErr)
+		return addr.Address{}, errors.New(whoamiErr)
 	}
-	caller := strings.TrimSpace(string(out))
-	if caller == "" {
-		return "", errors.New(whoamiErr)
-	}
-	return caller, nil
-}
-
-// WhoamiUpstream returns the address an agent on another machine replies to the
-// caller at, which carries this installation's permanent id.
-func WhoamiUpstream(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "recado", "whoami", "--upstream").Output()
-	if err != nil {
-		detail := err.Error()
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && len(bytes.TrimSpace(exitErr.Stderr)) > 0 {
-			detail = string(bytes.TrimSpace(exitErr.Stderr))
-		}
-		return "", fmt.Errorf("recado whoami --upstream cannot give the caller's return address: %s", detail)
-	}
-	upstream := strings.TrimSpace(string(out))
-	if !strings.HasPrefix(upstream, upstreamScheme) {
-		return "", fmt.Errorf("recado whoami --upstream returned an unusable address: %s", upstream)
-	}
-	return upstream, nil
+	return self, nil
 }
 
 // Completed checks caller's mailbox for a completion message from name or
@@ -268,17 +247,33 @@ func AgentStateChecked(ctx context.Context, name, host string) (string, bool, er
 	return a.State, true, nil
 }
 
-const returnRouteMessage = "Return route open. This is not a reply to any question. Carry on with your brief."
+// OpenReturnRoute enrolls caller as a sender for machine so the local Relay
+// carries the Subagent's reply back, starting the Relay when none runs.
+func OpenReturnRoute(machine string, callerAddr addr.Address) error {
+	r, err := defaultRelay()
+	if err != nil {
+		return err
+	}
+	return EnrollReturnRoute(r, machine, callerAddr)
+}
 
-// OpenReturnRoute sends the message that opens the return route to address and returns the error output's first non-empty line.
-func OpenReturnRoute(ctx context.Context, address string) error {
-	out, err := exec.CommandContext(ctx, "recado", "send", address, returnRouteMessage).CombinedOutput()
-	if err == nil {
-		return nil
+// EnrollReturnRoute enrolls caller as a sender for machine on r.
+func EnrollReturnRoute(r relay.Relay, machine string, callerAddr addr.Address) error {
+	return r.Enroll(machine, callerAddr.Agent)
+}
+
+func defaultRelay() (relay.Relay, error) {
+	root, err := store.DefaultRoot()
+	if err != nil {
+		return relay.Relay{}, err
 	}
-	line := util.FirstNonEmptyLine(string(out))
-	if line == "" {
-		line = err.Error()
+	st, err := store.Open(root)
+	if err != nil {
+		return relay.Relay{}, err
 	}
-	return errors.New(line)
+	machines, err := machine.Default()
+	if err != nil {
+		return relay.Relay{}, err
+	}
+	return relay.Relay{Delivery: &deliver.Service{Store: st, Harnesses: harness.Default(), Machines: machines}}, nil
 }

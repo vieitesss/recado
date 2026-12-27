@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/attachment"
+	"github.com/vieitesss/recado/internal/caller"
 	agentharness "github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/launch/catalog"
 	"github.com/vieitesss/recado/internal/launch/harness"
@@ -255,11 +256,12 @@ func runLaunch(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	caller, err := recado.Whoami(ctx)
+	resolve := caller.Current()
+	self, err := recado.Whoami(resolve)
 	if err != nil {
 		return err
 	}
-	rec.Caller, err = target.CheckCaller(ctx, rexClient, caller)
+	rec.Caller, err = target.CheckCaller(ctx, rexClient, self, resolve)
 	if err != nil {
 		return err
 	}

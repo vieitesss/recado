@@ -835,7 +835,7 @@ func TestLaunchRexAndRecadoPrechecks(t *testing.T) {
 
 	t.Run("recado whoami fails", func(t *testing.T) {
 		f := newFixture(t)
-		f.writeFixtureFile("recado-whoami-fail", "1")
+		f.unsetEnv("RECADO_ADDR")
 		_, stderr, code := f.runWithStdin("recado fails.\n",
 			"launch", "--host", "local", "--stage", "build", "--item", "recado-fail")
 		if code == 0 {
@@ -1004,7 +1004,7 @@ func TestLaunchWorktreeCWDAndHook(t *testing.T) {
 		}{
 			{name: "missing REX_BLOCK", setup: func(f *fixture) { f.unsetEnv("REX_BLOCK") }},
 			{name: "rex whoami fails", setup: func(f *fixture) { f.writeFixtureFile("rex-whoami-fail", "1") }},
-			{name: "recado whoami fails", setup: func(f *fixture) { f.writeFixtureFile("recado-whoami-fail", "1") }},
+			{name: "recado whoami fails", setup: func(f *fixture) { f.unsetEnv("RECADO_ADDR") }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newFixture(t)

@@ -13,7 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/attachment"
+	"github.com/vieitesss/recado/internal/caller"
 	"github.com/vieitesss/recado/internal/launch/recado"
 	"github.com/vieitesss/recado/internal/launch/rex"
 	"github.com/vieitesss/recado/internal/launch/shell"
@@ -81,14 +83,18 @@ func (r *remoteTarget) ValidateLocal(_ []string) error {
 	return nil
 }
 
-func (r *remoteTarget) CheckCaller(ctx context.Context, _ *rex.Client, raw string) (string, error) {
+func (r *remoteTarget) CheckCaller(_ context.Context, _ *rex.Client, self addr.Address, resolve caller.Resolver) (string, error) {
 	switch {
-	case strings.HasPrefix(raw, "recado://local/"):
-		return recado.WhoamiUpstream(ctx)
-	case strings.HasPrefix(raw, "recado+upstream://"):
-		return raw, nil
+	case self.IsLocal():
+		up, err := resolve.Upstream(self)
+		if err != nil {
+			return "", fmt.Errorf("recado whoami --upstream cannot give the caller's return address: %s", err)
+		}
+		return up.String(), nil
+	case self.Upstream:
+		return self.String(), nil
 	}
-	return "", fmt.Errorf("recado whoami returned an unusable address: %s", raw)
+	return "", fmt.Errorf("recado whoami returned an unusable address: %s", self)
 }
 
 func (r *remoteTarget) Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string, attachments []attachment.Attachment) (Prepared, error) {
@@ -385,9 +391,14 @@ func (r *remoteTarget) PromptRead(ctx context.Context, promptPath string) bool {
 	return err == nil
 }
 
-func (r *remoteTarget) AfterBriefRead(ctx context.Context, rec state.Record) error {
-	if err := recado.OpenReturnRoute(ctx, "recado://"+rec.Host+"/"+rec.Name); err != nil {
-		return fmt.Errorf("relay return route failed: %s; remote window %s (%s) on %s is open", err, rec.Window, rec.Block, rec.Host)
+func (r *remoteTarget) AfterBriefRead(_ context.Context, rec state.Record) error {
+	callerAddr, err := addr.Parse(rec.Caller)
+	if err == nil {
+		err = recado.OpenReturnRoute(rec.Host, callerAddr)
+	}
+	if err != nil {
+		detail := util.FirstNonEmptyLine(err.Error())
+		return fmt.Errorf("relay return route failed: %s; remote window %s (%s) on %s is open", detail, rec.Window, rec.Block, rec.Host)
 	}
 	return nil
 }

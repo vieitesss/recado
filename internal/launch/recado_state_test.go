@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/vieitesss/recado/internal/addr"
@@ -20,6 +21,35 @@ func fixtureRecadoStore(t *testing.T, f *fixture) *store.Store {
 		t.Fatalf("open fixture recado store: %v", err)
 	}
 	return st
+}
+
+func holdRelayInstanceLock(t *testing.T, f *fixture, machine string) {
+	t.Helper()
+	dir := filepath.Join(f.stateDir, "recado", "relay")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir relay dir: %v", err)
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, machine+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open relay instance lock: %v", err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lock.Close()
+		t.Fatalf("hold relay instance lock: %v", err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+}
+
+func assertReturnRouteEnrolled(t *testing.T, rf *remoteFixture, agent string) {
+	t.Helper()
+	path := filepath.Join(rf.stateDir, "recado", "relay", "rpi.senders")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read relay senders: %v", err)
+	}
+	if got, want := string(data), agent+"\n"; got != want {
+		t.Fatalf("relay senders = %q, want %q", got, want)
+	}
 }
 
 func seedRecadoMessageIn(t *testing.T, f *fixture, mailbox, id, from, kind, report string) {

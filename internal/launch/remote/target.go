@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/attachment"
+	"github.com/vieitesss/recado/internal/caller"
 	"github.com/vieitesss/recado/internal/launch/rex"
 	"github.com/vieitesss/recado/internal/launch/state"
 )
@@ -32,7 +34,7 @@ type Prepared struct {
 // Target encapsulates the launch steps that differ between local and SSH Hosts.
 type Target interface {
 	ValidateLocal(skills []string) error
-	CheckCaller(ctx context.Context, rexClient *rex.Client, caller string) (string, error)
+	CheckCaller(ctx context.Context, rexClient *rex.Client, self addr.Address, resolve caller.Resolver) (string, error)
 	Prepare(ctx context.Context, rexClient *rex.Client, name string, skills []string, attachments []attachment.Attachment) (Prepared, error)
 	RemoteReport(ctx context.Context, store *state.Store, reportName string) (string, error)
 	WritePrompt(ctx context.Context, name, promptText string) (promptPath string, remove func(), err error)
@@ -84,9 +86,9 @@ func (l *localTarget) ValidateLocal(skills []string) error {
 	return nil
 }
 
-func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, caller string) (string, error) {
+func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, self addr.Address, _ caller.Resolver) (string, error) {
 	if l.sessionName != "" {
-		return caller, nil
+		return self.String(), nil
 	}
 	if os.Getenv("REX_BLOCK") == "" {
 		return "", errors.New("REX_BLOCK is not set; run from a Rex terminal or pass --session NAME")
@@ -96,7 +98,7 @@ func (l *localTarget) CheckCaller(ctx context.Context, rexClient *rex.Client, ca
 		return "", err
 	}
 	l.session = session
-	return caller, nil
+	return self.String(), nil
 }
 
 func (l *localTarget) Prepare(ctx context.Context, rexClient *rex.Client, _ string, _ []string, _ []attachment.Attachment) (Prepared, error) {

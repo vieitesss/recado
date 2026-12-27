@@ -49,10 +49,14 @@ fi
 	f.setEnv("SSH_STUB_HOME", remoteHome)
 	f.setEnv("SSH_STUB_REMOTE_BIN", remoteBinDir)
 	f.writeMachinesTOML(`
+[self]
+id = "testinstallationid"
+
 [machines.rpi]
 kind = "ssh"
 target = "pi-ssh"
 `)
+	holdRelayInstanceLock(t, f, "rpi")
 
 	return &remoteFixture{
 		fixture:      f,
@@ -277,7 +281,7 @@ target = "wrong"
 
 		t.Run("recado whoami fails", func(t *testing.T) {
 			rf := newRemoteFixture(t)
-			rf.writeFixtureFile("recado-whoami-fail", "1")
+			rf.unsetEnv("RECADO_ADDR")
 			_, stderr, code := rf.runInDir(rf.workRepo, "Build.\n",
 				"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
 			if code == 0 {
@@ -291,7 +295,7 @@ target = "wrong"
 
 		t.Run("recado whoami unusable address", func(t *testing.T) {
 			rf := newRemoteFixture(t)
-			rf.writeFixtureFile("recado-whoami", "invalid-addr\n")
+			rf.setEnv("RECADO_ADDR", "other/manager")
 			_, stderr, code := rf.runInDir(rf.workRepo, "Build.\n",
 				"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
 			if code == 0 {
@@ -362,9 +366,10 @@ func TestRemoteLaunchInitPushWorktreePromptAndRecord(t *testing.T) {
 	assertContains(t, sshLog, "worktree add")
 	assertContains(t, sshLog, "mise trust")
 	assertContains(t, rf.readLog("mise.log"), "trust")
-	assertContains(t, rf.readLog("recado.log"), "send recado://rpi/"+resp.Name+" Return route open. This is not a reply to any question. Carry on with your brief.")
+	assertReturnRouteEnrolled(t, rf, "manager")
+	assertNotContains(t, rf.readLog("recado.log"), "Return route open")
 
-	// The stub's installation id, which is not this machine's hostname.
+	// The fixture's installation id, which is not this machine's hostname.
 	wantUpstream := "recado+upstream://testinstallationid/manager"
 	wantRemoteReport := filepath.Join(remoteRepo, ".agents", "reports", "widget-build.md")
 
@@ -1058,10 +1063,13 @@ read _ < %q || true
 		}
 	})
 
-	t.Run("failed return route message returns error naming open window", func(t *testing.T) {
+	t.Run("failed return route enrollment returns error naming open window", func(t *testing.T) {
 		rf := newRemoteFixture(t)
-		rf.writeFixtureFile("recado-send-fail", "1")
-		_, stderr, code := rf.runInDir(rf.workRepo, "Return route message fails.\n",
+		senders := filepath.Join(rf.stateDir, "recado", "relay", "rpi.senders")
+		if err := os.MkdirAll(senders, 0o755); err != nil {
+			t.Fatalf("block return route senders file: %v", err)
+		}
+		_, stderr, code := rf.runInDir(rf.workRepo, "Return route enrollment fails.\n",
 			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
 		if code == 0 {
 			t.Fatalf("expected non-zero exit")
@@ -1550,7 +1558,7 @@ func TestLaunchRemoteReturnAddress(t *testing.T) {
 	t.Run("keeps a caller that is already an upstream address", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		const caller = "recado+upstream://otherinstallation/manager"
-		rf.writeFixtureFile("recado-whoami", caller+"\n")
+		rf.setEnv("RECADO_ADDR", caller)
 		launchRemoteForReturn(t, rf, "widget")
 		if got := rf.onlyRecord().Caller; got != caller {
 			t.Fatalf("caller = %q, want %q", got, caller)
@@ -1560,13 +1568,20 @@ func TestLaunchRemoteReturnAddress(t *testing.T) {
 
 	t.Run("fails before touching the host when recado cannot give one", func(t *testing.T) {
 		rf := newRemoteFixture(t)
-		rf.writeFixtureFile("recado-upstream-fail", "")
+		rf.writeMachinesTOML(`
+[self]
+
+[machines.rpi]
+kind = "ssh"
+target = "pi-ssh"
+`)
 		_, stderr, code := rf.runInDir(rf.workRepo, "Build.\n",
 			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
 		if code == 0 {
 			t.Fatal("expected non-zero exit")
 		}
-		assertContains(t, stderr, "cannot write machines.toml")
+		assertContains(t, stderr, "recado whoami --upstream cannot give the caller's return address: installation id:")
+		assertContains(t, stderr, "self has no id")
 		assertNotContains(t, rf.readLog("ssh.log"), "git-receive-pack")
 	})
 }
