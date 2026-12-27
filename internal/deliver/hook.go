@@ -43,119 +43,44 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	if plan.Ignore {
 		return nil
 	}
-	if plan.Event == "asking" || plan.Event == "resumed" {
+	switch plan.Event {
+	case "asking", "resumed":
 		if err := s.changePromptState(agent.ID, plan.Event, plan.ThreadID); err != nil {
 			return err
 		}
 		return writeHookResponse(plan, out, drainResult{}, json, standard)
+	case "session-end":
+		return s.endSession(agent, plan.ThreadID, plan.Process)
 	}
-	if plan.Event == "session-end" {
-		return s.endSession(agent, plan)
-	}
-	configure := plan.Configure
-	plan.Configure = func(agent *store.Agent) error {
-		if configure != nil {
-			if err := configure(agent); err != nil {
-				return err
-			}
-		}
-		agent.Model = strings.TrimSpace(agent.Model)
-		if plan.Event == "turn-start" {
-			// The turn is already running when its registration is written.
-			agent.State = store.AgentBusy
-		}
-		return nil
-	}
-	id := agent.ID
-	if err := s.refuseForeignAgent(agent); err != nil {
-		return err
-	}
-	if plan.Event == "turn-start" || plan.Event == "turn-end" {
-		handled, err := s.replaceTurnProcess(agent, plan, out, json, standard)
-		if err != nil {
-			return err
-		}
-		if handled {
-			return nil
-		}
-	}
-	var drained drainResult
+	var h handover
 	var err error
 	switch plan.Event {
 	case "session-start":
-		if plan.Configure != nil {
-			if err := plan.Configure(&agent); err != nil {
-				return err
-			}
-		}
-		if err := s.register(agent, plan.KeepSession); err != nil {
-			return err
-		}
-		if err := s.retirePrior(agent); err != nil {
-			return err
-		}
-		// Keeps gone agents out of later listings. What fails or is in use now is
-		// left for a later start.
-		_ = s.Store.ArchiveGone(agent.ID)
-		if plan.KeepSession {
-			break
-		}
-		drained, err = s.drain(id)
-		if err == nil && plan.KeepStored && len(drained.Stored) > 0 {
-			_, _ = s.release(id, drained.Stored)
-			drained.Stored = nil
-		}
+		h, err = s.started(agent, plan.KeepSession, plan.KeepStored, plan.Configure)
 	case "turn-start":
-		if err := s.ensureHookAgent(agent, plan.Configure); err != nil {
-			return err
-		}
-		if err := s.turnStart(id, agent.Harness, plan.ThreadID, plan.TurnPrompt); err != nil {
-			return err
-		}
+		h, err = s.turnBegan(agent, plan.Process, plan.ThreadID, plan.TurnPrompt, plan.Configure)
 	case "turn-end":
-		if err := s.ensureHookAgent(agent, plan.Configure); err != nil {
+		h, err = s.turnEnded(agent, plan.Process, plan.ThreadID, plan.TurnEnd, plan.Configure)
+	default:
+		if err := s.refuseForeignAgent(agent); err != nil {
 			return err
 		}
-		switch plan.TurnEnd {
-		case harness.TurnEndBusy:
-			err = s.markBusy(id, agent.Harness, plan.ThreadID)
-		case harness.TurnEndIdle:
-			err = s.markIdle(id, agent.Harness, plan.ThreadID)
-		case harness.TurnEndHold:
-			drained, err = s.hold(id, agent.Harness, plan.ThreadID)
-		default:
-			drained, err = s.turnEnd(id, agent.Harness, plan.ThreadID)
-		}
-	default:
 		return UnknownHookEvent(plan.Event)
 	}
 	if err != nil {
 		return err
 	}
-	if err := writeHookResponse(plan, out, drained, json, standard); err != nil {
-		_, _ = s.release(id, drained.Stored)
+	if err := writeHookResponse(plan, out, h.drained, json, standard); err != nil {
+		h.release(s)
 		return err
 	}
-	if len(drained.Stored) > 0 {
-		ids := make([]string, len(drained.Stored))
-		for i, msg := range drained.Stored {
-			ids[i] = msg.Envelope.ID
-		}
-		if plan.TurnEnd == harness.TurnEndHold {
-			if err := s.Store.MarkRead(id, ids); err != nil {
-				return err
-			}
-		} else if err := s.Store.MarkHandedOver(id, ids); err != nil {
-			return err
-		}
-	}
-	return nil
+	return h.settle(s)
 }
 
 // endSession marks a Codex thread gone and returns everything it queued to
 // stored. An event naming another process, harness, thread or no entry is a
 // no-op so a late end from an old runtime cannot end a resumed session.
-func (s *Service) endSession(agent store.Agent, plan harness.HookPlan) error {
+func (s *Service) endSession(agent store.Agent, thread string, process int) error {
 	release, err := s.Store.LockDelivery(agent.ID)
 	if err != nil {
 		return err
@@ -171,10 +96,10 @@ func (s *Service) endSession(agent store.Agent, plan harness.HookPlan) error {
 	if old.Harness != agent.Harness {
 		return nil
 	}
-	if plan.ThreadID == "" || old.Endpoint != plan.ThreadID {
+	if thread == "" || old.Endpoint != thread {
 		return nil
 	}
-	if plan.Process <= 0 || old.ReplacedBy(plan.Process) {
+	if process <= 0 || old.ReplacedBy(process) {
 		return nil
 	}
 	// An entry of another PID namespace cannot be judged as this process's.
@@ -269,60 +194,6 @@ func writeStopDecision(w io.Writer, response harness.HookResponse, stored []stor
 	return err
 }
 
-// replaceTurnProcess compares the process a turn hook comes from with the one
-// its entry names. Another live process means this hook comes from a replaced
-// session: nothing changes and the harness gets the empty hand-over answer. A
-// dead registered process means the turn comes from a new session, so it is
-// registered like a session start first, returning queued messages to stored.
-// It reports whether it answered the hook itself.
-func (s *Service) replaceTurnProcess(agent store.Agent, plan harness.HookPlan, out io.Writer, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) (bool, error) {
-	if plan.Process <= 0 {
-		return false, nil
-	}
-	old, err := s.Store.Lookup(agent.ID)
-	if isMissingOrDamaged(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if old.PID <= 0 || !old.ReplacedBy(plan.Process) {
-		return false, nil
-	}
-	if old.Live() {
-		return true, writeHookResponse(plan, out, drainResult{}, json, standard)
-	}
-	if !old.KnownGone() {
-		return false, nil
-	}
-	if plan.Configure != nil {
-		if err := plan.Configure(&agent); err != nil {
-			return false, err
-		}
-	}
-	release, err := s.Store.LockDelivery(agent.ID)
-	if err != nil {
-		return false, err
-	}
-	old, err = s.Store.Lookup(agent.ID)
-	if err == nil && !old.KnownGone() {
-		release()
-		if old.Live() && old.ReplacedBy(plan.Process) {
-			return true, writeHookResponse(plan, out, drainResult{}, json, standard)
-		}
-		return false, nil
-	}
-	if err := s.registerLocked(agent, false); err != nil {
-		release()
-		return false, err
-	}
-	release()
-	if err := s.retirePrior(agent); err != nil {
-		return false, err
-	}
-	return false, nil
-}
-
 func isDamaged(err error) bool {
 	var damaged *store.DamagedError
 	return errors.As(err, &damaged)
@@ -372,21 +243,12 @@ func (s *Service) retirePrior(agent store.Agent) error {
 	return s.Store.RetireOthers(agent.PID, agent.Harness, agent.ID)
 }
 
-// register records the session that just started. Messages still queued for an
+// registerLocked registers the session a hook names. Messages still queued for an
 // earlier process return to stored first, so that a crash in between is
 // repaired by the next start. A session that goes on keeps the state it had
 // recorded. Without a reported model, a start in the same process keeps the
 // recorded model and another process leaves it empty. The creator stays with
 // the agent until a start reports one.
-func (s *Service) register(agent store.Agent, goesOn bool) error {
-	release, err := s.Store.LockDelivery(agent.ID)
-	if err != nil {
-		return err
-	}
-	defer release()
-	return s.registerLocked(agent, goesOn)
-}
-
 func (s *Service) registerLocked(agent store.Agent, goesOn bool) error {
 	old, err := s.Store.Lookup(agent.ID)
 	switch {
@@ -412,36 +274,4 @@ func (s *Service) registerLocked(agent store.Agent, goesOn bool) error {
 		return err
 	}
 	return s.Store.Register(agent)
-}
-
-// ensureHookAgent registers the agent a turn hook names when no session start
-// did. Configure is slow (it runs rex), so it runs before the delivery lock is
-// taken; a record made in the meantime is kept, and checked as Hook checked the
-// one it found.
-func (s *Service) ensureHookAgent(agent store.Agent, configure func(*store.Agent) error) error {
-	_, err := s.Store.Lookup(agent.ID)
-	if err == nil {
-		return nil
-	}
-	if !isMissingOrDamaged(err) {
-		return err
-	}
-	if configure != nil {
-		if err := configure(&agent); err != nil {
-			return err
-		}
-	}
-	release, err := s.Store.LockDelivery(agent.ID)
-	if err != nil {
-		return err
-	}
-	defer release()
-	_, err = s.Store.Lookup(agent.ID)
-	if isMissingOrDamaged(err) {
-		return s.registerReplacing(agent, err)
-	}
-	if err != nil {
-		return err
-	}
-	return s.refuseForeignAgent(agent)
 }
