@@ -69,7 +69,7 @@ func register(t *testing.T, st *store.Store, entry store.Agent) {
 
 func list(t *testing.T, l agents.Lister, machine string, withGone bool) map[string]agents.Agent {
 	t.Helper()
-	listed, damaged, err := l.List(machine, withGone)
+	listed, damaged, err := l.List(context.Background(), machine, withGone)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestListWithoutGoneDoesNotRunRexForGoneRecordedSession(t *testing.T) {
 		return nil, nil
 	}}
 
-	listed, _, err := l.List("", false)
+	listed, _, err := l.List(context.Background(), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestListReturnsDamagedEntriesAsData(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	listed, damaged, err := agents.Lister{}.List("", false)
+	listed, damaged, err := agents.Lister{}.List(context.Background(), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestListReturnsWhenContextEndsWhileRexSleeps(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := agents.Lister{}.ListContext(ctx, "", false)
+		_, _, err := agents.Lister{}.List(ctx, "", false)
 		done <- err
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -317,13 +317,13 @@ func TestListReadsANewerRecadosOptionalFields(t *testing.T) {
 
 func TestListRejectsAnInvalidRemoteResponse(t *testing.T) {
 	l := remoteLister(t, `printf '{"agents":[{"id":"../etc"}]}'`)
-	_, _, err := l.List("rpi", false)
+	_, _, err := l.List(context.Background(), "rpi", false)
 	if want := `machine "rpi": invalid agents response: agent id "../etc"`; err == nil || err.Error() != want {
 		t.Fatalf("invalid id error = %v, want %q", err, want)
 	}
 
 	l = remoteLister(t, `printf 'not json'`)
-	_, _, err = l.List("rpi", false)
+	_, _, err = l.List(context.Background(), "rpi", false)
 	if err == nil || !strings.HasPrefix(err.Error(), `machine "rpi": invalid agents response: `) {
 		t.Fatalf("bad JSON error = %v, want an invalid agents response", err)
 	}
@@ -343,7 +343,7 @@ func TestListReadsTheConfiguredMachinesByDefault(t *testing.T) {
 	if got := list(t, agents.Lister{}, "box", false)["sub-1"]; got.Address != "recado://box/sub-1" {
 		t.Errorf("sub-1 = %+v, want it listed through the configured machine box", got)
 	}
-	_, _, err := agents.Lister{}.List("nas", false)
+	_, _, err := agents.Lister{}.List(context.Background(), "nas", false)
 	if !errors.Is(err, machine.ErrUnknownMachine) {
 		t.Fatalf("List(nas) = %v, want machine.ErrUnknownMachine from the default registry", err)
 	}

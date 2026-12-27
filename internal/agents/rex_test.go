@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,7 +23,7 @@ func TestRunRexGivesUpWaitingForStdoutAfterTimeout(t *testing.T) {
 
 	var rex Rex
 	start := time.Now()
-	if _, err := rex.run("session", "inspect", "block-1", "--json"); err == nil {
+	if _, err := rex.run(context.Background(), "session", "inspect", "block-1", "--json"); err == nil {
 		t.Error("run = nil, want the timeout to fail it")
 	}
 	if waited := time.Since(start); waited > rexTimeout+2*time.Second {
@@ -39,7 +40,7 @@ func TestRexInspectsASharedBlockOnce(t *testing.T) {
 		}
 		return []byte(`{"session_id":"session:shared","label":"shared"}`), nil
 	})
-	got := rex.rexSessions([]store.Agent{
+	got := rex.rexSessions(context.Background(), []store.Agent{
 		{ID: "one", PID: os.Getpid(), RexBlock: "block-1"},
 		{ID: "two", PID: os.Getpid(), RexBlock: "block-1"},
 	})
@@ -57,7 +58,7 @@ func TestRexRejectsAnEmptySessionID(t *testing.T) {
 	rex := Rex(func(...string) ([]byte, error) {
 		return []byte(`{"session_id":"","label":"ghost"}`), nil
 	})
-	if session, ok := rex.blockSession("block-1"); ok {
+	if session, ok := rex.blockSession(context.Background(), "block-1"); ok {
 		t.Errorf("blockSession accepted %+v, want empty session_id rejected", session)
 	}
 }

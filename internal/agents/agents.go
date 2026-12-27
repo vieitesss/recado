@@ -46,13 +46,8 @@ type Lister struct {
 // List returns the agents of the Machine named machineName, where "" and
 // addr.LocalMachine are this one, and the gone ones only withGone. An agent of
 // this Machine whose registry entry is damaged is left out and its
-// *store.DamagedError is in damaged.
-func (l Lister) List(machineName string, withGone bool) (list []Agent, damaged []error, err error) {
-	return l.ListContext(context.Background(), machineName, withGone)
-}
-
-// ListContext is List, cancelling a remote listing when ctx ends.
-func (l Lister) ListContext(ctx context.Context, machineName string, withGone bool) (list []Agent, damaged []error, err error) {
+// *store.DamagedError is in damaged. It stops when ctx ends.
+func (l Lister) List(ctx context.Context, machineName string, withGone bool) (list []Agent, damaged []error, err error) {
 	if addr.IsLocalMachine(machineName) {
 		list, damaged, err = l.local(ctx, withGone)
 	} else {
@@ -102,7 +97,7 @@ func (l Lister) local(ctx context.Context, withGone bool) ([]Agent, []error, err
 		}
 	}
 	entries = shown
-	rexSessions := l.Rex.rexSessions(entries)
+	rexSessions := l.Rex.rexSessions(ctx, entries)
 	list := make([]Agent, 0, len(entries))
 	for _, e := range entries {
 		started := ""

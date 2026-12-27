@@ -262,7 +262,7 @@ func inboxCaller(caller string) string {
 }
 
 func listAgents(ctx context.Context, host string) ([]agents.Agent, error) {
-	list, _, err := agents.Lister{}.ListContext(ctx, host, false)
+	list, _, err := agents.Lister{}.List(ctx, host, false)
 	if err != nil {
 		return nil, fmt.Errorf("recado agents failed: %w", err)
 	}

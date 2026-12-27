@@ -26,7 +26,7 @@ type rexSession struct {
 	Label string `json:"label"`
 }
 
-func (r Rex) rexSessions(list []store.Agent) map[string]rexSession {
+func (r Rex) rexSessions(ctx context.Context, list []store.Agent) map[string]rexSession {
 	out := map[string]rexSession{}
 	var recorded, blocks []store.Agent
 	for _, ag := range list {
@@ -39,13 +39,13 @@ func (r Rex) rexSessions(list []store.Agent) map[string]rexSession {
 		}
 	}
 	if len(recorded) > 0 {
-		if labels := r.labels(); labels != nil {
+		if labels := r.labels(ctx); labels != nil {
 			for _, ag := range recorded {
 				out[ag.ID] = rexSession{ID: ag.RexSession, Label: labels[ag.RexSession]}
 			}
 		}
 	}
-	byBlock := r.blockSessions(blocks)
+	byBlock := r.blockSessions(ctx, blocks)
 	for _, ag := range blocks {
 		if s, ok := byBlock[ag.RexBlock]; ok {
 			out[ag.ID] = s
@@ -54,8 +54,8 @@ func (r Rex) rexSessions(list []store.Agent) map[string]rexSession {
 	return out
 }
 
-func (r Rex) labels() map[string]string {
-	data, err := r.run("ls", "--json")
+func (r Rex) labels(ctx context.Context) map[string]string {
+	data, err := r.run(ctx, "ls", "--json")
 	if err != nil {
 		return nil
 	}
@@ -74,7 +74,7 @@ func (r Rex) labels() map[string]string {
 	return labels
 }
 
-func (r Rex) blockSessions(list []store.Agent) map[string]rexSession {
+func (r Rex) blockSessions(ctx context.Context, list []store.Agent) map[string]rexSession {
 	var (
 		mu  sync.Mutex
 		wg  sync.WaitGroup
@@ -87,7 +87,7 @@ func (r Rex) blockSessions(list []store.Agent) map[string]rexSession {
 		}
 		seen[ag.RexBlock] = true
 		wg.Go(func() {
-			if s, ok := r.blockSession(ag.RexBlock); ok {
+			if s, ok := r.blockSession(ctx, ag.RexBlock); ok {
 				mu.Lock()
 				out[ag.RexBlock] = s
 				mu.Unlock()
@@ -100,19 +100,19 @@ func (r Rex) blockSessions(list []store.Agent) map[string]rexSession {
 
 // Record fills in the Rex session of a registry entry whose environment named
 // only the block. It runs rex, so only a registration pays for it.
-func (r Rex) Record(ag *store.Agent) {
+func (r Rex) Record(ctx context.Context, ag *store.Agent) {
 	if ag.RexSession != "" || ag.RexBlock == "" {
 		return
 	}
-	if s, ok := r.blockSession(ag.RexBlock); ok {
+	if s, ok := r.blockSession(ctx, ag.RexBlock); ok {
 		ag.RexSession = s.ID
 	}
 }
 
 // blockSession is the Rex session containing block, through
 // `rex session inspect`, which accepts a block wherever a session goes.
-func (r Rex) blockSession(block string) (rexSession, bool) {
-	data, err := r.run("session", "inspect", block, "--json")
+func (r Rex) blockSession(ctx context.Context, block string) (rexSession, bool) {
+	data, err := r.run(ctx, "session", "inspect", block, "--json")
 	if err != nil {
 		return rexSession{}, false
 	}
@@ -123,7 +123,10 @@ func (r Rex) blockSession(block string) (rexSession, bool) {
 	return s, true
 }
 
-func (r Rex) run(args ...string) ([]byte, error) {
+func (r Rex) run(ctx context.Context, args ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if r != nil {
 		return r(args...)
 	}
@@ -131,7 +134,7 @@ func (r Rex) run(args ...string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), rexTimeout)
+	ctx, cancel := context.WithTimeout(ctx, rexTimeout)
 	defer cancel()
 	cmd := osexec.CommandContext(ctx, path, args...)
 	cmd.WaitDelay = rexWaitDelay
