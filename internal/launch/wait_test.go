@@ -505,8 +505,8 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		default:
 		}
 
+		idleSince := time.Now()
 		setRecadoAgent(t, f, name, name, "idle")
-		pollsAtIdle := rexBlockPollCount(f, block)
 		var res runResult
 		select {
 		case res = <-done:
@@ -519,8 +519,8 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		if resp := parseWaitJSON(t, res.stdout); resp.Reason != "idle" {
 			t.Fatalf("reason = %q, want idle", resp.Reason)
 		}
-		if polls := rexBlockPollCount(f, block) - pollsAtIdle; polls < 5 {
-			t.Fatalf("idle returned after %d polls; want a fresh idle window after the agent was busy", polls)
+		if elapsed := time.Since(idleSince); elapsed < time.Second {
+			t.Fatalf("idle returned after %s; want a fresh idle window of at least 1s after the agent was busy", elapsed)
 		}
 	})
 
