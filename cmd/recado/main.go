@@ -192,11 +192,11 @@ func (a *app) refreshSessionEndpoint(env []string) {
 		if !ok {
 			continue
 		}
-		a.updateSessionEndpoint(h.Name(), id, endpoint, token)
+		a.updateSessionEndpoint(h, id, endpoint, token)
 	}
 }
 
-func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
+func (a *app) updateSessionEndpoint(h harness.Harness, id, endpoint, token string) {
 	root, err := a.storeRoot()
 	if err != nil {
 		return
@@ -208,9 +208,8 @@ func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
 	if err != nil {
 		return
 	}
-	h, _ := a.Harnesses.Lookup(harnessName)
 	_ = st.UpdateAgent(id, func(ag *store.Agent) bool {
-		if !canRefreshEndpoint(*ag, harnessName, endpoint, token, h) {
+		if !canRefreshEndpoint(*ag, endpoint, token, h) {
 			return false
 		}
 		ag.Endpoint = endpoint
@@ -219,8 +218,8 @@ func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
 	})
 }
 
-func canRefreshEndpoint(ag store.Agent, harnessName, endpoint, token string, h harness.Harness) bool {
-	if ag.Harness != harnessName || !ag.Live() {
+func canRefreshEndpoint(ag store.Agent, endpoint, token string, h harness.Harness) bool {
+	if ag.Harness != h.Name() || !ag.Live() {
 		return false
 	}
 	if rule, ok := h.(harness.EndpointRule); ok && !rule.MayReplaceEndpoint(ag.Endpoint, endpoint) {
