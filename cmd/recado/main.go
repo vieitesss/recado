@@ -192,11 +192,11 @@ func (a *app) refreshSessionEndpoint(env []string) {
 		if !ok {
 			continue
 		}
-		a.updateSessionEndpoint(h.Name(), id, endpoint, token)
+		a.updateSessionEndpoint(h, id, endpoint, token)
 	}
 }
 
-func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
+func (a *app) updateSessionEndpoint(h harness.Harness, id, endpoint, token string) {
 	root, err := a.storeRoot()
 	if err != nil {
 		return
@@ -208,34 +208,22 @@ func (a *app) updateSessionEndpoint(harnessName, id, endpoint, token string) {
 	if err != nil {
 		return
 	}
-	ag, err := st.Lookup(id)
-	if err != nil || !canRefreshEndpoint(ag, harnessName, endpoint, token) {
-		return
-	}
-	release, err := st.LockDelivery(id)
-	if err != nil {
-		return
-	}
-	defer release()
-	ag, err = st.Lookup(id)
-	if err != nil || !canRefreshEndpoint(ag, harnessName, endpoint, token) {
-		return
-	}
-	ag.Endpoint = endpoint
-	ag.Token = token
-	_ = st.Rewrite(ag)
-}
-
-func canRefreshEndpoint(ag store.Agent, harnessName, endpoint, token string) bool {
-	if ag.Harness != harnessName || !ag.Live() {
-		return false
-	}
-	if ag.Endpoint != "" {
-		_, oldConv, hasOld := strings.Cut(ag.Endpoint, "/")
-		_, newConv, _ := strings.Cut(endpoint, "/")
-		if hasOld && oldConv != "" && oldConv != newConv {
+	_ = st.UpdateAgent(id, func(ag *store.Agent) bool {
+		if !canRefreshEndpoint(*ag, endpoint, token, h) {
 			return false
 		}
+		ag.Endpoint = endpoint
+		ag.Token = token
+		return true
+	})
+}
+
+func canRefreshEndpoint(ag store.Agent, endpoint, token string, h harness.Harness) bool {
+	if ag.Harness != h.Name() || !ag.Live() {
+		return false
+	}
+	if rule, ok := h.(harness.EndpointRule); ok && !rule.MayReplaceEndpoint(ag.Endpoint, endpoint) {
+		return false
 	}
 	return ag.Endpoint != endpoint || ag.Token != token
 }

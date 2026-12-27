@@ -41,6 +41,9 @@ func (p *Pi) QueuesWhileBusy() bool { return true }
 // the same process, so the ids it registered before are gone.
 func (p *Pi) SingleSession() bool { return true }
 
+// MatchesProcess reports whether command runs a Pi process.
+func (p *Pi) MatchesProcess(command string) bool { return isProcess(command, "pi") }
+
 // Shims is the extension `recado skill setup` installs for Pi.
 func (p *Pi) Shims() ([]Shim, error) {
 	f, err := p.shim()

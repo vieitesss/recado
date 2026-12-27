@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -247,93 +248,6 @@ func (s *Service) drainLocked(id string) (drainResult, error) {
 	return drainResult{Pushed: pushed}, nil
 }
 
-func (s *Service) hold(id, harnessName, thread string) (drainResult, error) {
-	release, err := s.Store.LockDelivery(id)
-	if err != nil {
-		return drainResult{}, err
-	}
-	defer release()
-	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
-		return drainResult{}, err
-	}
-	agent, err := s.Store.Lookup(id)
-	if err != nil {
-		return drainResult{}, err
-	}
-	if agent.State == store.AgentAsking {
-		// The held turn runs next, so the prompt that stopped the last one is
-		// over before its waiting messages are claimed.
-		if err := s.Store.SetState(id, store.AgentBusy); err != nil {
-			return drainResult{}, err
-		}
-	}
-	msgs, err := s.Store.Mailbox(id, store.MailboxOptions{ExcludeRead: true, Claim: true})
-	if err != nil {
-		return drainResult{}, err
-	}
-	if len(msgs) > 0 {
-		return drainResult{Stored: msgs}, nil
-	}
-	return drainResult{}, s.Store.SetState(id, store.AgentIdle)
-}
-
-func (s *Service) turnStart(id, harnessName, thread string, prompt *string) error {
-	release, err := s.Store.LockDelivery(id)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
-		return err
-	}
-	if err := s.Store.SetState(id, store.AgentBusy); err != nil {
-		return err
-	}
-	if prompt != nil {
-		return s.Store.ReconcileQueued(id, *prompt)
-	}
-	return s.Store.MarkQueuedRead(id)
-}
-
-func (s *Service) turnEnd(id, harnessName, thread string) (drainResult, error) {
-	release, err := s.Store.LockDelivery(id)
-	if err != nil {
-		return drainResult{}, err
-	}
-	defer release()
-	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
-		return drainResult{}, err
-	}
-	if err := s.Store.SetState(id, store.AgentIdle); err != nil {
-		return drainResult{}, err
-	}
-	return s.drainLocked(id)
-}
-
-func (s *Service) markIdle(id, harnessName, thread string) error {
-	release, err := s.Store.LockDelivery(id)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
-		return err
-	}
-	return s.Store.SetState(id, store.AgentIdle)
-}
-
-func (s *Service) markBusy(id, harnessName, thread string) error {
-	release, err := s.Store.LockDelivery(id)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := s.restoreThreadLocked(id, harnessName, thread); err != nil {
-		return err
-	}
-	return s.Store.SetState(id, store.AgentBusy)
-}
-
 // restoreThreadLocked brings a retired entry of the same harness back when a
 // turn hook names a thread: a Codex session that kept its address across /new
 // and whose session-start was skipped or cut off. The hook's thread becomes
@@ -366,34 +280,19 @@ func (s *Service) restoreThreadLocked(id, harnessName, thread string) error {
 // old thread after /new, or of a gone session, changes nothing. When the state
 // does not change it only reads the entry, without locking or writing.
 func (s *Service) changePromptState(id, event, thread string) error {
-	agent, err := s.Store.Lookup(id)
+	err := s.Store.UpdateAgent(id, func(agent *store.Agent) bool {
+		want, moves := promptState(*agent, event, thread)
+		if !moves {
+			return false
+		}
+		agent.State = want
+		agent.StateTS = envelope.FormatTime(time.Now())
+		return true
+	})
 	if errors.Is(err, store.ErrUnknownAgent) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	_, moves := promptState(agent, event, thread)
-	if !moves {
-		return nil
-	}
-	release, err := s.Store.LockDelivery(id)
-	if err != nil {
-		return err
-	}
-	defer release()
-	agent, err = s.Store.Lookup(id)
-	if errors.Is(err, store.ErrUnknownAgent) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	want, moves := promptState(agent, event, thread)
-	if !moves {
-		return nil
-	}
-	return s.Store.SetState(id, want)
+	return err
 }
 
 func promptState(agent store.Agent, event, thread string) (store.AgentState, bool) {

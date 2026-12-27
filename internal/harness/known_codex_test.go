@@ -6,6 +6,8 @@ import (
 	"github.com/vieitesss/recado/internal/addr"
 )
 
+const identityCodexOther = "01900000-0000-7000-8000-0000abcdef12"
+
 func TestWhoamiKnownCodexThreadWinsOverLauncherAddress(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -31,6 +33,12 @@ func TestWhoamiKnownCodexThreadWinsOverLauncherAddress(t *testing.T) {
 			env:   []string{"RECADO_ADDR=outer", "CODEX_SESSION_ID=" + identityCodex},
 			known: map[string]bool{identityCodexID: true},
 			want:  addr.Local("outer"),
+		},
+		{
+			name:  "known thread wins over a different known session id",
+			env:   []string{"RECADO_ADDR=outer", "CODEX_THREAD_ID=" + identityCodex, "CODEX_SESSION_ID=" + identityCodexOther},
+			known: map[string]bool{identityCodexID: true, "abcdef12": true},
+			want:  addr.Local(identityCodexID),
 		},
 		{
 			name:  "known thread without launcher keeps native answer",

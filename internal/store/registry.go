@@ -163,12 +163,47 @@ func (s *Store) Rewrite(a Agent) error {
 	return nil
 }
 
+// UpdateAgent rewrites id's registry entry with the change, under id's
+// delivery lock. change receives a copy of the entry and reports whether that
+// copy is to be written. UpdateAgent first calls change on the entry as it is
+// without the lock; when change returns false it returns without locking or
+// writing. Otherwise it takes the delivery lock, looks the entry up again and
+// calls change on that fresh copy, so a decision made before the lock is never
+// written; only the fresh copy is rewritten.
+//
+// An unknown or damaged entry is returned as Lookup's error and change is not
+// called.
+func (s *Store) UpdateAgent(id string, change func(*Agent) bool) error {
+	a, err := s.Lookup(id)
+	if err != nil {
+		return err
+	}
+	if !change(&a) {
+		return nil
+	}
+	release, err := s.LockDelivery(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	a, err = s.Lookup(id)
+	if err != nil {
+		return err
+	}
+	if !change(&a) {
+		return nil
+	}
+	return s.Rewrite(a)
+}
+
 // RetireOthers marks every entry of pid and harnessName other than keepID
 // retired, rewriting each atomically. It is for a harness that
 // runs one session per process: a session start with a new id supersedes the
 // ids that process registered before, so no idle push or relay sender reaches
 // the old ones. Entries of another pid or harness are untouched, and an entry
-// already retired is left alone.
+// already retired is left alone. Each entry is decided again with its delivery
+// lock held, so a change made at the same time is kept; an entry that vanished
+// or became damaged after the listing is skipped.
 func (s *Store) RetireOthers(pid int, harnessName, keepID string) error {
 	if pid <= 0 {
 		return nil
@@ -177,13 +212,25 @@ func (s *Store) RetireOthers(pid int, harnessName, keepID string) error {
 	if err != nil {
 		return err
 	}
+	belongs := func(a Agent) bool {
+		return a.ID != keepID && a.PID == pid && a.Harness == harnessName && !a.Retired && a.samePIDNamespace()
+	}
 	for _, a := range agents {
-		if a.ID == keepID || a.PID != pid || a.Harness != harnessName || a.Retired || !a.samePIDNamespace() {
+		if !belongs(a) {
 			continue
 		}
-		a.Retired = true
-		if err := s.Rewrite(a); err != nil {
-			return err
+		err := s.UpdateAgent(a.ID, func(fresh *Agent) bool {
+			if !belongs(*fresh) {
+				return false
+			}
+			fresh.Retired = true
+			return true
+		})
+		if err != nil {
+			var damaged *DamagedError
+			if !errors.Is(err, ErrUnknownAgent) && !errors.As(err, &damaged) {
+				return err
+			}
 		}
 	}
 	return nil
