@@ -31,8 +31,8 @@ registry.
 - Launch facts, such as the stage, item and report path, stay in the Launcher's
   own records and never become registry fields.
 - The core is not a separate package yet: `store` holds both the registry and
-  the Mailboxes, and the Launcher still calls the `recado` command and parses
-  `machines.toml` itself. Merging those is allowed, not required.
+  the Mailboxes, and the Launcher still calls the `recado` command. Merging
+  those is allowed, not required.
 - A delivered message is still a turn, so an agent may decide to launch
   something because of one. This rule limits recado's code, not what agents
   choose to do.
