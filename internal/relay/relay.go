@@ -660,6 +660,8 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 	}
 	defer stream.Close()
 	stop := newPullStop(cancelStream)
+	deliverCtx, cancelDeliver := context.WithCancel(ctx)
+	defer cancelDeliver()
 	saveCursor := p.saveCursor
 	if saveCursor == nil {
 		saveCursor = writeCursor
@@ -682,6 +684,7 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			case <-ctx.Done():
 				return
 			case <-p.stopSignals:
+				cancelDeliver()
 				stop.signal(ctx, stopWatch)
 				return
 			case <-ticker.C:
@@ -715,7 +718,7 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			AcceptedUpstream:   accepted,
 			NoteBadAttachments: true,
 			AlreadyDealt: func(id string) (string, error) {
-				return p.dealt.holder(p.svc.Store, p.base+".undeliverable", id, p.log, p.now())
+				return p.dealt.holder(deliverCtx, p.svc.Store, p.base+".undeliverable", id, p.log, p.now())
 			},
 			Stored: func(agentID, msgID string) bool {
 				return p.svc.Store.MailboxHolds(agentID, msgID)
