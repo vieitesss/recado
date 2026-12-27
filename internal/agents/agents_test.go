@@ -1,6 +1,7 @@
 package agents_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -242,6 +243,36 @@ func TestListLeavesRexFieldsEmptyWithoutAUsableRex(t *testing.T) {
 				t.Errorf("block = %+v, want only its block", b)
 			}
 		})
+	}
+}
+
+func TestListReturnsWhenContextEndsWhileRexSleeps(t *testing.T) {
+	st := hermetic(t)
+	started := filepath.Join(t.TempDir(), "rex-started")
+	stubRex(t, ": > '"+started+"'\n/bin/sleep 2\n")
+	register(t, st, store.Agent{ID: "sub-1", Harness: "fake", PID: os.Getpid(), RexSession: "session:abc"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := agents.Lister{}.ListContext(ctx, "", false)
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("rex never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("List did not return within 500ms after context ended while rex slept")
 	}
 }
 
