@@ -134,9 +134,8 @@ type EndpointCapturer interface {
 }
 
 // SessionVars is the optional capability of a harness that exports variables
-// about its session to every command it spawns. A harness whose variable names
-// its session puts it first. The launcher unsets them all so a nested session
-// does not inherit the outer one.
+// about its session to every command it spawns. The launcher unsets them all
+// so a nested session does not inherit the outer one.
 type SessionVars interface {
 	SessionVars() []string
 }

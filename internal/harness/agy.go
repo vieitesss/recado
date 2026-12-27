@@ -52,7 +52,7 @@ func (a *Agy) SessionID(env []string) (string, bool) {
 }
 
 // SessionVars returns the variables Antigravity exports to every command it
-// spawns, the conversation id first.
+// spawns.
 func (a *Agy) SessionVars() []string {
 	return []string{"ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"}
 }

@@ -289,11 +289,7 @@ func (i Identity) knownCodexThread() (string, bool) {
 	if i.KnownAgent == nil {
 		return "", false
 	}
-	vars := codexSessionVars()
-	if len(vars) == 0 {
-		return "", false
-	}
-	thread, ok := lookupEnv(i.Env, vars[0])
+	thread, ok := lookupEnv(i.Env, codexThreadIDVar)
 	if !ok {
 		return "", false
 	}
@@ -304,18 +300,13 @@ func (i Identity) knownCodexThread() (string, bool) {
 	return id, true
 }
 
-// codexSessionVars asks the Codex adapter which variables name its session.
-func codexSessionVars() []string {
-	return (&Codex{}).SessionVars()
-}
-
 // hasCodexSessionEnv reports whether a shell inherited Codex's session
 // variables. Codex exports them to every command it spawns, so a hook that
 // sees one was started from a Codex command and its RECADO_ADDR belongs to
 // that outer session. A blank value counts as unset, as Codex.SessionID treats
 // it; any non-blank value counts as set even when it names no valid id.
 func (i Identity) hasCodexSessionEnv() bool {
-	for _, name := range codexSessionVars() {
+	for _, name := range (&Codex{}).SessionVars() {
 		if value, ok := lookupEnv(i.Env, name); ok && strings.TrimSpace(value) != "" {
 			return true
 		}
