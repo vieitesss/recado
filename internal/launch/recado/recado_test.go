@@ -2,7 +2,6 @@ package recado_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,25 +25,23 @@ func setRecadoStateDir(t *testing.T) string {
 	return root
 }
 
-type testAgent struct {
-	Harness string `json:"harness"`
-	PID     int    `json:"pid"`
-	Name    string `json:"name,omitempty"`
-	State   string `json:"state,omitempty"`
-}
-
 func writeTestAgent(t *testing.T, root, id, name, state string) {
 	t.Helper()
-	dir := filepath.Join(root, "agents")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir agents: %v", err)
-	}
-	data, err := json.Marshal(testAgent{Harness: "fake", PID: os.Getpid(), Name: name, State: state})
+	st, err := store.Open(root)
 	if err != nil {
-		t.Fatalf("marshal agent: %v", err)
+		t.Fatalf("open store: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, id+".json"), data, 0o600); err != nil {
-		t.Fatalf("write agent %s: %v", id, err)
+	err = st.Register(store.Agent{
+		ID:      id,
+		Harness: "fake",
+		PID:     os.Getpid(),
+		Name:    name,
+	})
+	if err != nil {
+		t.Fatalf("register agent %s: %v", id, err)
+	}
+	if err := st.SetState(id, store.AgentState(state)); err != nil {
+		t.Fatalf("set agent %s state %q: %v", id, state, err)
 	}
 }
 
@@ -223,6 +220,6 @@ func TestCompletedAfterFiltersBySenderAndAnchor(t *testing.T) {
 		}
 	}
 	if _, err := recado.ResolveCompletion(ctx, "recado://local/manager", "sub", "/r", "BZ"); !errors.Is(err, recado.ErrAmbiguousCompletion) {
-		t.Fatalf("ResolveCompletion(AA0) error = %v, want ErrAmbiguousCompletion", err)
+		t.Fatalf("ResolveCompletion(BZ) error = %v, want ErrAmbiguousCompletion", err)
 	}
 }

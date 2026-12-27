@@ -1,7 +1,6 @@
 package launch_test
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,36 +120,21 @@ func appendDamagedMailboxLine(t *testing.T, f *fixture, mailbox string) {
 	}
 }
 
-type fixtureAgentJSON struct {
-	Harness string `json:"harness"`
-	PID     int    `json:"pid"`
-	Name    string `json:"name,omitempty"`
-	State   string `json:"state,omitempty"`
-	CWD     string `json:"cwd,omitempty"`
-}
-
 func setRecadoAgent(t *testing.T, f *fixture, id, name, state string) {
 	t.Helper()
-	dir := filepath.Join(f.stateDir, "recado", "agents")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir recado agents: %v", err)
-	}
-	data, err := json.Marshal(fixtureAgentJSON{
+	st := fixtureRecadoStore(t, f)
+	err := st.Register(store.Agent{
+		ID:      id,
 		Harness: "fake",
 		PID:     os.Getpid(),
 		Name:    name,
-		State:   state,
 		CWD:     f.repoDir,
 	})
 	if err != nil {
-		t.Fatalf("marshal fixture agent: %v", err)
+		t.Fatalf("register fixture agent %s: %v", id, err)
 	}
-	tmp := filepath.Join(dir, "."+id+".tmp")
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		t.Fatalf("write fixture agent temp: %v", err)
-	}
-	if err := os.Rename(tmp, filepath.Join(dir, id+".json")); err != nil {
-		t.Fatalf("install fixture agent %s: %v", id, err)
+	if err := st.SetState(id, store.AgentState(state)); err != nil {
+		t.Fatalf("set fixture agent %s state %q: %v", id, state, err)
 	}
 }
 
