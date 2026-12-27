@@ -34,6 +34,9 @@ func (o *OpenCode) QueuesWhileBusy() bool { return true }
 // once, so a session start retires none of the ids it registered.
 func (o *OpenCode) SingleSession() bool { return false }
 
+// MatchesProcess reports whether command runs an OpenCode process.
+func (o *OpenCode) MatchesProcess(command string) bool { return isProcess(command, "opencode") }
+
 // Push writes one JSON frame to the socket the OpenCode plugin listens on. The
 // frame names the agent because one plugin process serves every session it
 // knows; the text is rendered by the delivery layer. The push waits for the

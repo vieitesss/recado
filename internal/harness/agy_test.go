@@ -180,6 +180,41 @@ func TestAgySessionEndpoint(t *testing.T) {
 	}
 }
 
+func TestAgyEndpointRule(t *testing.T) {
+	var rule EndpointRule = &Agy{}
+	for _, tc := range []struct {
+		name     string
+		stored   string
+		captured string
+		want     bool
+	}{
+		{
+			name:     "same conversation with a new address",
+			stored:   "127.0.0.1:4001/1208f8ee-309e-4f0b-bf0c-6a0aa1262060",
+			captured: "127.0.0.1:4002/1208f8ee-309e-4f0b-bf0c-6a0aa1262060",
+			want:     true,
+		},
+		{
+			name:     "another conversation",
+			stored:   "127.0.0.1:4001/1208f8ee-309e-4f0b-bf0c-6a0aa1262060",
+			captured: "127.0.0.1:4001/ffffffff-309e-4f0b-bf0c-6a0aa1262060",
+			want:     false,
+		},
+		{
+			name:     "no endpoint recorded yet",
+			stored:   "",
+			captured: "127.0.0.1:4001/1208f8ee-309e-4f0b-bf0c-6a0aa1262060",
+			want:     true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rule.MayReplaceEndpoint(tc.stored, tc.captured); got != tc.want {
+				t.Errorf("MayReplaceEndpoint(%q, %q) = %v, want %v", tc.stored, tc.captured, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAgyStartRecordsCWDAndPIDAndIgnoresInheritedEndpoint(t *testing.T) {
 	wantPID := fakeAgyPS(t)
 	env := []string{

@@ -40,7 +40,7 @@ turn, because a turn-end hook runs inside the turn it would push into.`,
 			if err == nil {
 				return nil
 			}
-			if (h.Name() == "claude" || h.Name() == "codex") && (options.Event == "asking" || options.Event == "resumed") {
+			if policy, ok := h.(harness.HookFailurePolicy); ok && policy.IgnoreFailure(options.Event) {
 				// These hooks only observe a prompt; a failure must not block the
 				// harness's prompt or the tool call that ended it.
 				return nil

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/attachment"
+	agentharness "github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/launch/catalog"
 	"github.com/vieitesss/recado/internal/launch/harness"
 	"github.com/vieitesss/recado/internal/launch/placement"
@@ -32,7 +33,7 @@ import (
 	"github.com/vieitesss/recado/internal/launch/util"
 )
 
-const childScript = `
+var childScript = `
 if ! prompt=$(cat "$1"); then
 	printf "%s\n" "[subagent] cannot read prompt file: $1" >&2
 	rm -f "$1"
@@ -40,11 +41,23 @@ if ! prompt=$(cat "$1"); then
 fi
 rm -f "$1"
 ` + shell.PathPrefix + `
-unset ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN CLAUDECODE CODEX_THREAD_ID CODEX_SESSION_ID
+unset ` + strings.Join(sessionUnsetVars(), " ") + `
 export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1
 shift 2
 exec "$@" "$prompt"
 `
+
+// sessionUnsetVars collects the session variables every default adapter
+// exports, so a launched agent does not inherit the session that started it.
+func sessionUnsetVars() []string {
+	var names []string
+	for _, h := range agentharness.Default() {
+		if env, ok := h.(agentharness.SessionVars); ok {
+			names = append(names, env.SessionVars()...)
+		}
+	}
+	return names
+}
 
 type stringFlag struct {
 	val string

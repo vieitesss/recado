@@ -24,6 +24,8 @@ const (
 	minCodexVersion        = "0.150.0"
 	provenCodexVersion     = "0.160.1"
 	codexHookCommandPrefix = "recado hook codex"
+	codexThreadIDVar       = "CODEX_THREAD_ID"
+	codexSessionIDVar      = "CODEX_SESSION_ID"
 )
 
 // Codex is the Codex CLI adapter. Its lifecycle hooks register the session,
@@ -46,9 +48,9 @@ func (c *Codex) Name() string { return "codex" }
 // sees one belongs to a Codex started from another Codex command, whose
 // variable names the outer Codex.
 func (c *Codex) SessionID(env []string) (string, bool) {
-	threadID, ok := lookupEnv(env, "CODEX_THREAD_ID")
+	threadID, ok := lookupEnv(env, codexThreadIDVar)
 	if !ok {
-		threadID, ok = lookupEnv(env, "CODEX_SESSION_ID")
+		threadID, ok = lookupEnv(env, codexSessionIDVar)
 	}
 	if !ok {
 		return "", false
@@ -58,6 +60,11 @@ func (c *Codex) SessionID(env []string) (string, bool) {
 		return "", false
 	}
 	return id, true
+}
+
+// SessionVars returns the variables Codex exports to every command it spawns.
+func (c *Codex) SessionVars() []string {
+	return []string{codexThreadIDVar, codexSessionIDVar}
 }
 
 // QueuesWhileBusy reports Codex's limit: a queued message becomes a new turn
@@ -74,6 +81,13 @@ func (c *Codex) SingleSession() bool { return false }
 
 // FailOpen reports that a broken hook must not block the user's Codex session.
 func (c *Codex) FailOpen() bool { return true }
+
+// IgnoreFailure reports that Codex's asking and resumed hooks only observe a
+// prompt, so a failure must not block it.
+func (c *Codex) IgnoreFailure(event string) bool { return promptObservation(event) }
+
+// MatchesProcess reports whether command runs a Codex process.
+func (c *Codex) MatchesProcess(command string) bool { return isProcess(command, "codex") }
 
 // Shims is empty: Codex is installed by merging hook entries into its hooks
 // file. See HookSettings.

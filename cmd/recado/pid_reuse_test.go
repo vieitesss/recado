@@ -82,7 +82,7 @@ func TestEntryWithoutProcessStartIsJudgedByWhenItRegistered(t *testing.T) {
 }
 
 func TestEndpointRefreshKeepsTheStoredProcessStart(t *testing.T) {
-	a, _ := newTestApp(t, false)
+	a, fake := newTestApp(t, false)
 	t.Setenv("RECADO_PID", strconv.Itoa(startProcess(t)))
 	startSession(t, a, "worker")
 	want := string(registryFields(t, a, "worker")["proc_start"])
@@ -91,8 +91,8 @@ func TestEndpointRefreshKeepsTheStoredProcessStart(t *testing.T) {
 	}
 	writeAgent(t, a, "older", fmt.Sprintf(`{"harness":"fake","pid":%d}`, startProcess(t)))
 
-	a.updateSessionEndpoint("fake", "worker", "/tmp/new.sock", "token")
-	a.updateSessionEndpoint("fake", "older", "/tmp/new.sock", "token")
+	a.updateSessionEndpoint(fake, "worker", "/tmp/new.sock", "token")
+	a.updateSessionEndpoint(fake, "older", "/tmp/new.sock", "token")
 
 	for id, want := range map[string]string{"worker": want, "older": ""} {
 		fields := registryFields(t, a, id)
