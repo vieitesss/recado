@@ -29,9 +29,10 @@ type Service struct {
 // Result is what a delivery did with one envelope. The message carries the
 // state it has now and the short id the recipient sees.
 type Result struct {
-	Message store.Message
-	Pushed  bool // handed to the live harness now, rather than left to drain
-	Gone    bool // the recipient is registered but has no live session
+	Message  store.Message
+	Pushed   bool // handed to the live harness now, rather than left to drain
+	Gone     bool // the recipient is registered but has no live session
+	Repeated bool // the id was already in the recipient's Mailbox
 }
 
 // Deliver stores env and, when the recipient is live and its harness can take
@@ -78,12 +79,16 @@ func (s *Service) Deliver(env envelope.Envelope) (Result, error) {
 	if agent.ID != to.Agent {
 		env.To = addr.Local(agent.ID)
 	}
-	release, err := s.Store.LockDelivery(agent.ID)
+	return s.deliverTo(env, agent.ID)
+}
+
+func (s *Service) deliverTo(env envelope.Envelope, id string) (Result, error) {
+	release, err := s.Store.LockDelivery(id)
 	if err != nil {
 		return Result{}, err
 	}
 	defer release()
-	return s.deliverLocked(env, agent.ID)
+	return s.deliverLocked(env, id)
 }
 
 func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, err error) {
@@ -138,7 +143,7 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 	if err != nil {
 		if got.Message.Envelope.ID != "" {
 			cleanupFiles = false
-			return Result{Message: got.Message, Gone: !live}, err
+			return Result{Message: got.Message, Gone: !live, Repeated: got.Existed}, err
 		}
 		return Result{}, err
 	}
@@ -146,7 +151,7 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 	if releaseFiles != nil {
 		releaseFiles()
 	}
-	res = Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: got.Message.State}, Gone: !live}
+	res = Result{Message: store.Message{Envelope: env, Short: got.Message.Short, State: got.Message.State}, Gone: !live, Repeated: got.Existed}
 	if !got.ClaimRecorded {
 		return res, nil
 	}

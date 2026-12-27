@@ -9,7 +9,6 @@ import (
 	"io"
 	"iter"
 	"os"
-	"strings"
 	"syscall"
 	"time"
 
@@ -136,7 +135,7 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, bas
 	}
 	dealt.add(env.ID, base+".undeliverable")
 	if appended && env.Kind != envelope.KindUndeliverable {
-		notice, err := undeliverableNotice(env, machine, noticeReason(env, cause), now)
+		notice, err := undeliverableNotice(env, machine, deliver.NoticeReason(env, cause), now)
 		if err == nil {
 			_, _ = svc.Deliver(notice)
 		}
@@ -162,7 +161,7 @@ func deliverRecordedNotice(svc *deliver.Service, failures *failureStore, machine
 	if err != nil || !found {
 		return err
 	}
-	notice, err := undeliverableNotice(env, machine, recordedNoticeReason(env, rec.Reason), now)
+	notice, err := undeliverableNotice(env, machine, deliver.RecordedNoticeReason(env, rec.Reason), now)
 	if err == nil {
 		_, _ = svc.Deliver(notice)
 	}
@@ -186,40 +185,6 @@ func findUndeliverable(path, id string) (undeliverableRecord, bool, error) {
 		}
 	}
 	return undeliverableRecord{}, false, nil
-}
-
-func noticeReason(env envelope.Envelope, cause error) string {
-	if errors.Is(cause, store.ErrAmbiguousName) {
-		return ambiguousNoticeReason(env)
-	}
-	var damaged *store.DamagedError
-	if errors.As(cause, &damaged) {
-		return damagedNoticeReason(env)
-	}
-	return cause.Error()
-}
-
-func recordedNoticeReason(env envelope.Envelope, reason string) string {
-	switch {
-	case strings.HasPrefix(reason, store.ErrAmbiguousName.Error()):
-		return ambiguousNoticeReason(env)
-	case strings.HasPrefix(reason, "damaged registry entry:"):
-		return damagedNoticeReason(env)
-	default:
-		return reason
-	}
-}
-
-func ambiguousNoticeReason(env envelope.Envelope) string {
-	// The cause lists local agents and their directories, which are not the
-	// other machine's to know. The Relay's own record keeps them.
-	return fmt.Sprintf("%v %q: it matches more than one agent; send to the agent's full id", store.ErrAmbiguousName, env.To.Agent)
-}
-
-func damagedNoticeReason(env envelope.Envelope) string {
-	// The cause names the local registry file, which is not the other
-	// machine's to know. The Relay's own record keeps it.
-	return fmt.Sprintf("the registry entry for agent %q is damaged", env.To.Agent)
 }
 
 func undeliverableNotice(env envelope.Envelope, machine, reason string, now time.Time) (envelope.Envelope, error) {
