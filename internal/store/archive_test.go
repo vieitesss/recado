@@ -265,7 +265,7 @@ func TestArchiveGoneTakesALimitedNumberPerCall(t *testing.T) {
 }
 
 // An agent's entry goes back and forth while others look for it. The writer
-// takes no delivery lock, as RetireOthers takes none.
+// changes it without taking its delivery lock.
 func TestLookupWhileAnEntryIsArchivedAndRegistered(t *testing.T) {
 	s, root := open(t)
 	register(t, s, "sub-1", deadPID)
