@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/vieitesss/recado/internal/addr"
 )
@@ -40,17 +42,24 @@ func (s *Store) MailboxHolds(id, msgID string) bool {
 }
 
 // mailboxIDs adds the ids in agent id's mailbox to ids, and creates nothing. It
-// takes no lock. A line still being written has no newline yet and is skipped,
-// but a whole line can be read before its writer syncs it, and is removed if
-// that sync fails. That is safe enough for the Relay, the one reader: the ids it
-// looks for come from an Outbox that it alone delivers, one message at a time,
-// so no other writer is appending one of them as it reads.
+// takes the mailbox's shared lock, so it does not read a whole line whose
+// writer has not synced yet: if that sync fails, the writer removes the line
+// before releasing the lock. Callers must not already hold that mailbox's lock.
 func (s *Store) mailboxIDs(id string, ids map[string]string) error {
 	path := s.MailboxPath(id)
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("lock %s: %w", path, err)
+	}
+	defer Unlock(f)
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}
