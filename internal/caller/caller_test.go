@@ -86,3 +86,27 @@ func TestResolverUpstreamUsesInstallationID(t *testing.T) {
 		t.Fatalf("Upstream(remote) error = %v, want %q", err, wantErr)
 	}
 }
+
+func TestResolverUpstreamUsesCoreDefaultRegistry(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "recado", "machines.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir config: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("[self]\nid = \"fromdefault\"\n"), 0o644); err != nil {
+		t.Fatalf("write machines.toml: %v", err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	r := caller.Resolver{
+		Harnesses: harness.Default(),
+		Env:       []string{"XDG_CONFIG_HOME=/elsewhere"},
+	}
+	got, err := r.Upstream(addr.Local("asker"))
+	if err != nil {
+		t.Fatalf("Upstream: %v", err)
+	}
+	want := addr.Address{Machine: "fromdefault", Agent: "asker", Upstream: true}
+	if got != want {
+		t.Fatalf("Upstream = %v, want %v", got, want)
+	}
+}

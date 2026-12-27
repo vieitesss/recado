@@ -52,6 +52,18 @@ func assertReturnRouteEnrolled(t *testing.T, rf *remoteFixture, agent string) {
 	}
 }
 
+func assertNoReturnRouteEnrolled(t *testing.T, rf *remoteFixture) {
+	t.Helper()
+	path := filepath.Join(rf.stateDir, "recado", "relay", "rpi.senders")
+	data, err := os.ReadFile(path)
+	if err == nil && len(data) != 0 {
+		t.Fatalf("relay senders = %q, want no Sender", data)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read relay senders: %v", err)
+	}
+}
+
 func seedRecadoMessageIn(t *testing.T, f *fixture, mailbox, id, from, kind, report string) {
 	t.Helper()
 	if id == "" {

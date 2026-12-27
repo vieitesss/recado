@@ -110,6 +110,20 @@ func (rf *remoteFixture) assertNoPromptFiles(t *testing.T) {
 	}
 }
 
+func rewriteMachinesAtPromptRead(t *testing.T, rf *remoteFixture, content string) {
+	t.Helper()
+	replacement := filepath.Join(rf.root, "machines-mid-launch.toml")
+	if err := os.WriteFile(replacement, []byte(content), 0o644); err != nil {
+		t.Fatalf("write replacement machines.toml: %v", err)
+	}
+	target := filepath.Join(rf.home, ".config", "recado", "machines.toml")
+	wrapSSH(t, rf, fmt.Sprintf(`case "$*" in
+  *'[ ! -e "$1" ]'*)
+    cp %q %q
+    ;;
+esac`, replacement, target))
+}
+
 func TestRemoteLaunchLocalChecksBeforeHost(t *testing.T) {
 	t.Parallel()
 
@@ -1555,15 +1569,46 @@ func TestRemoteCompletionCommandAttachesUpdatedReportOnFollowUp(t *testing.T) {
 func TestLaunchRemoteReturnAddress(t *testing.T) {
 	t.Parallel()
 
-	t.Run("keeps a caller that is already an upstream address", func(t *testing.T) {
+	t.Run("refuses a caller on another installation before enrolling", func(t *testing.T) {
 		rf := newRemoteFixture(t)
-		const caller = "recado+upstream://otherinstallation/manager"
+		const caller = "recado+upstream://laptop/bob"
 		rf.setEnv("RECADO_ADDR", caller)
-		launchRemoteForReturn(t, rf, "widget")
-		if got := rf.onlyRecord().Caller; got != caller {
-			t.Fatalf("caller = %q, want %q", got, caller)
+		_, stderr, code := rf.runInDir(rf.workRepo, "Build.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatal("expected non-zero exit")
 		}
+		assertContains(t, stderr, "relay return route failed: sender must be local for remote send: "+caller)
+		assertContains(t, stderr, "remote window win-1 (blk-1) on rpi is open")
+		assertNoReturnRouteEnrolled(t, rf)
 		assertNotContains(t, rf.readLog("recado.log"), "whoami --upstream")
+	})
+
+	t.Run("refuses a machine removed from machines.toml before enrolling", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rewriteMachinesAtPromptRead(t, rf, "[self]\nid = \"testinstallationid\"\n")
+		_, stderr, code := rf.runInDir(rf.workRepo, "Build.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatal("expected non-zero exit")
+		}
+		assertContains(t, stderr, `relay return route failed: unknown machine "rpi" (configured: none configured)`)
+		assertContains(t, stderr, "remote window win-1 (blk-1) on rpi is open")
+		assertNoReturnRouteEnrolled(t, rf)
+	})
+
+	t.Run("refuses damaged machines.toml before enrolling", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		rewriteMachinesAtPromptRead(t, rf, "[[[ not toml\n")
+		_, stderr, code := rf.runInDir(rf.workRepo, "Build.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatal("expected non-zero exit")
+		}
+		assertContains(t, stderr, "relay return route failed: ")
+		assertContains(t, stderr, `machines.toml:1: invalid table "[[[ not toml"`)
+		assertContains(t, stderr, "remote window win-1 (blk-1) on rpi is open")
+		assertNoReturnRouteEnrolled(t, rf)
 	})
 
 	t.Run("fails before touching the host when recado cannot give one", func(t *testing.T) {
