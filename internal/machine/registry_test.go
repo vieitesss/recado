@@ -54,6 +54,26 @@ func TestListWithoutAFileIsEmpty(t *testing.T) {
 	}
 }
 
+func TestListInFileOrderKeepsFileOrder(t *testing.T) {
+	r := newRegistry(t)
+	writeFile(t, r, `[machines.zeta]
+kind = "ssh"
+target = "zeta-host"
+
+[machines.alpha]
+kind = "ssh"
+target = "alpha-host"
+`)
+	got, err := r.ListInFileOrder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Machine{{"zeta", "ssh", "zeta-host"}, {"alpha", "ssh", "alpha-host"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ListInFileOrder() = %+v, want %+v", got, want)
+	}
+}
+
 func TestListRejectsBrokenFiles(t *testing.T) {
 	cases := map[string]string{
 		"machines as key": "machines.rpi.kind = \"ssh\"\n",

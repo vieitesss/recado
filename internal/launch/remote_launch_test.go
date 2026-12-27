@@ -128,8 +128,8 @@ func TestRemoteLaunchLocalChecksBeforeHost(t *testing.T) {
 		rf := newRemoteFixture(t)
 		rf.writeMachinesTOML(`
 [machines.box]
-kind = "local"
-target = "localhost"
+kind = "docker"
+target = "box"
 `)
 		_, stderr, code := rf.runInDir(rf.workRepo, "Do work.\n",
 			"launch", "--host", "box", "--stage", "build", "--item", "widget")
@@ -137,12 +137,13 @@ target = "localhost"
 			t.Fatalf("expected non-zero exit")
 		}
 		assertContains(t, stderr, "not an ssh machine")
+		assertContains(t, stderr, "(kind: docker)")
 		if rf.readLog("ssh.log") != "" || rf.readLog("rex.log") != "" {
 			t.Fatalf("expected no ssh/rex calls")
 		}
 	})
 
-	t.Run("unusable ssh target refuses before any ssh or rex", func(t *testing.T) {
+	t.Run("machines.toml the core refuses fails with its file and line", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		rf.writeMachinesTOML(`
 [machines.rpi]
@@ -154,7 +155,8 @@ target = "-oProxyCommand=evil"
 		if code == 0 {
 			t.Fatalf("expected non-zero exit")
 		}
-		assertContains(t, stderr, "unusable ssh target")
+		assertContains(t, stderr, "machines.toml:4:")
+		assertContains(t, stderr, "invalid machine target")
 		if rf.readLog("ssh.log") != "" || rf.readLog("rex.log") != "" {
 			t.Fatalf("expected no ssh/rex calls")
 		}

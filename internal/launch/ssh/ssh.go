@@ -7,9 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-)
 
-const connectOptions = "-o BatchMode=yes -o ConnectTimeout=10"
+	"github.com/vieitesss/recado/internal/machine"
+)
 
 // Command returns an ssh exec.Cmd with standard non-interactive options after
 // verifying target is non-empty and does not start with "-".
@@ -17,8 +17,10 @@ func Command(ctx context.Context, target string, args ...string) (*exec.Cmd, err
 	if target == "" || strings.HasPrefix(target, "-") {
 		return nil, fmt.Errorf("invalid ssh target %q", target)
 	}
-	cmdArgs := make([]string, 0, 5+len(args))
-	cmdArgs = append(cmdArgs, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", target)
+	options := machine.SSHOptions()
+	cmdArgs := make([]string, 0, len(options)+1+len(args))
+	cmdArgs = append(cmdArgs, options...)
+	cmdArgs = append(cmdArgs, target)
 	cmdArgs = append(cmdArgs, args...)
 	return exec.CommandContext(ctx, "ssh", cmdArgs...), nil
 }
@@ -27,7 +29,7 @@ func Command(ctx context.Context, target string, args ...string) (*exec.Cmd, err
 func GitEnv() []string {
 	env := append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
 	if os.Getenv("GIT_SSH_COMMAND") == "" {
-		env = append(env, "GIT_SSH_COMMAND=ssh "+connectOptions)
+		env = append(env, "GIT_SSH_COMMAND=ssh "+strings.Join(machine.SSHOptions(), " "))
 	}
 	return env
 }

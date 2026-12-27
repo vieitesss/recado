@@ -33,10 +33,16 @@ type Machine struct {
 // Kind turns a target into the command prefix used to run a command there.
 type Kind func(target string) []string
 
+// SSHOptions are the non-interactive ssh options used for every connection
+// recado makes: no prompts, and bounded connect and dead-peer detection.
+func SSHOptions() []string {
+	return []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"}
+}
+
 func DefaultKinds() map[string]Kind {
 	return map[string]Kind{
 		"ssh": func(t string) []string {
-			return []string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", t}
+			return append(append([]string{"ssh"}, SSHOptions()...), t)
 		},
 		"docker": func(t string) []string { return []string{"docker", "exec", "-i", t} },
 		"podman": func(t string) []string { return []string{"podman", "exec", "-i", t} },
@@ -100,10 +106,21 @@ type contents struct {
 	hasSelf  bool   // the file defines self, with or without an id
 }
 
-// List reads the [machines.NAME] tables with their quoted kind and target. It
-// ignores other tables and keys, which a newer recado may have written, but
-// refuses a [self] id that is not usable.
+// List reads the [machines.NAME] tables with their quoted kind and target,
+// sorted by name. It ignores other tables and keys, which a newer recado may
+// have written, but refuses a [self] id that is not usable.
 func (r *Registry) List() ([]Machine, error) {
+	machines, err := r.ListInFileOrder()
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(machines, func(i, j int) bool { return machines[i].Name < machines[j].Name })
+	return machines, nil
+}
+
+// ListInFileOrder reads the [machines.NAME] tables in the order they appear in
+// the file.
+func (r *Registry) ListInFileOrder() ([]Machine, error) {
 	c, err := r.read()
 	return c.machines, err
 }
@@ -230,7 +247,6 @@ func (r *Registry) read() (contents, error) {
 	if err := finish(); err != nil {
 		return fail(err)
 	}
-	sort.Slice(machines, func(i, j int) bool { return machines[i].Name < machines[j].Name })
 	if machines == nil {
 		machines = []Machine{}
 	}

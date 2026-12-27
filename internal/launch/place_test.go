@@ -864,16 +864,9 @@ func TestPlaceIgnoresInvalidRecordsAndNonSSHMachines(t *testing.T) {
 kind = "ssh"
 target = "ignored-other"
 
-[machines.local]
-kind = "local"
-target = "localhost"
-
-[machines.incomplete]
-kind = "ssh"
-
-[machines.badflag]
-kind = "ssh"
-target = "-oProxyCommand=evil"
+[machines.web]
+kind = "podman"
+target = "web"
 
 [machines.rpi]
 kind = "ssh"
@@ -885,10 +878,9 @@ target = "pi-ssh"
 		t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr)
 	}
 	assertContains(t, hostLine(stdout, "local"), "open=0")
-	assertContains(t, hostLine(stdout, "badflag"), "unreachable")
 	assertContains(t, hostLine(stdout, "rpi"), "reachable")
-	if hostLine(stdout, "incomplete") != "" {
-		t.Fatalf("incomplete host should be ignored, got:\n%s", stdout)
+	if hostLine(stdout, "web") != "" {
+		t.Fatalf("podman host should be ignored, got:\n%s", stdout)
 	}
 	if hostLine(stdout, "other") != "" {
 		t.Fatalf("[other] section should be ignored, got:\n%s", stdout)
@@ -896,6 +888,5 @@ target = "pi-ssh"
 	sshLog := pf.readLog("ssh.log")
 	assertContains(t, sshLog, "pi-ssh")
 	assertNotContains(t, sshLog, "ignored-other")
-	assertNotContains(t, sshLog, "localhost")
-	assertNotContains(t, sshLog, "-oProxyCommand=evil")
+	assertNotContains(t, sshLog, "web")
 }
