@@ -284,26 +284,18 @@ func TestAcceptReportsAnErrorAfterStoring(t *testing.T) {
 			t.Fatal("failed delivery did not leave the message in the mailbox")
 		}
 	})
-	t.Run("relay asks the store", func(t *testing.T) {
+	t.Run("relay from the mailbox", func(t *testing.T) {
 		f := setup(t, false)
 		f.register(t, "worker", deadPID, "")
 		corruptReceipts(t, f, "worker")
 		env := f.env(t, "asker", "worker", envelope.KindMessage, "stored despite", nil)
 		env.To = upstream(t, "host", "worker")
-		var askedAgent, askedID string
-		route := Route{
-			AcceptedUpstream: []string{"host"},
-			Stored: func(agentID, msgID string) bool {
-				askedAgent, askedID = agentID, msgID
-				return f.st.MailboxHolds(agentID, msgID)
-			},
-		}
-		ans := f.svc.Accept(env, "rpi", route)
+		ans := f.svc.Accept(env, "rpi", Route{AcceptedUpstream: []string{"host"}})
 		if ans.Outcome != TryLater || ans.Err == nil || !ans.Stored || ans.Agent != "worker" {
 			t.Fatalf("Accept = %+v, want try later with stored message", ans)
 		}
-		if askedAgent != "worker" || askedID != env.ID {
-			t.Errorf("asked Stored(%q, %q), want worker and %s", askedAgent, askedID, env.ID)
+		if !f.st.MailboxHolds("worker", env.ID) {
+			t.Fatal("failed delivery did not leave the message in the mailbox")
 		}
 	})
 	t.Run("already dealt error", func(t *testing.T) {
@@ -391,4 +383,127 @@ func TestAcceptRefusalsKeepLocalStateOutOfTheReason(t *testing.T) {
 			t.Fatalf("deliver raw error = %q, want directories as before", ans.Err)
 		}
 	})
+}
+
+func TestAcceptRoutesKnownAndUnknownMachinesThroughOnePath(t *testing.T) {
+	remoteSender := addr.Address{Machine: "other", Agent: "worker"}
+	for _, tc := range []struct {
+		name            string
+		fromMachine     string
+		route           Route
+		from, to        addr.Address
+		wantOutcome     Outcome
+		wantRefusal     Refusal
+		wantReason      string
+		wantFrom        addr.Address
+		wantTo          addr.Address
+		wantOutboxNames []string
+	}{
+		{
+			name:        "known machine rewrites sender without limiting recipients",
+			fromMachine: "rpi",
+			route:       Route{},
+			from:        addr.Local("asker"), to: addr.Local("sb"),
+			wantOutcome: Accepted,
+			wantFrom:    addr.Address{Machine: "rpi", Agent: "asker"},
+			wantTo:      addr.Local("sub-4123"),
+		},
+		{
+			name:        "unknown machine keeps sender without limiting recipients",
+			fromMachine: UnknownMachine,
+			route:       Route{},
+			from:        addr.Local("asker"), to: addr.Local("sb"),
+			wantOutcome: Accepted,
+			wantFrom:    addr.Local("asker"),
+			wantTo:      addr.Local("sub-4123"),
+		},
+		{
+			name:        "unknown machine keeps sender and passes an upstream recipient as addressed",
+			fromMachine: UnknownMachine,
+			route:       Route{},
+			from:        addr.Local("asker"), to: upstream(t, "host", "sb"),
+			wantOutcome:     Accepted,
+			wantFrom:        addr.Local("asker"),
+			wantTo:          upstream(t, "host", "sb"),
+			wantOutboxNames: []string{"host"},
+		},
+		{
+			name:        "known machine with accepted host rewrites sender and localizes recipient",
+			fromMachine: "rpi",
+			route:       Route{AcceptedUpstream: []string{"host"}},
+			from:        addr.Local("asker"), to: upstream(t, "host", "sb"),
+			wantOutcome: Accepted,
+			wantFrom:    addr.Address{Machine: "rpi", Agent: "asker"},
+			wantTo:      addr.Local("sub-4123"),
+		},
+		{
+			name:        "unknown machine with accepted host keeps sender and localizes recipient",
+			fromMachine: UnknownMachine,
+			route:       Route{AcceptedUpstream: []string{"host"}},
+			from:        addr.Local("asker"), to: upstream(t, "host", "sb"),
+			wantOutcome: Accepted,
+			wantFrom:    addr.Local("asker"),
+			wantTo:      addr.Local("sub-4123"),
+		},
+		{
+			name:        "known machine refuses a remote sender without limiting recipients",
+			fromMachine: "rpi",
+			route:       Route{},
+			from:        remoteSender, to: addr.Local("sb"),
+			wantOutcome: Refused, wantRefusal: RefusedRoute, wantReason: "invalid remote sender",
+		},
+		{
+			name:        "non-upstream recipient naming an accepted machine is refused",
+			fromMachine: UnknownMachine,
+			route:       Route{AcceptedUpstream: []string{"host"}},
+			from:        addr.Local("asker"), to: addr.Address{Machine: "host", Agent: "sb"},
+			wantOutcome: Refused, wantRefusal: RefusedRoute, wantReason: "invalid upstream recipient",
+		},
+		{
+			name:        "empty non-nil accepted list refuses every recipient",
+			fromMachine: "rpi",
+			route:       Route{AcceptedUpstream: []string{}},
+			from:        addr.Local("asker"), to: addr.Local("sb"),
+			wantOutcome: Refused, wantRefusal: RefusedRoute, wantReason: "invalid upstream recipient",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, false)
+			registerNamed(t, f, "sub-4123", "sb", "/work/sb", os.Getpid())
+			env, err := envelope.New(tc.from, tc.to, envelope.KindMessage, "hi", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ans := f.svc.Accept(env, tc.fromMachine, tc.route)
+			if ans.Outcome != tc.wantOutcome {
+				t.Fatalf("Accept outcome = %v, want %v (answer %+v)", ans.Outcome, tc.wantOutcome, ans)
+			}
+			if tc.wantOutcome == Refused {
+				if ans.Refusal != tc.wantRefusal || !strings.Contains(ans.Reason, tc.wantReason) {
+					t.Fatalf("refusal = %v reason %q, want %v containing %q", ans.Refusal, ans.Reason, tc.wantRefusal, tc.wantReason)
+				}
+				return
+			}
+			var stored envelope.Envelope
+			if len(tc.wantOutboxNames) > 0 {
+				batch, err := f.st.ReadOutbox(0, tc.wantOutboxNames)
+				if err != nil || len(batch.Records) != 1 {
+					t.Fatalf("outbox = %+v, %v; want one record", batch, err)
+				}
+				stored = batch.Records[0].Envelope
+			} else {
+				msg, err := f.st.Resolve("sub-4123", env.ID)
+				if err != nil {
+					t.Fatalf("stored message: %v", err)
+				}
+				stored = msg.Envelope
+			}
+			if stored.From != tc.wantFrom {
+				t.Errorf("stored sender = %s, want %s", stored.From, tc.wantFrom)
+			}
+			if stored.To != tc.wantTo {
+				t.Errorf("stored recipient = %s, want %s", stored.To, tc.wantTo)
+			}
+		})
+	}
 }

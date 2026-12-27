@@ -720,9 +720,6 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			AlreadyDealt: func(id string) (string, error) {
 				return p.dealt.holder(deliverCtx, p.svc.Store, p.base+".undeliverable", id, p.log, p.now())
 			},
-			Stored: func(agentID, msgID string) bool {
-				return p.svc.Store.MailboxHolds(agentID, msgID)
-			},
 		}
 		ans := p.svc.Accept(env, p.machine, route)
 		if ans.Outcome == deliver.AlreadyHad {
@@ -750,15 +747,10 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		}
 		if ans.Outcome == deliver.Refused {
 			if ans.Refusal == deliver.RefusedRecipient {
-				if ans.Agent != "" && p.svc.Store.MailboxHolds(ans.Agent, env.ID) {
+				if ans.Agent != "" && ans.Stored {
 					p.dealt.add(env.ID, p.svc.Store.MailboxPath(ans.Agent))
 				}
-				cause := ans.Err
-				var damaged *store.DamagedError
-				if errors.As(cause, &damaged) {
-					cause = fmt.Errorf("damaged registry entry: %w", cause)
-				}
-				return false, handleUnresolved(p.svc, failures, p.machine, p.base, ans.Envelope, cause, p.now(), p.dealt)
+				return false, handleUnresolved(p.svc, failures, p.machine, p.base, ans.Envelope, ans.Err, ans.Reason, p.now(), p.dealt)
 			}
 			return false, ans.Err
 		}
@@ -843,28 +835,6 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 		return true, progressed, nil
 	}
 	return idle, progressed, err
-}
-
-// deliver delivers a pulled envelope to its local recipient and records it in
-// dealt once that mailbox has it, even if the delivery then failed.
-func (p *puller) deliver(names []string, env envelope.Envelope) error {
-	ans := p.svc.Accept(env, p.machine, deliver.Route{
-		AcceptedUpstream:   names,
-		NoteBadAttachments: true,
-		Stored: func(agentID, msgID string) bool {
-			return p.svc.Store.MailboxHolds(agentID, msgID)
-		},
-	})
-	if ans.Outcome == deliver.Accepted || ans.Outcome == deliver.AlreadyHad || ans.Outcome == deliver.TryLater {
-		p.recordDealt(env.ID, ans)
-	}
-	if ans.Outcome == deliver.Accepted || ans.Outcome == deliver.AlreadyHad {
-		return nil
-	}
-	if ans.Err != nil {
-		return ans.Err
-	}
-	return fmt.Errorf("deliver: unexpected outcome %d", ans.Outcome)
 }
 
 func (p *puller) recordDealt(id string, ans deliver.Answer) {

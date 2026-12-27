@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -35,8 +36,10 @@ const (
 
 // Route says what an incoming route knows and allows.
 type Route struct {
-	// AcceptedUpstream names the Upstream machines a recipient may name. It is
-	// nil when the route takes the recipient as addressed.
+	// AcceptedUpstream names the Upstream machines a recipient may name. nil
+	// takes the recipient as addressed and skips the recipient check. A non-nil
+	// slice checks the recipient, and an empty one accepts no machine and
+	// refuses every recipient.
 	AcceptedUpstream []string
 	// NoteBadAttachments drops bad Attachments and notes them in the Body
 	// instead of refusing the envelope.
@@ -45,9 +48,9 @@ type Route struct {
 	// dealt with, or "" when it was not. It runs before the recipient is
 	// resolved.
 	AlreadyDealt func(id string) (string, error)
-	// Stored reports whether an envelope whose delivery failed is in the
-	// recipient's Mailbox anyway. nil uses the delivery Result's message id.
-	Stored func(agentID, msgID string) bool
+	// Context cancels waits for a Mailbox lock while accepting. nil never
+	// cancels.
+	Context context.Context
 }
 
 // Answer is what accepting an incoming envelope came to.
@@ -67,7 +70,8 @@ type Answer struct {
 	Err error
 	// File is the file that holds an AlreadyHad message, when known.
 	File string
-	// Stored says a TryLater envelope is in the recipient's Mailbox anyway.
+	// Stored says a refused or TryLater envelope is in the recipient's Mailbox
+	// anyway.
 	Stored bool
 }
 
@@ -94,62 +98,61 @@ func (s *Service) Accept(env envelope.Envelope, fromMachine string, route Route)
 			return Answer{Outcome: AlreadyHad, Envelope: incoming, File: file}
 		}
 	}
-	if fromMachine != UnknownMachine && !env.From.IsLocal() {
-		err := fmt.Errorf("invalid remote sender %q", env.From)
-		return Answer{Outcome: Refused, Refusal: RefusedRoute, Envelope: incoming, Reason: err.Error(), Err: err}
+	if fromMachine != UnknownMachine {
+		if !env.From.IsLocal() {
+			err := fmt.Errorf("invalid remote sender %q", env.From)
+			return Answer{Outcome: Refused, Refusal: RefusedRoute, Envelope: incoming, Reason: err.Error(), Err: err}
+		}
+		env.From = addr.Address{Machine: fromMachine, Agent: env.From.Agent}
 	}
+	agent := ""
 	if route.AcceptedUpstream != nil {
 		if !env.To.Upstream || !slices.Contains(route.AcceptedUpstream, env.To.Machine) {
 			err := fmt.Errorf("invalid upstream recipient %q", env.To)
 			return Answer{Outcome: Refused, Refusal: RefusedRoute, Envelope: incoming, Reason: err.Error(), Err: err}
 		}
-		if fromMachine != UnknownMachine {
-			env.From = addr.Address{Machine: fromMachine, Agent: env.From.Agent}
+		resolved, err := s.Store.ResolveRecipient(env.To.Agent)
+		if err != nil {
+			if isUnresolvedRecipient(err) {
+				return Answer{Outcome: Refused, Refusal: RefusedRecipient, Envelope: incoming, Reason: NoticeReason(env, err), Err: err}
+			}
+			return Answer{Outcome: TryLater, Envelope: incoming, Err: err}
 		}
-		ans := s.acceptUpstream(env, route)
-		ans.Envelope = incoming
-		return ans
+		agent = resolved.ID
+		env.To = addr.Local(agent)
+	}
+	ctx := route.Context
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	res, err := s.Deliver(env)
 	if err != nil {
-		agent := res.Message.Envelope.To.Agent
-		if isUnresolvedRecipient(err) {
-			return Answer{Outcome: Refused, Refusal: RefusedRecipient, Envelope: incoming, Agent: agent, Reason: NoticeReason(env, err), Err: err}
+		if agent == "" {
+			agent = res.Message.Envelope.To.Agent
 		}
-		stored := res.Message.Envelope.ID != ""
+		stored, lookupErr := s.storedMessage(ctx, agent, env.ID)
+		if isUnresolvedRecipient(err) {
+			if lookupErr != nil && ctx.Err() != nil {
+				return Answer{Outcome: TryLater, Envelope: incoming, Agent: agent, Err: lookupErr}
+			}
+			return Answer{Outcome: Refused, Refusal: RefusedRecipient, Envelope: incoming, Agent: agent, Reason: NoticeReason(env, err), Err: err, Stored: stored}
+		}
 		return Answer{Outcome: TryLater, Result: res, Envelope: incoming, Agent: agent, Err: err, Stored: stored}
 	}
-	agent := res.Message.Envelope.To.Agent
+	if agent == "" {
+		agent = res.Message.Envelope.To.Agent
+	}
 	if res.Repeated {
 		return Answer{Outcome: AlreadyHad, Result: res, Envelope: incoming, Agent: agent, File: s.Store.MailboxPath(agent)}
 	}
 	return Answer{Outcome: Accepted, Result: res, Envelope: incoming, Agent: agent}
 }
 
-func (s *Service) acceptUpstream(env envelope.Envelope, route Route) Answer {
-	agent, err := s.Store.ResolveRecipient(env.To.Agent)
-	if err != nil {
-		if isUnresolvedRecipient(err) {
-			return Answer{Outcome: Refused, Refusal: RefusedRecipient, Reason: NoticeReason(env, err), Err: err}
-		}
-		return Answer{Outcome: TryLater, Err: err}
+func (s *Service) storedMessage(ctx context.Context, agent, msgID string) (bool, error) {
+	if agent == "" {
+		return false, nil
 	}
-	env.To = addr.Local(agent.ID)
-	res, err := s.deliverTo(env, agent.ID)
-	if err != nil {
-		if isUnresolvedRecipient(err) {
-			return Answer{Outcome: Refused, Refusal: RefusedRecipient, Agent: agent.ID, Reason: NoticeReason(env, err), Err: err}
-		}
-		stored := res.Message.Envelope.ID != ""
-		if route.Stored != nil {
-			stored = route.Stored(agent.ID, env.ID)
-		}
-		return Answer{Outcome: TryLater, Result: res, Agent: agent.ID, Err: err, Stored: stored}
-	}
-	if res.Repeated {
-		return Answer{Outcome: AlreadyHad, Result: res, Agent: agent.ID, File: s.Store.MailboxPath(agent.ID)}
-	}
-	return Answer{Outcome: Accepted, Result: res, Agent: agent.ID}
+	return s.Store.MailboxContainsContext(ctx, agent, msgID)
 }
 
 func isUnresolvedRecipient(err error) bool {

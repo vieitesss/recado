@@ -9,6 +9,22 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
+const damagedRecordPrefix = "damaged registry entry: "
+
+// RecordReason is what an undeliverable record keeps for cause. A damaged
+// registry entry keeps the prefix RecordedNoticeReason recognizes later.
+func RecordReason(cause error) string {
+	reason := cause.Error()
+	if strings.HasPrefix(reason, damagedRecordPrefix) {
+		return reason
+	}
+	var damaged *store.DamagedError
+	if errors.As(cause, &damaged) {
+		return damagedRecordPrefix + reason
+	}
+	return reason
+}
+
 // NoticeReason is the safe explanation sent back for an envelope refused with
 // cause. A Relay's record keeps the raw cause, which can name local state.
 func NoticeReason(env envelope.Envelope, cause error) string {
@@ -28,7 +44,7 @@ func RecordedNoticeReason(env envelope.Envelope, reason string) string {
 	switch {
 	case strings.HasPrefix(reason, store.ErrAmbiguousName.Error()):
 		return ambiguousNoticeReason(env)
-	case strings.HasPrefix(reason, "damaged registry entry:"):
+	case strings.HasPrefix(reason, damagedRecordPrefix):
 		return damagedNoticeReason(env)
 	default:
 		return reason

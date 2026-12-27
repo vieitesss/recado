@@ -105,7 +105,7 @@ func (s *failureStore) save() error {
 	return atomicfile.Write(s.path, data, store.FileMode)
 }
 
-func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, base string, env envelope.Envelope, cause error, now time.Time, dealt *dealtWith) error {
+func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, base string, env envelope.Envelope, cause error, reason string, now time.Time, dealt *dealtWith) error {
 	first, err := failures.since(env.ID, now)
 	if err != nil {
 		return fmt.Errorf("%w: save first failure: %v", cause, err)
@@ -119,7 +119,7 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, bas
 	}
 	rec := undeliverableRecord{
 		Envelope: env,
-		Reason:   cause.Error(),
+		Reason:   deliver.RecordReason(cause),
 		Time:     envelope.FormatTime(now),
 	}
 	if len(env.Attachments) > 0 {
@@ -135,7 +135,7 @@ func handleUnresolved(svc *deliver.Service, failures *failureStore, machine, bas
 	}
 	dealt.add(env.ID, base+".undeliverable")
 	if appended && env.Kind != envelope.KindUndeliverable {
-		notice, err := undeliverableNotice(env, machine, deliver.NoticeReason(env, cause), now)
+		notice, err := undeliverableNotice(env, machine, reason, now)
 		if err == nil {
 			_, _ = svc.Deliver(notice)
 		}
