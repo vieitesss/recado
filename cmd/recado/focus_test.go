@@ -27,13 +27,13 @@ func successfulJumpRex(calls *[][]string) focus.Runner {
 	return func(args ...string) ([]byte, []byte, error) {
 		*calls = append(*calls, slices.Clone(args))
 		switch {
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 			return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 			return []byte(`{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"studio"},"connection_state":"connected","session_ids":["session:abc"]}]}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "-C", "app-1", "do", "session.select", "session_id=session:abc", "window_id=win-1"}):
 			return nil, nil, nil
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "block-1"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "--", "block-1"}):
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("unexpected rex call %q", args)
@@ -58,10 +58,10 @@ func TestFocusShowsAgentInRexApp(t *testing.T) {
 		t.Errorf("output = %q, want %q", got, want)
 	}
 	wantCalls := [][]string{
-		{"--autostart=false", "block", "inspect", "block-1", "--json"},
+		{"--autostart=false", "block", "inspect", "--json", "--", "block-1"},
 		{"--autostart=false", "client", "ls", "--json"},
 		{"--autostart=false", "-C", "app-1", "do", "session.select", "session_id=session:abc", "window_id=win-1"},
-		{"--autostart=false", "block", "focus", "block-1"},
+		{"--autostart=false", "block", "focus", "--", "block-1"},
 	}
 	if !reflect.DeepEqual(calls, wantCalls) {
 		t.Errorf("rex calls:\n got %q\nwant %q", calls, wantCalls)
@@ -251,7 +251,7 @@ func TestFocusRexServerFailureInspectsOnly(t *testing.T) {
 			t.Errorf("err = %v, want it to contain %q", err, part)
 		}
 	}
-	want := [][]string{{"--autostart=false", "block", "inspect", "block-1", "--json"}}
+	want := [][]string{{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}}
 	if !reflect.DeepEqual(f.calls, want) {
 		t.Errorf("rex calls = %q, want only inspect %q", f.calls, want)
 	}
@@ -271,7 +271,7 @@ func TestFocusMissingBlockFailsAfterInspectOnly(t *testing.T) {
 	if !strings.Contains(err.Error(), "Rex block no longer exists") {
 		t.Errorf("err = %v, want Rex block no longer exists", err)
 	}
-	want := [][]string{{"--autostart=false", "block", "inspect", "block-1", "--json"}}
+	want := [][]string{{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}}
 	if !reflect.DeepEqual(f.calls, want) {
 		t.Errorf("rex calls = %q, want only inspect %q", f.calls, want)
 	}
@@ -282,7 +282,7 @@ func TestFocusWithoutRexAppFailsBeforeChangingAnything(t *testing.T) {
 	writeAgent(t, a, "worker", liveAgent("worker", "build", "block-1"))
 	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
 		switch len(args) {
-		case 5:
+		case 6:
 			return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 		case 4:
 			return []byte(`{"clients":[{"client_id":"cli-1","info":{"kind":"cli","name":"rex"}}]}`), nil, nil
@@ -298,7 +298,7 @@ func TestFocusWithoutRexAppFailsBeforeChangingAnything(t *testing.T) {
 		t.Errorf("err = %v, want no Rex app is connected", err)
 	}
 	want := [][]string{
-		{"--autostart=false", "block", "inspect", "block-1", "--json"},
+		{"--autostart=false", "block", "inspect", "--json", "--", "block-1"},
 		{"--autostart=false", "client", "ls", "--json"},
 	}
 	if !reflect.DeepEqual(f.calls, want) {
@@ -311,7 +311,7 @@ func TestFocusAppRefusalPassesOnItsMessage(t *testing.T) {
 	writeAgent(t, a, "worker", liveAgent("worker", "build", "block-1"))
 	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
 		switch {
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 			return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 			return []byte(`{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"studio"}}]}`), nil, nil
@@ -328,7 +328,7 @@ func TestFocusAppRefusalPassesOnItsMessage(t *testing.T) {
 	if got, want := err.Error(), "Error: remote control is disabled for app-1"; got != want {
 		t.Errorf("err = %q, want %q", got, want)
 	}
-	if len(f.calls) != 3 || reflect.DeepEqual(f.calls[2], []string{"--autostart=false", "block", "focus", "block-1"}) {
+	if len(f.calls) != 3 || reflect.DeepEqual(f.calls[2], []string{"--autostart=false", "block", "focus", "--", "block-1"}) {
 		t.Errorf("rex calls = %q, want no block focus after the app refused", f.calls)
 	}
 }
@@ -338,13 +338,13 @@ func TestFocusSeveralAppsUsesTheOneAttachedToTheSession(t *testing.T) {
 	writeAgent(t, a, "worker", liveAgent("worker", "build", "block-1"))
 	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
 		switch {
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 			return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 			return []byte(`{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"one"},"session_ids":["session:other"]},{"client_id":"app-2","info":{"kind":"app","name":"two"},"session_ids":["session:abc"]},{"client_id":"cli","info":{"kind":"cli","name":"rex"}}]}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "-C", "app-2", "do", "session.select", "session_id=session:abc", "window_id=win-1"}):
 			return nil, nil, nil
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "block-1"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "--", "block-1"}):
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("unexpected rex call %q", args)
@@ -363,13 +363,13 @@ func TestFocusSingleAppWithoutSessionIDsOrWindowID(t *testing.T) {
 	writeAgent(t, a, "worker", liveAgent("", "", "block-1"))
 	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
 		switch {
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 			return []byte(`{"session_id":"session:abc","block":{}}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 			return []byte(`{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"studio"}}]}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "-C", "app-1", "do", "session.select", "session_id=session:abc"}):
 			return nil, nil, nil
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "block-1"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "--", "block-1"}):
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("unexpected rex call %q", args)
@@ -390,13 +390,13 @@ func TestFocusAttachedAppBeatsRexClient(t *testing.T) {
 	t.Setenv("REX_CLIENT", "app-1")
 	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
 		switch {
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 			return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 			return []byte(`{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"one"}},{"client_id":"app-2","info":{"kind":"app","name":"two"},"session_ids":["session:abc"]}]}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "-C", "app-2", "do", "session.select", "session_id=session:abc", "window_id=win-1"}):
 			return nil, nil, nil
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "block-1"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "--", "block-1"}):
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("unexpected rex call %q", args)
@@ -434,13 +434,13 @@ func TestFocusSeveralAppsHonoursRexClient(t *testing.T) {
 			}
 			f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
 				switch {
-				case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+				case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 					return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 				case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 					return []byte(`{"clients":[` + strings.Join(clients, ",") + `]}`), nil, nil
 				case reflect.DeepEqual(args, []string{"--autostart=false", "-C", "app-2", "do", "session.select", "session_id=session:abc", "window_id=win-1"}):
 					return nil, nil, nil
-				case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "block-1"}):
+				case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "--", "block-1"}):
 					return nil, nil, nil
 				}
 				return nil, nil, fmt.Errorf("unexpected rex call %q", args)
@@ -462,7 +462,7 @@ func TestFocusSeveralAppsUnsettledListsThemWithoutChangingRex(t *testing.T) {
 	t.Setenv("REX_CLIENT", "")
 	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
 		switch {
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 			return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 			return []byte(`{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"one"}},{"client_id":"app-2","info":{"kind":"app","name":"two"}}]}`), nil, nil
@@ -480,7 +480,7 @@ func TestFocusSeveralAppsUnsettledListsThemWithoutChangingRex(t *testing.T) {
 		}
 	}
 	want := [][]string{
-		{"--autostart=false", "block", "inspect", "block-1", "--json"},
+		{"--autostart=false", "block", "inspect", "--json", "--", "block-1"},
 		{"--autostart=false", "client", "ls", "--json"},
 	}
 	if !reflect.DeepEqual(f.calls, want) {
@@ -517,7 +517,7 @@ func TestFocusSanitizesRexAndRegistryText(t *testing.T) {
 	writeAgent(t, a, "worker", fmt.Sprintf(`{"harness":"fake","pid":%d,"name":"\u001b[31mbuild\u001b[0m\u0007","rex_block":"block-1"}`, os.Getpid()))
 	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
 		switch {
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 			return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 			return []byte("{\"clients\":[{\"client_id\":\"app-1\",\"info\":{\"kind\":\"app\",\"name\":\"\u001b]0;bad\u0007\"}},{\"client_id\":\"app-2\",\"info\":{\"kind\":\"app\",\"name\":\"two\"}}]}"), nil, nil
@@ -552,7 +552,7 @@ func TestFocusSanitizesRexRefusalMessage(t *testing.T) {
 	writeAgent(t, a, "worker", liveAgent("worker", "build", "block-1"))
 	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
 		switch {
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 			return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 			return []byte(`{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"studio"}}]}`), nil, nil

@@ -72,7 +72,7 @@ func Jump(ctx context.Context, target Target, rexClient string, run Runner) (Res
 	if run == nil {
 		run = pathRunner(ctx)
 	}
-	out, stderr, err := run("--autostart=false", "block", "inspect", target.Block, "--json")
+	out, stderr, err := run("--autostart=false", "block", "inspect", "--json", "--", target.Block)
 	if err != nil {
 		return Result{}, inspectError(target, out, stderr, err)
 	}
@@ -128,7 +128,7 @@ func Jump(ctx context.Context, target Target, rexClient string, run Runner) (Res
 		return Result{}, errors.New(detail)
 	}
 
-	out, stderr, err = run("--autostart=false", "block", "focus", target.Block)
+	out, stderr, err = run("--autostart=false", "block", "focus", "--", target.Block)
 	if err != nil {
 		return Result{}, inspectError(target, out, stderr, err)
 	}

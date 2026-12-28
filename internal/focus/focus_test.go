@@ -14,13 +14,13 @@ func TestJumpFocusesBlockAndShowsSessionInTheApp(t *testing.T) {
 	run := func(args ...string) ([]byte, []byte, error) {
 		calls = append(calls, append([]string(nil), args...))
 		switch {
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "block-1", "--json"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
 			return []byte(`{"session_id":"session:abc","block":{"window_id":"win-1"}}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
 			return []byte(`{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"studio"},"connection_state":"connected","session_ids":["session:abc"]}]}`), nil, nil
 		case reflect.DeepEqual(args, []string{"--autostart=false", "-C", "app-1", "do", "session.select", "session_id=session:abc", "window_id=win-1"}):
 			return nil, nil, nil
-		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "block-1"}):
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "focus", "--", "block-1"}):
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("unexpected rex call %q", args)
@@ -35,10 +35,10 @@ func TestJumpFocusesBlockAndShowsSessionInTheApp(t *testing.T) {
 		t.Errorf("Result = %+v, want %+v", res, want)
 	}
 	wantCalls := [][]string{
-		{"--autostart=false", "block", "inspect", "block-1", "--json"},
+		{"--autostart=false", "block", "inspect", "--json", "--", "block-1"},
 		{"--autostart=false", "client", "ls", "--json"},
 		{"--autostart=false", "-C", "app-1", "do", "session.select", "session_id=session:abc", "window_id=win-1"},
-		{"--autostart=false", "block", "focus", "block-1"},
+		{"--autostart=false", "block", "focus", "--", "block-1"},
 	}
 	if !reflect.DeepEqual(calls, wantCalls) {
 		t.Errorf("rex calls:\n got %q\nwant %q", calls, wantCalls)
