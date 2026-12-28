@@ -24,6 +24,29 @@ printf '%s\n' "${TMPDIR-}" > "$out/tmpdir"
 pwd > "$out/cwd"
 `
 
+const childScriptStartMarker = "__recado_child_script_start__"
+
+// childScriptTimeoutStub stands in for the timeout tool, which macOS lacks.
+// It kills the command with status 124 once the tenths-of-a-second limit passes.
+const childScriptTimeoutStub = `#!/bin/sh
+limit=$(( $1 * 10 ))
+shift
+"$@" &
+pid=$!
+elapsed=0
+while kill -0 "$pid" 2>/dev/null; do
+	if [ "$elapsed" -ge "$limit" ]; then
+		if kill -TERM "$pid" 2>/dev/null; then
+			wait "$pid" 2>/dev/null
+			exit 124
+		fi
+	fi
+	sleep 0.1
+	elapsed=$((elapsed + 1))
+done
+wait "$pid"
+`
+
 type childScriptCase struct {
 	root  string
 	home  string
@@ -63,15 +86,17 @@ func newChildScriptCase(t *testing.T, systemdRun, systemctl string) childScriptC
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
 	}
-	// Login profiles run after /etc/profile, which may extend PATH. Point PATH
-	// at the stub bin alone and keep the user's own profiles out via the test HOME.
-	profile := []byte("PATH=" + shell.Quote(c.bin) + "\nexport PATH\n")
+	// The login shell starts with a normal PATH so /etc/profile can run its
+	// commands. The test HOME profiles run afterwards and point the script at
+	// the stub bin alone; the warning stands in for profile output that must not
+	// be mistaken for the script's own.
+	profile := []byte("printf '%s\\n' 'profile noise' >&2\nPATH=" + shell.Quote(c.bin) + "\nexport PATH\n")
 	for _, name := range []string{".profile", ".bash_profile", ".zprofile"} {
 		if err := os.WriteFile(filepath.Join(c.home, name), profile, 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	for _, tool := range []string{"cat", "rm", "mkdir", "sleep", "timeout"} {
+	for _, tool := range []string{"cat", "rm", "mkdir", "sleep"} {
 		target, err := exec.LookPath(tool)
 		if err != nil {
 			t.Fatalf("lookpath %s: %v", tool, err)
@@ -86,6 +111,7 @@ func newChildScriptCase(t *testing.T, systemdRun, systemctl string) childScriptC
 	if systemctl != "" {
 		writeExe(t, filepath.Join(c.bin, "systemctl"), systemctl)
 	}
+	writeExe(t, filepath.Join(c.bin, "timeout"), childScriptTimeoutStub)
 	writeExe(t, c.agent, childScriptAgent)
 	return c
 }
@@ -100,10 +126,11 @@ func (c childScriptCase) run(t *testing.T, shellPath, name, outName, brief strin
 	if err := os.WriteFile(prompt, []byte(brief), 0o600); err != nil {
 		t.Fatalf("write prompt: %v", err)
 	}
-	cmd := exec.Command(shellPath, "-lc", launch.ChildScript, name, prompt, "recado://local/manager", c.agent)
+	command := "printf '%s\\n' " + shell.Quote(childScriptStartMarker) + " >&2\n" + launch.ChildScript
+	cmd := exec.Command(shellPath, "-lc", command, name, prompt, "recado://local/manager", c.agent)
 	cmd.Env = []string{
 		"HOME=" + c.home,
-		"PATH=" + c.bin,
+		"PATH=" + os.Getenv("PATH"),
 		"FIXTURE_DIR=" + c.root,
 		"TEST_OUT=" + out,
 		"KEEP_ME=kept",
@@ -118,6 +145,10 @@ func (c childScriptCase) run(t *testing.T, shellPath, name, outName, brief strin
 	if _, err := os.Stat(prompt); !os.IsNotExist(err) {
 		t.Fatalf("prompt file %s still exists (err=%v)", prompt, err)
 	}
+	_, scriptStderr, ok := strings.Cut(stderr.String(), childScriptStartMarker+"\n")
+	if !ok {
+		t.Fatalf("child script did not start after the login profiles; stderr:\n%s", stderr.String())
+	}
 	read := func(file string) string {
 		data, err := os.ReadFile(filepath.Join(out, file))
 		if err != nil {
@@ -125,7 +156,7 @@ func (c childScriptCase) run(t *testing.T, shellPath, name, outName, brief strin
 		}
 		return strings.TrimRight(string(data), "\n")
 	}
-	return stderr.String(), read("got-prompt"), read("keep"), read("addr"), read("tmpdir")
+	return scriptStderr, read("got-prompt"), read("keep"), read("addr"), read("tmpdir")
 }
 
 func suffixOf(t *testing.T, name string) string {
