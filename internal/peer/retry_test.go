@@ -2,8 +2,12 @@ package peer
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
+	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,6 +224,43 @@ func TestSendStaysUncertainWhenRetryIsDefinite(t *testing.T) {
 				t.Errorf("attempts = %d, want 2", got)
 			}
 		})
+	}
+}
+
+func TestSendServerKeyRejectionIsNotSent(t *testing.T) {
+	alpha := newTestNode(t, "alpha", 0, 0)
+	beta := newTestNode(t, "beta", 0, 0)
+	var rejects, handled atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handled.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	cfg := (&Server{Key: beta.key, Machines: beta.reg}).TLSConfig()
+	verify := cfg.VerifyPeerCertificate
+	cfg.VerifyPeerCertificate = func(raw [][]byte, chains [][]*x509.Certificate) error {
+		err := verify(raw, chains)
+		if err != nil {
+			rejects.Add(1)
+		}
+		return err
+	}
+	srv.TLS = cfg
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	p := machine.Peer{Name: "beta", ID: beta.id, Address: srv.Listener.Addr().String(), Key: beta.key.Fingerprint()}
+	for i := 0; i < 20; i++ {
+		env := newEnvelope(t, "sender", "recv-1", "hello")
+		res := alpha.client().Send(context.Background(), p, env)
+		if res.Outcome != TryAgain || res.Ambiguous || !errors.Is(res.Err, ErrKey) {
+			t.Fatalf("Send #%d = %+v, want a definite key failure", i+1, res)
+		}
+		if got := rejects.Load(); got != int32(i+1) {
+			t.Fatalf("rejected handshakes after Send #%d = %d, want %d", i+1, got, i+1)
+		}
+	}
+	if got := handled.Load(); got != 0 {
+		t.Fatalf("handler ran %d times, want none", got)
 	}
 }
 

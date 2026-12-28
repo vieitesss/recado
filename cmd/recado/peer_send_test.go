@@ -279,6 +279,37 @@ func TestPeerSendWrongKeyNamesMachineAdd(t *testing.T) {
 	assertNoRelayFor(t, alpha)
 }
 
+func TestPeerSendKeyRejectedByPeerIsNotSent(t *testing.T) {
+	alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
+	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
+	alpha.pin(beta)
+	bedA := newListenerBed(t, alpha)
+	bedB := newListenerBed(t, beta)
+	bedB.register("worker", os.Getpid())
+	srv := startKeyRejectingPeer(t, beta)
+	pointPeerAt(t, alpha, "beta", srv.addr)
+
+	out, err := runPeerCLI(t, bedA, "asker", "", "send", "recado://beta/worker", "hello")
+	if err == nil {
+		t.Fatalf("send rejected on the key succeeded: %s", out)
+	}
+	for _, want := range []string{"message was not sent", `machine "beta"`, "recado machine add"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("error output %q, want %q", out, want)
+		}
+	}
+	if strings.Contains(out, "cannot tell") {
+		t.Errorf("error output %q says the outcome is uncertain", out)
+	}
+	if got := srv.attempts.Load(); got != 1 {
+		t.Errorf("attempts = %d, want 1", got)
+	}
+	if msgs := storedMessages(t, bedB, "worker"); len(msgs) != 0 {
+		t.Errorf("key-rejected send stored messages: %+v", msgs)
+	}
+	assertNoRelayFor(t, alpha)
+}
+
 func TestPeerSendTooLargeRefusedBeforeSending(t *testing.T) {
 	alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
 	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
@@ -383,6 +414,47 @@ func start503Peer(t *testing.T, node *listenerNode) *droppingPeerServer {
 		t.Fatal(err)
 	}
 	tlsLn := tls.NewListener(ln, real.TLSConfig())
+	srv := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(tlsLn)
+	}()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		<-done
+	})
+	dp.addr = ln.Addr().String()
+	return dp
+}
+
+type countingListener struct {
+	net.Listener
+	accepts *atomic.Int32
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.accepts.Add(1)
+	}
+	return conn, err
+}
+
+func startKeyRejectingPeer(t *testing.T, node *listenerNode) *droppingPeerServer {
+	t.Helper()
+	real := &peer.Server{Machines: node.reg, Key: node.key}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dp := &droppingPeerServer{}
+	cl := &countingListener{Listener: ln, accepts: &dp.attempts}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("handler ran after the client key was rejected")
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	tlsLn := tls.NewListener(cl, real.TLSConfig())
 	srv := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
 	done := make(chan struct{})
 	go func() {
