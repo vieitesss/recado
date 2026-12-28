@@ -2,19 +2,30 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/vieitesss/recado/internal/focus"
 )
 
 const installURL = "https://recado.vieitesss.eu/install"
 
 const mainModule = "github.com/vieitesss/recado"
+
+// versionProbeTimeout bounds asking the installed binary for its version.
+// Tests shorten it.
+var versionProbeTimeout = 5 * time.Second
+
+const versionProbeWaitDelay = 100 * time.Millisecond
 
 const defaultInstallCmd = `set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL ` + installURL + ` -o "$f"; sh "$f"`
 
@@ -95,25 +106,36 @@ GOPRIVATE patterns already set. $RECADO_INSTALL_CMD overrides both.`,
 				fmt.Fprintf(out, "install succeeded but %s did not change: the install script may be older and ignore RECADO_INSTALL_NAME\n", bin)
 				return nil
 			}
-			var versionOut bytes.Buffer
-			vc := osexec.Command(bin, "--version")
-			vc.Stdout = &versionOut
-			vc.Stderr = cmd.ErrOrStderr()
-			if err := a.runCmd(vc); err != nil {
-				return fmt.Errorf("%s --version failed: %w", bin, err)
-			}
-			installed := strings.TrimSpace(versionOut.String())
-			installed = strings.TrimPrefix(installed, "recado ")
-			if installed == "" {
-				fmt.Fprintf(out, "updated  %s\n", bin)
+			if installed := a.installedVersion(bin); installed != "" {
+				fmt.Fprintf(out, "updated  %s (%s)\n", bin, installed)
 				return nil
 			}
-			fmt.Fprintf(out, "updated  %s (%s)\n", bin, installed)
+			fmt.Fprintf(out, "updated  %s\n", bin)
 			return nil
 		}),
 	}
 	update.Flags().BoolVar(&fromMain, "main", false, "build and install the main branch from source (needs Go)")
 	return update
+}
+
+// installedVersion asks bin for its version. The update has already worked,
+// so any failure, silence or timeout leaves the version out; only the first
+// line of the answer, without control characters, is kept.
+func (a *app) installedVersion(bin string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), versionProbeTimeout)
+	defer cancel()
+	var out bytes.Buffer
+	c := osexec.CommandContext(ctx, bin, "--version")
+	c.Stdout = &out
+	c.Stderr = io.Discard
+	c.WaitDelay = versionProbeWaitDelay
+	if err := a.runCmd(c); err != nil &&
+		!(errors.Is(err, osexec.ErrWaitDelay) && c.ProcessState != nil && c.ProcessState.Success()) {
+		return ""
+	}
+	line, _, _ := strings.Cut(out.String(), "\n")
+	line = strings.TrimPrefix(focus.Clean(line), "recado ")
+	return strings.TrimSpace(line)
 }
 
 // mainGonoproxy returns the GONOPROXY for a --main build: the patterns the

@@ -17,9 +17,6 @@ import (
 	"time"
 )
 
-// versionProbeTimeout is shortened by tests; update.go uses the 5 second default.
-var versionProbeTimeout = 5 * time.Second
-
 // resolvedPath returns path with symlinks resolved, or path itself when it
 // cannot be resolved.
 func resolvedPath(path string) string {
