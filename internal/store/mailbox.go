@@ -609,7 +609,7 @@ func (s *Store) ReconcileQueued(id, prompt string) error {
 			continue
 		}
 		state := StateStored
-		if strings.Contains(prompt, envelope.Render(msg.Envelope, msg.Short)) {
+		if envelope.Carries(prompt, msg.Envelope, msg.Short) {
 			state = StateRead
 		}
 		receipts = append(receipts, receipt{ID: msg.Envelope.ID, State: state, TS: ts})

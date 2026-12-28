@@ -23,6 +23,14 @@ type Service struct {
 	Store     *store.Store
 	Harnesses harness.Set
 	Machines  *machine.Registry
+	Now       func() time.Time // defaults to time.Now; tests inject a clock
+}
+
+func (s *Service) nowTime() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
 }
 
 // Result is what a delivery did with one envelope. The message carries the
@@ -127,8 +135,9 @@ func (s *Service) deliverLocked(env envelope.Envelope, id string) (res Result, e
 }
 
 func (s *Service) push(agent store.Agent, h harness.Harness, msgs []store.Message) (pushed, rest []store.Message) {
+	now := s.nowTime()
 	for i, msg := range msgs {
-		text := envelope.Render(msg.Envelope, msg.Short)
+		text := envelope.RenderAt(msg.Envelope, msg.Short, now)
 		if err := h.Push(agent, harness.Outgoing{Envelope: msg.Envelope, Text: text}); err != nil {
 			return pushed, msgs[i:]
 		}

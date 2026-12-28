@@ -281,6 +281,68 @@ func TestRenderPlain(t *testing.T) {
 	}
 }
 
+func TestRenderAtNotesHowLateAMessageWasSent(t *testing.T) {
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		ts   time.Time
+		now  time.Time
+		note string
+	}{
+		{"at one hour", sent, sent.Add(time.Hour), ""},
+		{"59 minutes", sent, sent.Add(59 * time.Minute), ""},
+		{"61 minutes", sent, sent.Add(61 * time.Minute), "sent 1 hour ago"},
+		{"one hour 59 minutes", sent, sent.Add(time.Hour + 59*time.Minute), "sent 1 hour ago"},
+		{"two hours", sent, sent.Add(2 * time.Hour), "sent 2 hours ago"},
+		{"47 hours 59 minutes", sent, sent.Add(47*time.Hour + 59*time.Minute), "sent 47 hours ago"},
+		{"48 hours", sent, sent.Add(48 * time.Hour), "sent 2 days ago"},
+		{"three days 23 hours", sent, sent.Add(3*24*time.Hour + 23*time.Hour), "sent 3 days ago"},
+		{"future timestamp", sent.Add(time.Hour), sent, ""},
+		{"missing timestamp", time.Time{}, sent, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := Envelope{From: addr.Local("alice"), To: addr.Local("bob"), Kind: KindMessage, Body: "hi", TS: tc.ts}
+			want := "[recado] from alice · message"
+			if tc.note != "" {
+				want += " · " + tc.note
+			}
+			want += " (id ab12)\nhi"
+			if got := RenderAt(e, "ab12", tc.now); got != want {
+				t.Errorf("RenderAt = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestCarriesMatchesRenderedTextWithOrWithoutLateNote(t *testing.T) {
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	e := Envelope{From: addr.Local("alice"), To: addr.Local("bob"), Kind: KindMessage, Body: "hi"}
+	e.TS = sent
+	without := RenderAt(e, "ab12", sent.Add(59*time.Minute))
+	withNote := RenderAt(e, "ab12", sent.Add(61*time.Minute))
+	if !Carries("prompt:\n"+without+"\nend", e, "ab12") {
+		t.Error("Carries did not match a message rendered without a note")
+	}
+	if !Carries("prompt:\n"+withNote+"\nend", e, "ab12") {
+		t.Error("Carries did not match a message rendered with a note")
+	}
+	if Carries("prompt:\n[recado] from alice · message (id ab12)\nbye\nend", e, "ab12") {
+		t.Error("Carries matched a message whose body differs")
+	}
+}
+
+func TestCarriesDoesNotCountAMessageQuotedInAnotherBody(t *testing.T) {
+	quoted := Envelope{From: addr.Local("asker"), To: addr.Local("worker"), Kind: KindMessage, Body: "secret"}
+	quoted.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+	holder := Envelope{From: addr.Local("asker"), To: addr.Local("worker"), Kind: KindMessage,
+		Body: "quote: [recado] from asker · message (id 5v6t7)"}
+	prompt := RenderAt(holder, "4v6t7", time.Time{})
+	if Carries(prompt, quoted, "5v6t7") {
+		t.Error("Carries counted a quoted header as the quoted message")
+	}
+}
+
 func TestNewRejectsHeaderBreakers(t *testing.T) {
 	if _, err := New(addr.Local("a"), addr.Local("b"), "two\nlines", "hi", nil); err == nil {
 		t.Error("New accepted a kind with a newline")
