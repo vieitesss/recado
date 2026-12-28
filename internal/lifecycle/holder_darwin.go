@@ -1,4 +1,4 @@
-package relay
+package lifecycle
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 // lsofBin ships with macOS.
 const lsofBin = "/usr/sbin/lsof"
 
-func processUID(pid int) (int, bool) {
+func ProcessUID(pid int) (int, bool) {
 	proc, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil {
 		return 0, false
@@ -28,7 +28,7 @@ func processUID(pid int) (int, bool) {
 	return int(proc.Eproc.Ucred.Uid), true
 }
 
-func processArgs(pid int) ([]string, bool) {
+func ProcessArgs(pid int) ([]string, bool) {
 	data, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil {
 		return nil, false
@@ -37,7 +37,7 @@ func processArgs(pid int) ([]string, bool) {
 	return args, ok
 }
 
-func processEnv(pid int) ([]string, bool) {
+func ProcessEnv(pid int) ([]string, bool) {
 	data, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil {
 		return nil, false
@@ -46,7 +46,7 @@ func processEnv(pid int) ([]string, bool) {
 	return env, ok && envOK
 }
 
-func processPIDs() ([]int, error) {
+func ProcessPIDs() ([]int, error) {
 	procs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
 	if err != nil {
 		return nil, err
@@ -70,18 +70,18 @@ func threadsStopped(pid int) (bool, error) {
 	return err == nil && proc.Proc.P_stat == sstop, nil
 }
 
-// holdsLock reports whether process pid has lockPath open. macOS does not say
+// HoldsLock reports whether process pid has lockPath open. macOS does not say
 // which of a file's openers holds its flock, so the caller's other checks (the
-// lock is held, the command is this machine's relay, and only one process is
+// lock is held, the command is this instance's process, and only one process is
 // all that) stand in for it.
-func holdsLock(pid int, lockPath string) bool {
+func HoldsLock(pid int, lockPath string) bool {
 	pids, err := lockOpeners(lockPath)
 	return err == nil && slices.Contains(pids, pid)
 }
 
-// holdsAnyLock reports whether process pid holds the flock on any of paths.
+// HoldsAnyLock reports whether process pid holds the flock on any of paths.
 // Here having one open counts as holding it, which errs towards waiting.
-func holdsAnyLock(pid int, paths []string) (bool, error) {
+func HoldsAnyLock(pid int, paths []string) (bool, error) {
 	out, err := runLsof("-n", "-P", "-p", strconv.Itoa(pid), "-Fn")
 	if err != nil {
 		return false, fmt.Errorf("list the files of process %d: %w", pid, err)

@@ -1,6 +1,6 @@
 //go:build darwin
 
-package relay
+package lifecycle
 
 import (
 	"bufio"
@@ -37,11 +37,11 @@ func TestHoldsLockFindsANonASCIIPath(t *testing.T) {
 		t.Fatalf("helper printed %q, %v; want ready", line, err)
 	}
 	pid := cmd.Process.Pid
-	held, err := holdsAnyLock(pid, []string{lockPath})
+	held, err := HoldsAnyLock(pid, []string{lockPath})
 	if err != nil || !held {
-		t.Errorf("holdsAnyLock = %v, %v; want true, nil", held, err)
+		t.Errorf("HoldsAnyLock = %v, %v; want true, nil", held, err)
 	}
-	if !holdsLock(pid, lockPath) {
-		t.Error("holdsLock = false, want true")
+	if !HoldsLock(pid, lockPath) {
+		t.Error("HoldsLock = false, want true")
 	}
 }
