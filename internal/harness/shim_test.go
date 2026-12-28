@@ -337,6 +337,8 @@ switch (scenario) {
 		break;
 	}
 	case "steeredTaken":
+	case "steeredAborted":
+	case "steeredErrored":
 	case "steeredWaiting": {
 		const ctx = ctxFor("bob");
 		await fire("session_start", ctx);
@@ -344,11 +346,71 @@ switch (scenario) {
 		await fire("agent_start", ctx);
 		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
 		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
-		if (scenario === "steeredTaken") {
+		if (scenario !== "steeredWaiting") {
 			await fire("message_start", ctx, {
 				message: { role: "user", content: [{ type: "text", text: sends[0].text }] },
 			});
 		}
+		if (scenario === "steeredTaken") {
+			await fire("message_end", ctx, {
+				message: { role: "assistant", content: [{ type: "text", text: "answered" }], stopReason: "stop" },
+			});
+		}
+		if (scenario === "steeredAborted" || scenario === "steeredErrored") {
+			await fire("message_end", ctx, {
+				message: {
+					role: "assistant",
+					content: [],
+					stopReason: scenario === "steeredAborted" ? "aborted" : "error",
+				},
+			});
+		}
+		streaming = false;
+		await fire("agent_end", ctx);
+		const status = recado("status", sent.short).trim();
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, short: sent.short, status, sends });
+		break;
+	}
+	case "steeredSeveral": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = [];
+		for (let i = 0; i < 3; i++) {
+			sent.push(JSON.parse(await recadoAsync("send", "bob", "for Pi " + i, "--json")));
+		}
+		await waitFor(() => sends.length === 3, "the busy session to take three steered messages");
+		for (const msg of sends) {
+			await fire("message_start", ctx, {
+				message: { role: "user", content: [{ type: "text", text: msg.text }] },
+			});
+		}
+		const before = sent.map((msg) => recado("status", msg.short).trim());
+		await fire("message_end", ctx, {
+			message: { role: "assistant", content: [{ type: "text", text: "one answer" }], stopReason: "stop" },
+		});
+		const statuses = sent.map((msg) => recado("status", msg.short).trim());
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.map((msg) => msg.pushed), before, statuses, sends });
+		break;
+	}
+	case "steeredNonUser": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		await fire("message_start", ctx, {
+			message: { role: "assistant", content: [{ type: "text", text: sends[0].text }] },
+		});
+		await fire("message_end", ctx, {
+			message: { role: "assistant", content: [{ type: "text", text: sends[0].text }], stopReason: "stop" },
+		});
 		streaming = false;
 		await fire("agent_end", ctx);
 		const status = recado("status", sent.short).trim();
@@ -363,6 +425,7 @@ switch (scenario) {
 		await fire("agent_start", ctx);
 		const reply = await dialMessage().reply;
 		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: "for Pi" }] } });
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "stop" } });
 		await fire("agent_end", ctx);
 		streaming = false;
 		await fire("session_shutdown", ctx);
@@ -915,6 +978,63 @@ func TestPiSteeredMessageTakenIsReadByTurnEnd(t *testing.T) {
 	}
 	if sends, _ := next["sends"].([]any); len(sends) != 0 {
 		t.Errorf("the next session received %v, want nothing: the taken message is read", sends)
+	}
+}
+
+func TestPiSteeredMessageAbortedOrErroredAfterTakeStaysQueued(t *testing.T) {
+	for _, scenario := range []string{"steeredAborted", "steeredErrored"} {
+		t.Run(scenario, func(t *testing.T) {
+			first, next := piSteeredSessions(t, scenario)
+			if first["pushed"] != true {
+				t.Fatalf("the busy turn = %v, want the shim to accept the steered push", first)
+			}
+			if status, _ := first["status"].(string); !strings.HasSuffix(status, " queued") {
+				t.Errorf("status at turn end = %q, want queued: no completed answer followed the steered message", status)
+			}
+			sends, _ := next["sends"].([]any)
+			if len(sends) != 1 {
+				t.Fatalf("the next session received %v, want the message once", sends)
+			}
+			if msg, _ := sends[0].(map[string]any); !strings.Contains(msg["text"].(string), "for Pi") {
+				t.Errorf("the next session received %v, want the steered message", msg)
+			}
+		})
+	}
+}
+
+func TestPiSeveralSteeredMessagesBecomeReadWithOneAnswer(t *testing.T) {
+	first, next := piSteeredSessions(t, "steeredSeveral")
+	before, _ := first["before"].([]any)
+	if len(before) != 3 {
+		t.Fatalf("the busy turn = %v, want statuses for three steered messages before the answer", first)
+	}
+	for i, status := range before {
+		if s, _ := status.(string); !strings.HasSuffix(s, " queued") {
+			t.Errorf("before the answer, message %d status = %q, want queued", i, s)
+		}
+	}
+	statuses, _ := first["statuses"].([]any)
+	if len(statuses) != 3 {
+		t.Fatalf("the busy turn = %v, want statuses for three steered messages", first)
+	}
+	for i, status := range statuses {
+		if s, _ := status.(string); !strings.HasSuffix(s, " read") {
+			t.Errorf("after one answer, message %d status = %q, want read", i, s)
+		}
+	}
+	if sends, _ := next["sends"].([]any); len(sends) != 0 {
+		t.Errorf("the next session received %v, want nothing: all three messages are read", sends)
+	}
+}
+
+func TestPiNonUserMessageDoesNotMarkASteeredMessageRead(t *testing.T) {
+	first, next := piSteeredSessions(t, "steeredNonUser")
+	if status, _ := first["status"].(string); !strings.HasSuffix(status, " queued") {
+		t.Errorf("status at turn end = %q, want queued: an assistant message is not the user message Pi took", status)
+	}
+	sends, _ := next["sends"].([]any)
+	if len(sends) != 1 {
+		t.Fatalf("the next session received %v, want the steered message once", sends)
 	}
 }
 
