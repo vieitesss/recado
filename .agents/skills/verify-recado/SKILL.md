@@ -48,13 +48,17 @@ something looks off; any `FAIL` means start a new run.
 | `$v wait bob 'text' [SECONDS]` | waits for text on the screen, exit 1 if it never shows |
 | `$v screen bob [LABEL]` | prints the screen, saves it as evidence |
 | `$v run [--as ID] [--on remote] ARGS...` | runs `recado ARGS`, keeping its exit code |
+| `$v term WINDOW ARGS...` | opens `recado ARGS` in window `WINDOW` with a terminal |
+| `$v exit WINDOW [SECONDS]` | waits for that command to end and prints its exit code |
 | `$v tui`, `$v key tui Down` | opens `recado tui`, sends keys |
 | `$v machine`, `$v agent worker remote` | adds machine `far`; starts an agent on it |
 | `$v stop bob` | ends a session, leaving the agent gone |
 
 Send from inside a session (`type alice 'run: recado send …'`) to prove what
 agents do. `run --as ID` is the script path (`RECADO_ADDR`); use it to set up
-state or check it with a second view.
+state or check it with a second view. Use `term` for a command that needs a
+terminal: `type`, `key`, `screen` and `wait` drive its window, its last output
+stays readable after it exits, and `exit` reports its exit code.
 
 Pick the journey from [features/README.md](features/README.md) and drive every
 entry point it lists that your change touches.
