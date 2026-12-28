@@ -641,28 +641,43 @@ func (s *Store) ResolveHeld(peerID, id string, outcome HeldOutcome, reason strin
 
 // ResolveHeldNotify removes id after calling notify first when no send command
 // is waiting for it, so telling a sender never depends on the removal having
-// survived. If the removal fails the message stays in the queue.
+// survived. notify runs with the queue unlocked: it may wait on an agent. If the
+// removal fails the message stays in the queue.
 func (s *Store) ResolveHeldNotify(peerID, id string, outcome HeldOutcome, reason string, notify func()) (notified, found bool, err error) {
+	for {
+		notified, found, tell, err := s.resolveHeld(peerID, id, outcome, reason, notify != nil)
+		if !tell {
+			return notified, found, err
+		}
+		notify()
+		notify = nil
+	}
+}
+
+// resolveHeld is one pass of ResolveHeldNotify under the queue lock. With
+// untold, a message no command waits for is left in place and tell says to
+// notify its sender first.
+func (s *Store) resolveHeld(peerID, id string, outcome HeldOutcome, reason string, untold bool) (notified, found, tell bool, err error) {
 	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	defer release()
 	s.cleanupHeldOutcomesLocked(dir)
 	name, found, err := s.findHeldEntryName(dir, id)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	if !found {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	active, stalePath, staleFile, err := waiterActive(dir, id)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	if active {
 		if err := s.writeHeldResult(dir, id, HeldResult{Outcome: outcome, Reason: reason}); err != nil {
-			return false, false, err
+			return false, false, false, err
 		}
 		notified = true
 	} else {
@@ -670,20 +685,20 @@ func (s *Store) ResolveHeldNotify(peerID, id string, outcome HeldOutcome, reason
 			_ = os.Remove(stalePath)
 			Unlock(staleFile)
 		}
-		if notify != nil {
-			notify()
+		if untold {
+			return false, true, true, nil
 		}
 	}
 	entryPath := filepath.Join(dir, heldQueueDirName, name)
 	if err := os.Remove(entryPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return notified, false, nil
+			return notified, false, false, nil
 		}
-		return notified, false, err
+		return notified, false, false, err
 	}
 	_ = os.Remove(s.heldAttemptPath(dir, name))
 	_ = s.syncDirs(entryPath)
-	return notified, true, nil
+	return notified, true, false, nil
 }
 
 // TakeHeldResult consumes a waiting command's outcome, closing its waiter
