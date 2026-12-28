@@ -1,0 +1,116 @@
+package rex_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/vieitesss/recado/internal/launch/rex"
+	"github.com/vieitesss/recado/internal/testenv"
+)
+
+const (
+	missingSession = "session:00000000-0000-0000-0000-000000000000"
+	missingBlock   = "block:00000000-0000-0000-0000-000000000000"
+)
+
+// The rex calls of rex.Client, against the installed rex.
+func TestContractLaunch(t *testing.T) {
+	testenv.RexServer(t)
+	ctx := context.Background()
+	cwd := t.TempDir()
+	client, err := rex.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	session, err := client.EnsureSession(ctx, "local", "contract", cwd)
+	if err != nil {
+		t.Fatalf("rex ls --json, then rex new contract -c DIR --json: want a sessions list and a session_id: %v", err)
+	}
+	again, err := client.EnsureSession(ctx, "local", "contract", cwd)
+	if err != nil || again != session {
+		t.Errorf("rex ls --json: want the existing session found by its label and session_id %s, got %q, %v", session, again, err)
+	}
+
+	open := func(name, command string) (window, block string) {
+		t.Helper()
+		window, block, err := client.WindowNew(ctx, "local", session, name, cwd, []string{"sh", "-c", command})
+		if err != nil {
+			t.Fatalf("rex window new -s %s %s --json: want exit 0 with window_id and block_ids: %v", session, name, err)
+		}
+		return window, block
+	}
+	const name = "subagent-contract-running"
+	window, running := open(name, "echo contract-ready; exec sleep 300")
+	_, exited := open("subagent-contract-exited", "exit 7")
+
+	t.Run("windows", func(t *testing.T) {
+		if found, err := client.WindowExists(ctx, "local", session, name); err != nil || !found {
+			t.Errorf("rex window ls --json -s %s: want windows[].label to hold %s, got %v, %v", session, name, found, err)
+		}
+		if found, err := client.WindowExists(ctx, "local", session, "subagent-nobody"); err != nil || found {
+			t.Errorf("rex window ls --json -s %s: want no window subagent-nobody, got %v, %v", session, found, err)
+		}
+		if _, err := client.WindowExists(ctx, "local", missingSession, name); err == nil {
+			t.Errorf("rex window ls --json -s %s: want a failing exit for a session that isn't there", missingSession)
+		}
+		if windows := client.SubagentWindows(ctx, "local"); !slices.Contains(windows, rex.Window{Label: name, ID: window}) {
+			t.Errorf("rex ls -q, then rex window ls --json -s ID: want one session ID per line and windows[] with label %s and window_id %s, got %v", name, window, windows)
+		}
+		_, _, err := client.WindowNew(ctx, "local", missingSession, "subagent-contract-lost", cwd, []string{"true"})
+		if err == nil || errors.Is(err, rex.ErrWindowNewOutput) {
+			t.Errorf("rex window new -s %s: want a failing exit for a session that isn't there, got %v", missingSession, err)
+		}
+	})
+
+	t.Run("running block", func(t *testing.T) {
+		testenv.Eventually(t, "rex block call -b "+running+" process: want a null last_exit (running) and a child.pid", func() (bool, string) {
+			status, pid := client.Alive(ctx, "local", running)
+			return status == rex.StatusRunning && pid > 0, fmt.Sprintf("status %d, pid %d", status, pid)
+		})
+		testenv.Eventually(t, "rex capture -b "+running+" --trim --unwrap: want exit 0 with the terminal's text", func() (bool, string) {
+			text := client.CaptureTail(ctx, "local", running, 15)
+			return strings.Contains(text, "contract-ready"), fmt.Sprintf("%q", text)
+		})
+	})
+
+	t.Run("exited block", func(t *testing.T) {
+		testenv.Eventually(t, "rex block call -b "+exited+" process: want a non-null last_exit once the program ended", func() (bool, string) {
+			status, pid := client.Alive(ctx, "local", exited)
+			return status == rex.StatusExited, fmt.Sprintf("status %d, pid %d", status, pid)
+		})
+	})
+
+	t.Run("block that isn't there", func(t *testing.T) {
+		if status, _ := client.Alive(ctx, "local", missingBlock); status != rex.StatusExited {
+			t.Errorf(`rex block call -b %s process: want a failing exit saying "block target ... not found" (exited), got status %d`, missingBlock, status)
+		}
+		if text := client.CaptureTail(ctx, "local", missingBlock, 15); text != "" {
+			t.Errorf("rex capture -b %s: want a failing exit, got text %q", missingBlock, text)
+		}
+	})
+
+	t.Run("whoami", func(t *testing.T) {
+		t.Setenv("REX_BLOCK", running)
+		if got, err := client.WhoamiSession(ctx); err != nil || got != session {
+			t.Errorf("rex whoami --json: want session_id %s for REX_BLOCK=%s, got %q, %v", session, running, got, err)
+		}
+	})
+
+	t.Run("close", func(t *testing.T) {
+		if out, code, err := client.CloseWindow(ctx, "local", window); code != 0 || err != nil {
+			t.Fatalf("rex window close %s: want exit 0, got %d, %v: %s", window, code, err, out)
+		}
+		out, code, err := client.CloseWindow(ctx, "local", window)
+		if err != nil || !rex.WindowGone(out, code) {
+			t.Errorf(`rex window close %s again: want exit 3 saying "window target ... not found", got %d, %v: %s`, window, code, err, out)
+		}
+		if status, _ := client.Alive(ctx, "local", running); status != rex.StatusExited {
+			t.Errorf(`rex block call -b %s process after its window closed: want "block target ... not found" (exited), got status %d`, running, status)
+		}
+	})
+}
