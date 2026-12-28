@@ -218,7 +218,7 @@ func (i Instance) freezeAndKill(pid int) (Ending, error) {
 		return EndingRunning, err
 	}
 	// A detached process leads its own session: kill the whole group, so that
-	// the transport reading the outbox goes with it.
+	// any process it started goes with it.
 	target := pid
 	if sid, err := unix.Getsid(pid); err == nil && sid == pid {
 		target = -pid

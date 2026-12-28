@@ -36,8 +36,14 @@ func (a *app) newMachineCmd() *cobra.Command {
 				return err
 			}
 			a.enrollMachineForCaller(args[0])
-			if err := a.tryPinMachine(cmd, r, args[0], args[1], args[2], as); err != nil {
+			pinned, err := a.tryPinMachine(cmd, r, args[0], args[1], args[2], as)
+			if err != nil {
 				return err
+			}
+			if pinned {
+				if st, err := a.storeForLookup(); err == nil {
+					a.startPeerListenerIfWanted(st, r)
+				}
 			}
 			peer := false
 			if _, err := r.LookupPeer(args[0]); err == nil {

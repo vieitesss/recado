@@ -132,58 +132,58 @@ func undoPeerAdvice(remoteName, name string, previous *machine.Peer) string {
 	return fmt.Sprintf("to undo, remove that table from machines.toml on machine %q", name)
 }
 
-func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind, target, as string) error {
+func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind, target, as string) (pinned bool, err error) {
 	errW := cmd.ErrOrStderr()
 	localListen, err := r.SelfListen()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if localListen == "" {
-		return notPeer(errW, name, "this machine has no [self] listen address")
+		return false, notPeer(errW, name, "this machine has no [self] listen address")
 	}
 	client := remote.Client{Machines: r, IdentifyTimeout: a.peerTimeout}
 	remoteID, err := client.PeerIdentity(name)
 	if err != nil {
 		if errors.Is(err, remote.ErrPeerTooOld) {
-			return notPeer(errW, name, fmt.Sprintf("the recado on machine %q is too old to answer; update it there", name))
+			return false, notPeer(errW, name, fmt.Sprintf("the recado on machine %q is too old to answer; update it there", name))
 		}
-		return notPeer(errW, name, err.Error())
+		return false, notPeer(errW, name, err.Error())
 	}
 	if remoteID.Listen == "" {
-		return notPeer(errW, name, fmt.Sprintf("machine %q has no [self] listen address", name))
+		return false, notPeer(errW, name, fmt.Sprintf("machine %q has no [self] listen address", name))
 	}
 	candidate, err := machine.ValidatePeer(machine.Peer{
 		Name: name, ID: remoteID.ID, Address: remoteID.Listen, Key: remoteID.Fingerprint,
 	})
 	if err != nil {
-		return notPeer(errW, name, err.Error())
+		return false, notPeer(errW, name, err.Error())
 	}
 	if err := r.CheckPeerConflicts(candidate); err != nil {
-		return err
+		return false, err
 	}
 	remoteID.Listen = candidate.Address
 	terminal := a.stdinIsTerminal(cmd.InOrStdin())
 	remoteName, nameErr := a.localPeerName(as)
 	if nameErr != nil && terminal {
-		return nameErr
+		return false, nameErr
 	}
 	if nameErr != nil {
 		replay := fmt.Sprintf("recado machine add --as NAME %s %s %s", name, kind, target)
 		_, err := fmt.Fprintf(errW, "not pinned: stdin is not a terminal; run %q in a terminal to pin\n", replay)
-		return err
+		return false, err
 	}
 	localID, err := r.SelfID()
 	if err != nil {
-		return err
+		return false, err
 	}
 	localKey, err := peer.Load(r.Path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	localFP := localKey.Fingerprint()
 	existing, lerr := r.LookupPeer(name)
 	if lerr != nil && !errors.Is(lerr, machine.ErrUnknownPeer) {
-		return lerr
+		return false, lerr
 	}
 	pinnedKey := ""
 	if lerr == nil {
@@ -201,25 +201,25 @@ func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind,
 			replay = fmt.Sprintf("recado machine add --as %s %s %s %s", as, name, kind, target)
 		}
 		_, err := fmt.Fprintf(errW, "not pinned: stdin is not a terminal; run %q in a terminal to pin\n", replay)
-		return err
+		return false, err
 	}
 	if _, err := fmt.Fprintf(errW, "Pin machine %q and machine %q as Peers? y/N ", name, remoteName); err != nil {
-		return err
+		return false, err
 	}
 	line, readErr := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 	answer := strings.ToLower(strings.TrimSpace(line))
 	if readErr != nil || (answer != "y" && answer != "yes") {
 		_, err := fmt.Fprintln(errW, "not pinned")
-		return err
+		return false, err
 	}
 	if err := client.PinPeer(name, machine.Peer{Name: remoteName, ID: localID, Address: localListen, Key: localFP}); err != nil {
-		return sanitizedError{err}
+		return false, sanitizedError{err}
 	}
 	if err := r.SetPeer(candidate); err != nil {
-		return fmt.Errorf("wrote %s on machine %q with id %q, address %q, key %q, but pinning machine %q here failed: %w; %s",
+		return false, fmt.Errorf("wrote %s on machine %q with id %q, address %q, key %q, but pinning machine %q here failed: %w; %s",
 			peerTableHeader(remoteName), name, localID, localListen, localFP, name, err, undoPeerAdvice(remoteName, name, previous))
 	}
-	return nil
+	return true, nil
 }
 
 func (a *app) newMachineIdentifyCmd() *cobra.Command {
