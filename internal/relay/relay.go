@@ -20,6 +20,8 @@ import (
 	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/harness"
+	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -34,6 +36,28 @@ type Relay struct {
 	StopWait            time.Duration          // limit of Replace's waits; zero means the default
 	SenderCheckInterval time.Duration          // zero means the default
 	saveCursor          func(base string, n int64) error
+}
+
+// New returns a Relay delivering through a Service over st, harnesses and machines.
+func New(st *store.Store, harnesses harness.Set, machines *machine.Registry) Relay {
+	return Relay{Delivery: &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines}}
+}
+
+// Default returns New with the default store, harnesses and machines.
+func Default() (Relay, error) {
+	root, err := store.DefaultRoot()
+	if err != nil {
+		return Relay{}, err
+	}
+	st, err := store.Open(root)
+	if err != nil {
+		return Relay{}, err
+	}
+	machines, err := machine.Default()
+	if err != nil {
+		return Relay{}, err
+	}
+	return New(st, harness.Default(), machines), nil
 }
 
 func (r Relay) now() time.Time {

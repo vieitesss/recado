@@ -110,3 +110,16 @@ func ancestorChain(names ...string) map[int]process {
 	}
 	return table
 }
+
+func TestLookupEnvUsesFirstOccurrence(t *testing.T) {
+	env := []string{"RECADO_STATE_DIR=/first", "HOME=/home/u", "RECADO_STATE_DIR=/second"}
+	if got, ok := LookupEnv(env, "RECADO_STATE_DIR"); got != "/first" || !ok {
+		t.Errorf("LookupEnv = %q, %v; want the first occurrence /first, true", got, ok)
+	}
+	if got, ok := LookupEnv(env, "MISSING"); got != "" || ok {
+		t.Errorf("LookupEnv missing = %q, %v; want empty, false", got, ok)
+	}
+	if got, ok := LookupEnv([]string{"RECADO_STATE_DIR=", "RECADO_STATE_DIR=/second"}, "RECADO_STATE_DIR"); got != "" || ok {
+		t.Errorf("LookupEnv empty first = %q, %v; want empty, false", got, ok)
+	}
+}
