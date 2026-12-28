@@ -270,6 +270,106 @@ func TestAgentsWatchAddsUpstreamAndNeverCreatesTheInstallationID(t *testing.T) {
 	}
 }
 
+func TestAgentsWatchPicksUpAndKeepsUpstreamWhileRunning(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "xdg"))
+	pid := strconv.Itoa(os.Getpid())
+	writeAgent(t, a, "worker", `{"harness":"claude","pid":`+pid+`,"name":"work"}`)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	root := newRootCmd(a)
+	root.SetContext(ctx)
+	out, errOut := &watchOut{}, &watchOut{}
+	root.SetOut(out)
+	root.SetErr(errOut)
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs([]string{"agents", "--watch", "--json"})
+	done := make(chan error, 1)
+	go func() { done <- root.Execute() }()
+	var stopOnce sync.Once
+	var stopErr error
+	stop := func() error {
+		stopOnce.Do(func() {
+			cancel()
+			select {
+			case stopErr = <-done:
+			case <-time.After(3 * time.Second):
+				stopErr = errors.New("agents --watch did not stop")
+			}
+		})
+		return stopErr
+	}
+	t.Cleanup(func() {
+		if err := stop(); err != nil {
+			t.Errorf("agents --watch: %v", err)
+		}
+	})
+
+	waitForWatch(t, 3*time.Second, "initial worker snapshot", func() bool {
+		return strings.Contains(out.String(), `"id":"worker"`)
+	})
+	if strings.Contains(out.String(), `"upstream"`) {
+		t.Fatalf("snapshot has upstream before the installation id exists: %s", out.String())
+	}
+	if _, err := os.Stat(a.Machines.Path); !os.IsNotExist(err) {
+		t.Fatalf("agents --watch created %s: %v", a.Machines.Path, err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(a.Machines.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.Machines.Path, []byte("[self]\nid = 'inst-1'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForWatch(t, 5*time.Second, "upstream once the installation id exists", func() bool {
+		return strings.Contains(out.String(), `"upstream":"recado+upstream://inst-1/worker"`)
+	})
+
+	backup := a.Machines.Path + ".bak"
+	if err := os.Rename(a.Machines.Path, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(a.Machines.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = os.RemoveAll(a.Machines.Path)
+		_ = os.Rename(backup, a.Machines.Path)
+	}()
+	writeAgent(t, a, "worker", `{"harness":"claude","pid":`+pid+`,"name":"work2"}`)
+
+	waitForWatch(t, 5*time.Second, "snapshot while machines.toml is unreadable", func() bool {
+		return strings.Contains(out.String(), `"name":"work2"`)
+	})
+	found := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		if !strings.Contains(line, `"name":"work2"`) {
+			continue
+		}
+		var snap watchSnapshot
+		if err := json.Unmarshal([]byte(line), &snap); err != nil {
+			t.Fatalf("snapshot %q: %v", line, err)
+		}
+		for _, machine := range snap.Machines {
+			for _, agent := range machine.Agents {
+				if agent.ID != "worker" {
+					continue
+				}
+				found = true
+				if agent.Upstream != "recado+upstream://inst-1/worker" {
+					t.Errorf("upstream while machines.toml is unreadable = %q, want recado+upstream://inst-1/worker", agent.Upstream)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no snapshot with the updated worker while machines.toml was unreadable: %s", out.String())
+	}
+	if err := stop(); err != nil {
+		t.Fatalf("agents --watch ended: %v", err)
+	}
+}
+
 func stateTree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
