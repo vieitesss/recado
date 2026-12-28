@@ -32,8 +32,8 @@ const (
 
 // Result is what Client.Send came to. Code and Reason are set for Refused; Err
 // is the cause for TryAgain. Ambiguous says the Peer may have stored the
-// message: the connection broke after the request was sent, or the Peer
-// answered 503 after accepting it.
+// message: the connection broke after the request was sent, the Peer answered
+// 200 without this message's id, or the Peer answered 503 after accepting it.
 type Result struct {
 	Outcome   Outcome
 	Code      string
@@ -64,8 +64,10 @@ const (
 
 // Send hands env to p and reports whether it is stored, finally refused, or
 // should be tried again. The caller's context limits the whole request. When a
-// sent request gets no answer or the Peer answers 503, it retries once with the
-// same id and marks a final result Ambiguous: the Peer drops a repeat.
+// sent request gets no matching answer or the Peer answers 503, it retries once
+// with the same id and marks a final result Ambiguous: the Peer drops a repeat.
+// A refused retry stays Ambiguous too, because the first attempt may have
+// stored the message.
 func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope) Result {
 	timeout := c.RequestTimeout
 	if timeout <= 0 {
@@ -78,9 +80,19 @@ func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope
 		return res
 	}
 	retry := c.attempt(ctx, p, env)
-	switch retry.Outcome {
-	case Stored, Refused:
+	if retry.Outcome == Stored {
 		return retry
+	}
+	if retry.Outcome == Refused {
+		reason := retry.Reason
+		if retry.Code != "" {
+			if reason == "" {
+				reason = retry.Code
+			} else {
+				reason = retry.Code + ": " + reason
+			}
+		}
+		retry = Result{Outcome: TryAgain, Err: fmt.Errorf("peer %q refused message: %s", p.Name, reason)}
 	}
 	retry.Ambiguous = true
 	if retry.Err == nil {
@@ -184,7 +196,7 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 		if json.Unmarshal(data, &ack) == nil && ack.ID == env.ID {
 			return Result{Outcome: Stored}
 		}
-		return Result{Outcome: TryAgain, Err: fmt.Errorf("peer %q answered 200 without the message id", p.Name)}
+		return Result{Outcome: TryAgain, Ambiguous: true, Err: fmt.Errorf("peer %q answered 200 without the message id", p.Name)}
 	}
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
 		var refusal refusalResponse
