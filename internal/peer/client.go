@@ -31,8 +31,9 @@ const (
 )
 
 // Result is what Client.Send came to. Code and Reason are set for Refused; Err
-// is the cause for TryAgain. Ambiguous says the request was sent but no answer
-// arrived, so the Peer may have stored the message.
+// is the cause for TryAgain. Ambiguous says the Peer may have stored the
+// message: the connection broke after the request was sent, or the Peer
+// answered 503 after accepting it.
 type Result struct {
 	Outcome   Outcome
 	Code      string
@@ -62,8 +63,8 @@ const (
 )
 
 // Send hands env to p and reports whether it is stored, finally refused, or
-// should be tried again. The caller's context limits the whole request. When
-// the connection breaks after the request was sent, it retries once with the
+// should be tried again. The caller's context limits the whole request. When a
+// sent request gets no answer or the Peer answers 503, it retries once with the
 // same id and marks a final result Ambiguous: the Peer drops a repeat.
 func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope) Result {
 	timeout := c.RequestTimeout
@@ -175,7 +176,8 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return Result{Outcome: TryAgain, Ambiguous: resp.StatusCode == http.StatusOK, Err: fmt.Errorf("read answer from peer %q: %w", p.Name, err)}
+		ambiguous := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusServiceUnavailable
+		return Result{Outcome: TryAgain, Ambiguous: ambiguous, Err: fmt.Errorf("read answer from peer %q: %w", p.Name, err)}
 	}
 	if resp.StatusCode == http.StatusOK {
 		var ack ackResponse
@@ -193,6 +195,9 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 	}
 	if resp.StatusCode == http.StatusForbidden {
 		return Result{Outcome: TryAgain, Err: fmt.Errorf("%w: peer %q refused the connection without a refusal code", ErrKey, p.Name)}
+	}
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return Result{Outcome: TryAgain, Ambiguous: true, Err: fmt.Errorf("peer %q answered %s", p.Name, resp.Status)}
 	}
 	return Result{Outcome: TryAgain, Err: fmt.Errorf("peer %q answered %s", p.Name, resp.Status)}
 }
