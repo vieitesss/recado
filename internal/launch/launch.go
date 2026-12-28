@@ -45,6 +45,15 @@ rm -f "$1"
 unset ` + strings.Join(sessionUnsetVars(), " ") + `
 export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1
 shift 2
+subagent_slice=recado-subagents.slice
+subagent_unit=recado-${RECADO_ADDR##*-}
+if command -v systemd-run >/dev/null 2>&1 &&
+	command -v systemctl >/dev/null 2>&1 &&
+	systemctl --user set-property --runtime "$subagent_slice" MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1 &&
+	systemd-run --user --scope --quiet --collect --slice="$subagent_slice" --unit="$subagent_unit-probe" -- /bin/sh -c true >/dev/null 2>&1; then
+	exec systemd-run --user --scope --quiet --collect --slice="$subagent_slice" --unit="$subagent_unit" --property=OOMPolicy=continue -- "$@" "$prompt"
+fi
+printf "%s\n" "[subagent] warning: systemd-run or its user manager is unavailable; running without the Subagent memory cap" >&2
 exec "$@" "$prompt"
 `
 
