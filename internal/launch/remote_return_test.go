@@ -44,7 +44,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			t.Fatalf("expected remote_report in record: %+v", rec)
 		}
 		writeRemoteReport(t, rec.RemoteReport, "Verdict: done.\n\n## Environment problems\n\nnone\n")
-		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":{"exit_code":0}}`)
 
 		stdout, stderr, code := rf.run("wait", resp.Window)
 		if code != 0 {
@@ -155,7 +155,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		}
 
 		writeRemoteReport(t, rec.RemoteReport, "Done.\n")
-		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":{"exit_code":0}}`)
 		res := <-done
 		if res.code != 0 {
 			t.Fatalf("wait exit = %d, stderr:\n%s", res.code, res.stderr)
@@ -180,7 +180,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			return err == nil && string(data) == "partial\n"
 		})
 		writeRemoteReport(t, rec.RemoteReport, "partial\ncomplete\n")
-		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":{"exit_code":0}}`)
 
 		res := <-done
 		if res.code != 0 {
@@ -221,7 +221,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		if err := os.Remove(filepath.Join(rf.root, "ssh-fail-pi-ssh")); err != nil {
 			t.Fatalf("remove ssh fail: %v", err)
 		}
-		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":{"exit_code":0}}`)
 
 		res := <-done
 		if res.code != 0 {
@@ -245,7 +245,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 		rec := rf.onlyRecord()
 		rf.setEnv("TMPDIR", filepath.Join(rf.root, "missing-tmp"))
 		writeRemoteReport(t, rec.RemoteReport, "From report directory.\n")
-		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":{"exit_code":0}}`)
 
 		stdout, stderr, code := rf.run("wait", resp.Window)
 		if code != 0 {
@@ -279,7 +279,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			return err == nil && string(data) == "partial\n"
 		})
 		rf.failSSHTarget("pi-ssh")
-		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":{"exit_code":0}}`)
 
 		var res runResult
 		select {
@@ -319,7 +319,7 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			return err == nil && string(data) == "partial\n"
 		})
 		rf.failSSHTarget("pi-ssh")
-		rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+		rf.setRexProcessBlock(resp.Block, `{"last_exit":{"exit_code":0}}`)
 		basePolls := strings.Count(rf.readLog("rex.log"), "rpi block call -b "+resp.Block+" process")
 		waitForCondition(t, "further polls while final copy fails", func() bool {
 			select {

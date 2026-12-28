@@ -1117,7 +1117,7 @@ func TestLaunchStartupDeathAndTimings(t *testing.T) {
 	t.Parallel()
 	t.Run("immediate startup crash prints capture tail", func(t *testing.T) {
 		f := newFixture(t)
-		f.setRexProcessServer("local", `{"last_exit":1}`)
+		f.setRexProcessServer("local", `{"last_exit":{"exit_code":1,"error":"exit status 1"}}`)
 		_, stderr, code := f.runWithStdin("Find out how the widget is built.\n",
 			"launch", "--host", "local", "--stage", "research", "--item", "widget")
 		if code == 0 {
@@ -1131,7 +1131,7 @@ func TestLaunchStartupDeathAndTimings(t *testing.T) {
 	t.Run("early death removes unread prompt file", func(t *testing.T) {
 		f := newFixture(t)
 		f.writeFixtureFile("rex-skip-child", "1")
-		f.setRexProcessServer("local", `{"last_exit":1}`)
+		f.setRexProcessServer("local", `{"last_exit":{"exit_code":1,"error":"exit status 1"}}`)
 		_, stderr, code := f.runWithStdin("Crash before reading brief.\n",
 			"launch", "--host", "local", "--stage", "build", "--item", "early-death")
 		if code == 0 {
