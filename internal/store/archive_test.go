@@ -468,6 +468,87 @@ func TestListKeepsAnEntryMissedByOneRead(t *testing.T) {
 	}
 }
 
+// An entry present on an earlier read is kept even when the final read no
+// longer lists it.
+func TestListKeepsAnEntryMissingFromLaterReads(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "sub-1", deadPID)
+	register(t, s, "sub-2", deadPID)
+	active := filepath.Join(root, "agents")
+
+	old := readDir
+	reads := 0
+	readDir = func(path string) ([]os.DirEntry, error) {
+		entries, err := old(path)
+		if err == nil && path == active {
+			reads++
+			if reads >= 2 {
+				entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool {
+					return e.Name() == "sub-2.json"
+				})
+			}
+		}
+		return entries, err
+	}
+	defer func() { readDir = old }()
+
+	agents, _, err := s.List(Every)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotIDs := ids(agents); !slices.Equal(gotIDs, []string{"sub-1", "sub-2"}) {
+		t.Errorf("List = %v, want sub-1 and sub-2", gotIDs)
+	}
+	if reads < 3 {
+		t.Errorf("directory read %d times, want at least 3", reads)
+	}
+}
+
+// Two reads with equal names do not end the listing while the directory itself
+// changed during them.
+func TestListDoesNotStopOnEqualNamesWhileTheDirectoryChanges(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "sub-1", deadPID)
+	register(t, s, "sub-2", deadPID)
+	active := filepath.Join(root, "agents")
+
+	old := readDir
+	reads := 0
+	var hookErr error
+	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	readDir = func(path string) ([]os.DirEntry, error) {
+		entries, err := old(path)
+		if err == nil && path == active {
+			reads++
+			if reads <= 2 {
+				entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool {
+					return e.Name() == "sub-2.json"
+				})
+				stamp := base.Add(time.Duration(reads) * time.Second)
+				if cerr := os.Chtimes(path, stamp, stamp); cerr != nil && hookErr == nil {
+					hookErr = cerr
+				}
+			}
+		}
+		return entries, err
+	}
+	defer func() { readDir = old }()
+
+	agents, _, err := s.List(Every)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hookErr != nil {
+		t.Fatal(hookErr)
+	}
+	if gotIDs := ids(agents); !slices.Equal(gotIDs, []string{"sub-1", "sub-2"}) {
+		t.Errorf("List = %v, want sub-1 and sub-2", gotIDs)
+	}
+	if reads < 3 {
+		t.Errorf("directory read %d times, want at least 3", reads)
+	}
+}
+
 // An entry removed between two reads is not listed, though an earlier read
 // saw its name.
 func TestListSkipsAnEntryRemovedBetweenReads(t *testing.T) {

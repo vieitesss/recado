@@ -28,6 +28,10 @@ type Server struct {
 	Machines *machine.Registry
 	Key      *Key
 	Log      io.Writer
+	// BeforeStore, when set, is called just before a request may store or
+	// deliver a message. The release it returns is called after the answer has
+	// been flushed, so a listener can mark the process busy for that span only.
+	BeforeStore func() (release func(), err error)
 	// HeaderTimeout bounds how long a Peer may take to send request headers.
 	// Zero uses defaultHeaderTimeout.
 	HeaderTimeout time.Duration
@@ -143,6 +147,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
+	release, err := s.beforeStore()
+	if err != nil {
+		http.Error(w, "peer listener busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer func() {
+		_ = http.NewResponseController(w).Flush()
+		release()
+	}()
 	ctx := r.Context()
 	route := deliver.Route{
 		AcceptedUpstream: []string{selfID},
@@ -190,6 +203,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
+}
+
+func (s *Server) beforeStore() (func(), error) {
+	if s.BeforeStore == nil {
+		return func() {}, nil
+	}
+	release, err := s.BeforeStore()
+	if err != nil {
+		return nil, err
+	}
+	if release == nil {
+		return func() {}, nil
+	}
+	return release, nil
 }
 
 var errNotPinned = errors.New("peer certificate is not pinned")
