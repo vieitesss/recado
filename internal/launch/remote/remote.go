@@ -153,6 +153,7 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 
 	const inspectScript = `repo="$1"; wt="$2"; ref="$3"; shift 3; ` +
 		`if [ -e "$wt" ] || [ -L "$wt" ]; then printf 'wt-exists\n'; exit 0; fi; ` +
+		`if [ -e "$repo.recado-init" ]; then printf 'repo-missing\n'; exit 0; fi; ` +
 		`if [ ! -e "$repo" ] && [ ! -L "$repo" ]; then printf 'repo-missing\n'; exit 0; fi; ` +
 		`if [ ! -d "$repo" ] || [ ! -e "$repo/.git" ] || ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then printf 'repo-not-git\n'; exit 0; fi; ` +
 		`if [ -z "$(git -C "$repo" for-each-ref --count=1)" ]; then printf 'repo-ready\n'; exit 0; fi; ` +
@@ -175,13 +176,17 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 	case "branch-exists":
 		return fmt.Errorf("remote branch already exists on %s: %s; refusing to overwrite", r.host, branch)
 	case "repo-missing":
-		const initScript = `repo="$1"; ` +
+		const initScript = `repo="$1"; marker="$repo.recado-init"; ` +
 			`mkdir -p "$(dirname "$repo")" || exit 1; ` +
+			`if [ ! -e "$repo" ] && [ ! -L "$repo" ]; then : > "$marker" || exit 1; ` +
+			`elif [ ! -e "$marker" ]; then ` +
+			`if [ ! -d "$repo" ] || [ ! -e "$repo/.git" ] || ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then printf 'not a git repo; refusing to overwrite\n' >&2; exit 1; fi; ` +
+			`fi; ` +
 			`attempt=0; ` +
 			`while :; do ` +
 			`attempt=$((attempt + 1)); ` +
-			`if out=$(git init -q "$repo" 2>&1); then exit 0; fi; ` +
-			`if [ "$attempt" -ge 5 ]; then [ -z "$out" ] || printf '%s\n' "$out" >&2; exit 1; fi; ` +
+			`if out=$(git init -q "$repo" 2>&1); then rm -f "$marker"; exit 0; fi; ` +
+			`if [ "$attempt" -ge 5 ]; then if [ ! -d "$repo" ] || rmdir "$repo" 2>/dev/null; then rm -f "$marker"; fi; [ -z "$out" ] || printf '%s\n' "$out" >&2; exit 1; fi; ` +
 			`sleep 1; ` +
 			`done`
 		if _, err := r.runScript(ctx, nil, []string{r.remoteRepo}, initScript); err != nil {
