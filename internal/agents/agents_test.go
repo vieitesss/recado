@@ -3,12 +3,18 @@ package agents_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/agents"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/machine"
@@ -92,6 +98,10 @@ func TestListLabelsARecordedSession(t *testing.T) {
 	register(t, st, store.Agent{ID: "sub-1", Harness: "fake", PID: os.Getpid(), Name: "recado", CWD: "/work", State: store.AgentIdle, RexSession: "session:abc"})
 
 	got := list(t, agents.Lister{}, "", false)["sub-1"]
+	if got.Unread == nil || *got.Unread != 0 {
+		t.Errorf("sub-1 unread = %v, want 0", got.Unread)
+	}
+	got.Unread = nil
 	want := agents.Agent{
 		ID: "sub-1", Address: "recado://local/sub-1", Name: "recado", Harness: "fake", PID: os.Getpid(),
 		Live: true, State: "idle", CWD: "/work", RexSession: "session:abc", RexLabel: "personal_sb",
@@ -303,15 +313,25 @@ func TestListAsksAConfiguredMachineAndAddressesItsAgents(t *testing.T) {
 }
 
 func TestListReadsANewerRecadosOptionalFields(t *testing.T) {
-	l := remoteLister(t, `printf '{"agents":[{"id":"sub-1","harness":"claude","pid":7,"live":true,"state":"idle","launched_by":"recado://rpi/manager","model":"claude-sonnet-4-5","started":"2026-08-01T10:02:03.456Z","state_ts":"2026-08-01T10:05:00.000Z"},{"id":"sub-2","harness":"claude","pid":8,"live":false,"state":"idle","state_ts":"2026-08-01T10:05:00.000Z"}]}'`)
+	l := remoteLister(t, `printf '{"agents":[{"id":"sub-1","harness":"claude","pid":7,"live":true,"state":"idle","launched_by":"recado://rpi/manager","model":"claude-sonnet-4-5","started":"2026-08-01T10:02:03.456Z","state_ts":"2026-08-01T10:05:00.000Z","unread":2,"last_message":{"from":"recado://rpi/boss","time":"2026-08-01T10:04:00.000Z","text":"hello"}},{"id":"sub-2","harness":"claude","pid":8,"live":false,"state":"idle","state_ts":"2026-08-01T10:05:00.000Z"}]}'`)
 
 	live := list(t, l, "rpi", false)["sub-1"]
 	if live.LaunchedBy != "recado://rpi/manager" || live.Model != "claude-sonnet-4-5" || live.Started != "2026-08-01T10:02:03.456Z" || live.StateTS != "2026-08-01T10:05:00.000Z" {
 		t.Errorf("live = %+v, want the remote optional fields kept", live)
 	}
+	if live.Unread == nil || *live.Unread != 2 {
+		t.Errorf("live unread = %v, want 2", live.Unread)
+	}
+	wantLast := agents.LastMessage{From: "recado://rpi/boss", Time: "2026-08-01T10:04:00.000Z", Text: "hello"}
+	if live.LastMessage == nil || *live.LastMessage != wantLast {
+		t.Errorf("live last_message = %+v, want %+v", live.LastMessage, wantLast)
+	}
 	gone := list(t, l, "rpi", true)["sub-2"]
 	if gone.State != "" || gone.StateTS != "" {
 		t.Errorf("gone = %+v, want no state or state_ts", gone)
+	}
+	if gone.Unread != nil || gone.LastMessage != nil {
+		t.Errorf("gone = %+v, want fields an older recado does not send left absent", gone)
 	}
 }
 
@@ -326,6 +346,355 @@ func TestListRejectsAnInvalidRemoteResponse(t *testing.T) {
 	_, _, err = l.List(context.Background(), "rpi", false)
 	if err == nil || !strings.HasPrefix(err.Error(), `machine "rpi": invalid agents response: `) {
 		t.Fatalf("bad JSON error = %v, want an invalid agents response", err)
+	}
+}
+
+func TestListCarriesUnreadAndLastMessage(t *testing.T) {
+	st := hermetic(t)
+	register(t, st, store.Agent{ID: "live", Harness: "fake", PID: os.Getpid()})
+	register(t, st, store.Agent{ID: "gone", Harness: "fake", PID: deadPID})
+	appendTo := func(id, body string) envelope.Envelope {
+		t.Helper()
+		env, err := envelope.New(addr.Local("manager"), addr.Local(id), "message", body, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append(id, env, false); err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+
+	first := appendTo("live", "first")
+	if _, err := st.Mailbox("live", store.MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkRead("live", []string{first.ID}); err != nil {
+		t.Fatal(err)
+	}
+	appendTo("live", "second")
+	if _, err := st.Mailbox("live", store.MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	last := appendTo("live", "third\nignored second line")
+	appendTo("gone", "waiting")
+
+	got := list(t, agents.Lister{}, "", true)["live"]
+	if got.Unread == nil || *got.Unread != 2 {
+		t.Errorf("unread = %v, want 2 (queued and stored, not read)", got.Unread)
+	}
+	wantLast := agents.LastMessage{From: addr.Local("manager").String(), Time: envelope.FormatTime(last.TS), Text: "third"}
+	if got.LastMessage == nil || *got.LastMessage != wantLast {
+		t.Errorf("last_message = %+v, want %+v", got.LastMessage, wantLast)
+	}
+	gone := list(t, agents.Lister{}, "", true)["gone"]
+	if gone.Unread == nil || *gone.Unread != 1 || gone.LastMessage == nil || gone.LastMessage.Text != "waiting" {
+		t.Errorf("gone = %+v, want its unread and last message listed too", gone)
+	}
+}
+
+func TestListShortensHostileLastMessageText(t *testing.T) {
+	st := hermetic(t)
+	bodies := map[string]string{
+		"ansi":    "\x1b[31mred\x1b[0m\x07\x1b]0;title\x07 ok\nsecond",
+		"newline": "first line\nsecond line",
+		"long":    strings.Repeat("a", 130),
+	}
+	for id, body := range bodies {
+		register(t, st, store.Agent{ID: id, Harness: "fake", PID: os.Getpid()})
+		env, err := envelope.New(addr.Local("manager"), addr.Local(id), "message", body, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append(id, env, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	listed := list(t, agents.Lister{}, "", false)
+	if got := listed["ansi"].LastMessage; got == nil || got.Text != "red ok" {
+		t.Errorf("ansi text = %+v, want red ok with escapes removed", got)
+	}
+	if got := listed["newline"].LastMessage; got == nil || got.Text != "first line" {
+		t.Errorf("newline text = %+v, want only the first line", got)
+	}
+	long := listed["long"].LastMessage
+	if long == nil {
+		t.Fatal("long last_message missing")
+	}
+	if n := utf8.RuneCountInString(long.Text); n > 120 {
+		t.Errorf("long text has %d runes, want at most 120", n)
+	}
+	if !strings.HasPrefix(long.Text, strings.Repeat("a", 100)) {
+		t.Errorf("long text = %q, want the start kept", long.Text)
+	}
+	for _, r := range long.Text {
+		if r < ' ' || r == 0x7f {
+			t.Errorf("long text still has control %q", r)
+		}
+	}
+}
+
+func TestShortTextStaysFastOnAHugeBody(t *testing.T) {
+	huge := strings.Repeat("a", 32*1024*1024)
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"one huge line", huge, strings.Repeat("a", 119) + "…"},
+		{"huge second line", "first\n" + huge, "first"},
+	} {
+		start := time.Now()
+		got := agents.ShortText(tc.body)
+		elapsed := time.Since(start)
+		if got != tc.want {
+			t.Errorf("%s: ShortText returned %d runes %q, want %q", tc.name, utf8.RuneCountInString(got), string([]rune(got)[:min(utf8.RuneCountInString(got), 20)]), tc.want)
+		}
+		if elapsed > 100*time.Millisecond {
+			t.Errorf("%s: ShortText took %s on a 32 MB body, want at most 100ms", tc.name, elapsed)
+		}
+	}
+}
+
+func snapshotTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			out[rel+"/"] = ""
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		out[rel] = string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestListLeavesMailboxesUnchangedAndToleratesDamage(t *testing.T) {
+	st := hermetic(t)
+	root := os.Getenv("RECADO_STATE_DIR")
+	for _, id := range []string{"live", "nomail", "corrupt", "unreadable", "emptydir"} {
+		register(t, st, store.Agent{ID: id, Harness: "fake", PID: os.Getpid()})
+	}
+	env, err := envelope.New(addr.Local("manager"), addr.Local("live"), "message", "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Append("live", env, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Mailbox("live", store.MailboxOptions{StoredOnly: true, Claim: true}); err != nil {
+		t.Fatal(err)
+	}
+	mail := filepath.Join(root, "mail")
+	if err := os.MkdirAll(filepath.Join(mail, "corrupt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mail, "corrupt", "inbox.jsonl"), []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(mail, "unreadable", "inbox.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(mail, "emptydir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	before := snapshotTree(t, root)
+	listed, damaged, err := agents.Lister{}.List(context.Background(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(damaged) != 0 {
+		t.Fatalf("damaged = %v, want only registry damage", damaged)
+	}
+	after := snapshotTree(t, root)
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("listing changed state:\nbefore %v\nafter  %v", before, after)
+	}
+	byID := map[string]agents.Agent{}
+	for _, a := range listed {
+		byID[a.ID] = a
+	}
+	if a := byID["live"]; a.Unread == nil || *a.Unread != 1 || a.LastMessage == nil {
+		t.Errorf("live = %+v, want unread 1 and a last message", a)
+	}
+	if a := byID["nomail"]; a.Unread == nil || *a.Unread != 0 || a.LastMessage != nil {
+		t.Errorf("nomail = %+v, want unread 0 and no last message", a)
+	}
+	if a := byID["emptydir"]; a.Unread == nil || *a.Unread != 0 || a.LastMessage != nil {
+		t.Errorf("emptydir = %+v, want unread 0 and no last message", a)
+	}
+	for _, id := range []string{"corrupt", "unreadable"} {
+		if a := byID[id]; a.Unread != nil || a.LastMessage != nil {
+			t.Errorf("%s = %+v, want damaged mailbox fields absent", id, a)
+		}
+	}
+}
+
+func TestListDoesNotWaitOnAHeldMailboxLock(t *testing.T) {
+	st := hermetic(t)
+	root := os.Getenv("RECADO_STATE_DIR")
+	for _, id := range []string{"locked", "free"} {
+		register(t, st, store.Agent{ID: id, Harness: "fake", PID: os.Getpid()})
+		env, err := envelope.New(addr.Local("manager"), addr.Local(id), "message", "hello "+id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append(id, env, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holder, err := os.OpenFile(filepath.Join(root, "mail", "locked", "inbox.jsonl"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Flock(int(holder.Fd()), syscall.LOCK_UN) }()
+
+	type result struct {
+		list []agents.Agent
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		listed, _, err := agents.Lister{}.List(context.Background(), "", false)
+		done <- result{listed, err}
+	}()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("listing waited on a held Mailbox lock")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	byID := map[string]agents.Agent{}
+	for _, a := range got.list {
+		byID[a.ID] = a
+	}
+	if a := byID["locked"]; a.Unread != nil || a.LastMessage != nil {
+		t.Errorf("locked = %+v, want no unread count or last message while its lock is held", a)
+	}
+	if a := byID["free"]; a.Unread == nil || *a.Unread != 1 || a.LastMessage == nil || a.LastMessage.Text != "hello free" {
+		t.Errorf("free = %+v, want its fields listed beside the locked Mailbox", a)
+	}
+}
+
+func TestListKeepsMailboxModesAndReadsReadOnlyMailboxes(t *testing.T) {
+	st := hermetic(t)
+	root := os.Getenv("RECADO_STATE_DIR")
+	for _, id := range []string{"live", "readonly"} {
+		register(t, st, store.Agent{ID: id, Harness: "fake", PID: os.Getpid()})
+		env, err := envelope.New(addr.Local("manager"), addr.Local(id), "message", "hello "+id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append(id, env, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	modes := map[string]os.FileMode{
+		filepath.Join(root, "mail"):                            0o750,
+		filepath.Join(root, "mail", "live"):                    0o750,
+		filepath.Join(root, "mail", "live", "inbox.jsonl"):     0o640,
+		filepath.Join(root, "mail", "readonly"):                0o750,
+		filepath.Join(root, "mail", "readonly", "inbox.jsonl"): 0o400,
+	}
+	for path, mode := range modes {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := list(t, agents.Lister{}, "", false)
+	for _, id := range []string{"live", "readonly"} {
+		a := listed[id]
+		if a.Unread == nil || *a.Unread != 1 || a.LastMessage == nil || a.LastMessage.Text != "hello "+id {
+			t.Errorf("%s = %+v, want its fields read from a readable Mailbox", id, a)
+		}
+	}
+	for path, want := range modes {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %o, want %o left unchanged by the listing", path, got, want)
+		}
+	}
+}
+
+func TestListWith3000MessagesFitsTheRefreshBudget(t *testing.T) {
+	st := hermetic(t)
+	root := os.Getenv("RECADO_STATE_DIR")
+	register(t, st, store.Agent{ID: "live", Harness: "fake", PID: os.Getpid()})
+	dir := filepath.Join(root, "mail", "live")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var inbox strings.Builder
+	for i := 0; i < 3000; i++ {
+		env, err := envelope.New(addr.Local("manager"), addr.Local("live"), "message", fmt.Sprintf("message %d", i), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, err := env.Line()
+		if err != nil {
+			t.Fatal(err)
+		}
+		inbox.Write(line)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "inbox.jsonl"), []byte(inbox.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var elapsed []time.Duration
+	var lastList []agents.Agent
+	for i := 0; i < 5; i++ {
+		start := time.Now()
+		listed, _, err := agents.Lister{}.List(context.Background(), "", false)
+		elapsed = append(elapsed, time.Since(start))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listed) != 1 {
+			t.Fatalf("listed = %+v, want one agent", listed)
+		}
+		lastList = listed
+	}
+	t.Logf("listing one 3000-message mailbox: runs=%v", elapsed)
+	if got := lastList[0]; got.Unread == nil || *got.Unread != 3000 || got.LastMessage == nil || got.LastMessage.Text != "message 2999" {
+		t.Errorf("live = %+v, want all 3000 unread and the last message", got)
+	}
+	sorted := append([]time.Duration(nil), elapsed...)
+	for i := range sorted {
+		for j := i + 1; j < len(sorted); j++ {
+			if sorted[j] < sorted[i] {
+				sorted[i], sorted[j] = sorted[j], sorted[i]
+			}
+		}
+	}
+	median := sorted[len(sorted)/2]
+	if median > 50*time.Millisecond {
+		t.Errorf("median listing time = %s, want at most 50ms", median)
 	}
 }
 

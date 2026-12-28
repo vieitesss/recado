@@ -289,9 +289,84 @@ func oneLine(s string) string {
 	}, s)
 }
 
-// Render is how a message appears in the recipient's timeline. short is the
-// message's short id in the recipient's mailbox.
+// Render is how a message appears in the recipient's timeline, at now.
+// short is the message's short id in the recipient's mailbox.
+func RenderAt(e Envelope, short string, now time.Time) string {
+	return render(e, short, lateNote(e.TS, now))
+}
+
+// Render is RenderAt with the current time.
 func Render(e Envelope, short string) string {
+	return RenderAt(e, short, time.Now())
+}
+
+// Carries reports whether prompt contains e rendered with short, with or
+// without the late note: a message is rendered when handed over and matched
+// when the prompt carrying it starts a turn, so its age can change between the
+// two. Only a whole rendered message counts, as for a plain re-render.
+func Carries(prompt string, e Envelope, short string) bool {
+	before, after := renderParts(e, short)
+	for {
+		i := strings.Index(prompt, before)
+		if i < 0 {
+			return false
+		}
+		rest := prompt[i+len(before):]
+		if strings.HasPrefix(rest, after) {
+			return true
+		}
+		if n := lateNoteLen(rest); n > 0 && strings.HasPrefix(rest[n:], after) {
+			return true
+		}
+		prompt = prompt[i+1:]
+	}
+}
+
+// lateNote is the note RenderAt adds to the first line of a message handed
+// over more than an hour after it was sent. A zero or future timestamp adds
+// nothing: the sender's clock may be wrong.
+func lateNote(ts, now time.Time) string {
+	if ts.IsZero() || now.Sub(ts) <= time.Hour {
+		return ""
+	}
+	age := now.Sub(ts)
+	n, unit := int64(age/time.Hour), "hour"
+	if age >= 48*time.Hour {
+		n, unit = int64(age/(24*time.Hour)), "day"
+	}
+	if n != 1 {
+		unit += "s"
+	}
+	return fmt.Sprintf(" · sent %d %s ago", n, unit)
+}
+
+// lateNoteLen returns the length of a late note at the start of s, or 0.
+func lateNoteLen(s string) int {
+	const prefix = " · sent "
+	if !strings.HasPrefix(s, prefix) {
+		return 0
+	}
+	i := len(prefix)
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == len(prefix) {
+		return 0
+	}
+	for _, suffix := range []string{" hour ago", " hours ago", " day ago", " days ago"} {
+		if strings.HasPrefix(s[i:], suffix) {
+			return i + len(suffix)
+		}
+	}
+	return 0
+}
+
+func render(e Envelope, short, note string) string {
+	before, after := renderParts(e, short)
+	return before + note + after
+}
+
+func renderParts(e Envelope, short string) (before, after string) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[recado] from %s · %s", e.From.Display(), e.Kind)
 	if len(e.Meta) > 0 {
@@ -305,6 +380,8 @@ func Render(e Envelope, short string) string {
 			fmt.Fprintf(&b, " %s=%s", k, e.Meta[k])
 		}
 	}
+	before = b.String()
+	b.Reset()
 	fmt.Fprintf(&b, " (id %s)", short)
 	if e.Body != "" {
 		b.WriteString("\n")
@@ -317,7 +394,7 @@ func Render(e Envelope, short string) string {
 	if e.Kind == KindQuestion {
 		fmt.Fprintf(&b, "\nreply with: recado reply %s \"…\"", short)
 	}
-	return b.String()
+	return before, b.String()
 }
 
 func copyMeta(m map[string]string) map[string]string {
