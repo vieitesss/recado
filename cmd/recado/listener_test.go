@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	osExec "os/exec"
@@ -962,5 +965,296 @@ func TestPeerListenerStartsNothingWhenNotWanted(t *testing.T) {
 				t.Fatalf("peer-listener state dir exists after nothing should start: %v", err)
 			}
 		})
+	}
+}
+
+// stallBody opens a TLS connection, sends the headers and only half of a
+// valid message body, and leaves the connection open.
+func (b *listenerBed) stallBody(from, to *listenerNode, toAgent, body string) net.Conn {
+	b.t.Helper()
+	env, err := envelope.New(addr.Local("sender-agent"), addr.Local(toAgent), envelope.KindMessage, body, nil)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	wire := env
+	wire.From = addr.Address{Machine: from.id, Agent: env.From.Agent, Upstream: true}
+	wire.To = addr.Address{Machine: to.id, Agent: env.To.Agent, Upstream: true}
+	data, err := json.Marshal(wire)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	conn, err := tls.Dial("tcp", to.listen, &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		MaxVersion:         tls.VersionTLS13,
+		Certificates:       []tls.Certificate{from.key.Certificate()},
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Cleanup(func() { _ = conn.Close() })
+	head := fmt.Sprintf("POST /v1/messages HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", to.listen, len(data))
+	if _, err := io.WriteString(conn, head); err != nil {
+		b.t.Fatal(err)
+	}
+	half := len(data) / 2
+	if half < 1 {
+		half = 1
+	}
+	if _, err := conn.Write(data[:half]); err != nil {
+		b.t.Fatal(err)
+	}
+	return conn
+}
+
+func TestPeerListenerDeliversWhileAnotherPeerStallsMidBody(t *testing.T) {
+	receiver := newListenerNode(t, "receiver", "receiver1111", listenerLoopbackAddr(t))
+	sender := newListenerNode(t, "sender", "sender1111", listenerLoopbackAddr(t))
+	receiver.pin(sender)
+	sender.pin(receiver)
+	bed := newListenerBed(t, receiver)
+	bed.register("worker", os.Getpid())
+	proc := bed.startListener(bed.bin)
+	bed.waitRunning(proc)
+	bed.waitListening(receiver.listen)
+
+	stalled := bed.stallBody(sender, receiver, "worker", "stalled body")
+	defer stalled.Close()
+	time.Sleep(300 * time.Millisecond)
+
+	res := bed.send(sender, receiver, "worker", "delivered while another stalls", 5*time.Second)
+	if res.Outcome != peer.Stored {
+		t.Fatalf("Send while another Peer stalls = %+v, want Stored", res)
+	}
+	msgs, err := bed.st.Messages("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].Envelope.Body != "delivered while another stalls" {
+		t.Fatalf("worker mailbox = %+v, want the delivered message", msgs)
+	}
+}
+
+func TestSetupReplacesPeerListenerDuringStalledBody(t *testing.T) {
+	receiver := newListenerNode(t, "receiver", "receiver1111", listenerLoopbackAddr(t))
+	sender := newListenerNode(t, "sender", "sender1111", listenerLoopbackAddr(t))
+	receiver.pin(sender)
+	sender.pin(receiver)
+	bed := newListenerBed(t, receiver)
+	bed.register("worker", os.Getpid())
+	bed.stopRecordedListener()
+	oldBin := bed.copyBinary("old")
+	newBin := bed.copyBinary("new")
+	old := bed.startListener(oldBin)
+	oldPid := bed.waitRunning(old)
+	bed.waitListening(receiver.listen)
+
+	stalled := bed.stallBody(sender, receiver, "worker", "stalled during setup")
+	defer stalled.Close()
+	time.Sleep(300 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	setup := osExec.CommandContext(ctx, newBin, "skill", "setup")
+	setup.Env = bed.env
+	out, err := setup.CombinedOutput()
+	if err != nil {
+		t.Fatalf("setup during a stalled request: %v: %s", err, out)
+	}
+	want := fmt.Sprintf("%-20s replaced\n", "Peer listener")
+	if !strings.Contains(string(out), want) {
+		t.Errorf("setup output lacks %q:\n%s", want, out)
+	}
+	waitListenerFor(t, "the listener to be replaced", func() bool {
+		pid := recordedPID(receiver.lockPath())
+		return pid > 1 && pid != oldPid
+	})
+	newPid := recordedPID(receiver.lockPath())
+	if got := commandLine(newPid); got != newBin+" peer-listener" && got != resolvedPath(newBin)+" peer-listener" {
+		t.Fatalf("new peer listener runs %q, want %s peer-listener", got, newBin)
+	}
+	bed.waitListening(receiver.listen)
+	waitForPIDGone(t, oldPid)
+	res := bed.send(sender, receiver, "worker", "after replacement", listenerWait)
+	if res.Outcome != peer.Stored {
+		t.Fatalf("Send after replacement = %+v, want Stored", res)
+	}
+}
+
+func writeListenerMachinesFile(t *testing.T, node *listenerNode, data []byte) {
+	t.Helper()
+	tmp := node.machinesPath + ".test-tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, node.machinesPath); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func logHas(path, part string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && strings.Contains(string(data), part)
+}
+
+func TestPeerListenerKeepsServingThroughBrokenMachinesAndRecovers(t *testing.T) {
+	receiver := newListenerNode(t, "receiver", "receiver1111", listenerLoopbackAddr(t))
+	sender := newListenerNode(t, "sender", "sender1111", listenerLoopbackAddr(t))
+	receiver.pin(sender)
+	sender.pin(receiver)
+	bed := newListenerBed(t, receiver)
+	bed.register("worker", os.Getpid())
+	valid, err := os.ReadFile(receiver.machinesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc := bed.startListener(bed.bin)
+	pid := bed.waitRunning(proc)
+	bed.waitListening(receiver.listen)
+
+	writeListenerMachinesFile(t, receiver, []byte("[self\n"))
+	waitListenerFor(t, "the listener to log the broken machines.toml", func() bool {
+		return proc.exited() || logHas(receiver.logPath(), "cannot read machines")
+	})
+	if proc.exited() {
+		t.Fatalf("the listener ended on a broken machines.toml: %s", proc.out.String())
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if proc.exited() {
+		t.Fatalf("the listener ended while machines.toml was broken: %s", proc.out.String())
+	}
+	data, err := os.ReadFile(receiver.logPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "cannot read machines"); n != 1 {
+		t.Fatalf("read failure logged %d times while still broken, want once:\n%s", n, data)
+	}
+	conn, err := net.DialTimeout("tcp", receiver.listen, 200*time.Millisecond)
+	if err != nil {
+		t.Fatalf("the listener closed its port while machines.toml was broken: %v", err)
+	}
+	_ = conn.Close()
+
+	writeListenerMachinesFile(t, receiver, valid)
+	bed.waitLog("can read machines again")
+	bed.waitListening(receiver.listen)
+	if got := recordedPID(receiver.lockPath()); got != pid {
+		t.Fatalf("recorded listener PID = %d, want the same %d", got, pid)
+	}
+	res := bed.send(sender, receiver, "worker", "after repair", listenerWait)
+	if res.Outcome != peer.Stored {
+		t.Fatalf("Send after repair = %+v, want Stored", res)
+	}
+
+	writeListenerMachinesFile(t, receiver, []byte("[self\n"))
+	waitListenerFor(t, "the listener to log the second read failure", func() bool {
+		data, _ := os.ReadFile(receiver.logPath())
+		return strings.Count(string(data), "cannot read machines") >= 2
+	})
+}
+
+func TestPeerListenerStartsWithBrokenMachinesAndRecovers(t *testing.T) {
+	receiver := newListenerNode(t, "receiver", "receiver1111", listenerLoopbackAddr(t))
+	sender := newListenerNode(t, "sender", "sender1111", listenerLoopbackAddr(t))
+	receiver.pin(sender)
+	sender.pin(receiver)
+	bed := newListenerBed(t, receiver)
+	bed.register("worker", os.Getpid())
+	valid, err := os.ReadFile(receiver.machinesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeListenerMachinesFile(t, receiver, []byte("[self\n"))
+	proc := bed.startListener(bed.bin)
+	waitListenerFor(t, "the listener to log the broken machines.toml", func() bool {
+		return proc.exited() || logHas(receiver.logPath(), "cannot read machines")
+	})
+	if proc.exited() {
+		t.Fatalf("the listener ended on a broken machines.toml: %s", proc.out.String())
+	}
+	pid := bed.waitRunning(proc)
+	if conn, err := net.DialTimeout("tcp", receiver.listen, 200*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Fatal("the listener opened its port with an unreadable machines.toml")
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if proc.exited() {
+		t.Fatalf("the listener ended while starting with broken machines.toml: %s", proc.out.String())
+	}
+	data, err := os.ReadFile(receiver.logPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "cannot read machines"); n != 1 {
+		t.Fatalf("startup read failure logged %d times, want once:\n%s", n, data)
+	}
+
+	writeListenerMachinesFile(t, receiver, valid)
+	bed.waitLog("can read machines again")
+	bed.waitListening(receiver.listen)
+	if got := recordedPID(receiver.lockPath()); got != pid {
+		t.Fatalf("recorded listener PID = %d, want the same %d", got, pid)
+	}
+	res := bed.send(sender, receiver, "worker", "after repair at start", listenerWait)
+	if res.Outcome != peer.Stored {
+		t.Fatalf("Send after repair = %+v, want Stored", res)
+	}
+}
+
+func TestSessionStartBesideRunningPeerListenerStartsNothing(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	content := fmt.Sprintf("[self]\nid = \"local1111\"\nlisten = %q\n\n[peers.rpi]\nid = \"rpi1111\"\naddress = %q\nkey = %q\n",
+		"127.0.0.1:29998", "127.0.0.1:29997", "sha256:"+strings.Repeat("a", 64))
+	if err := os.MkdirAll(filepath.Dir(a.Machines.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.Machines.Path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.Root, "peer-listener")
+	if err := os.MkdirAll(dir, store.DirMode); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := store.LockFile(filepath.Join(dir, "listener.lock"), os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Unlock(lock)
+	calls := 0
+	a.startListener = func() error {
+		calls++
+		return nil
+	}
+	t.Setenv("RECADO_ADDR", "manager")
+	t.Setenv("RECADO_PID", strconv.Itoa(os.Getpid()))
+	mustExec(t, a, "", "hook", "fake", "session-start")
+	if calls != 0 {
+		t.Errorf("startListener called %d times beside a running listener, want 0", calls)
+	}
+}
+
+func TestPeerListenerLogsErrorThatEndsIt(t *testing.T) {
+	node := newListenerNode(t, "local", "local1111", listenerLoopbackAddr(t))
+	other := newListenerNode(t, "other", "other1111", listenerLoopbackAddr(t))
+	node.pin(other)
+	bed := newListenerBed(t, node)
+	bed.register("worker", os.Getpid())
+	if err := os.MkdirAll(node.listenerDir(), store.DirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(node.lockPath(), store.DirMode); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := osExec.CommandContext(ctx, bed.bin, "peer-listener")
+	cmd.Env = bed.env
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("peer-listener succeeded with a lock path that is a directory: %s", out)
+	}
+	if !logHas(node.logPath(), "error:") {
+		data, err := os.ReadFile(node.logPath())
+		t.Fatalf("listener log lacks the fatal error (%v): %q", err, data)
 	}
 }
