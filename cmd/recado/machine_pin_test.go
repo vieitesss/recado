@@ -114,7 +114,7 @@ func setMachineKind(f *pinFixture, name, script string) {
 }
 
 func hasControlChar(s string) bool {
-	return strings.IndexFunc(s, unicode.IsControl) >= 0
+	return strings.IndexFunc(s, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }) >= 0
 }
 
 func installSabotageKind(t *testing.T, f *pinFixture, appendTOML string) {

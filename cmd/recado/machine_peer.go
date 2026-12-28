@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/vieitesss/recado/internal/machine"
@@ -76,19 +77,56 @@ func peerTableHeader(name string) string {
 	return "[peers." + name + "]"
 }
 
+// terminalText makes text from elsewhere safe to print on a terminal.
+func terminalText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+type sanitizedError struct{ err error }
+
+func (e sanitizedError) Error() string { return terminalText(e.err.Error()) }
+func (e sanitizedError) Unwrap() error { return e.err }
+
 func notPeer(w io.Writer, name, reason string) error {
-	reason = strings.Join(strings.Fields(reason), " ")
+	reason = strings.Join(strings.Fields(terminalText(reason)), " ")
 	_, err := fmt.Fprintf(w, "machine %q is not a Peer: %s\n", name, reason)
 	return err
 }
 
-func writePeerSummary(w io.Writer, name string, remoteID remote.PeerIdentity, pinnedKey, remoteName, localID, localListen, localFP string) {
-	line := fmt.Sprintf("machine %s: id %s, address %s, fingerprint %s", name, remoteID.ID, remoteID.Listen, remoteID.Fingerprint)
-	if pinnedKey != "" && pinnedKey != remoteID.Fingerprint {
+func peerLine(label, id, address, fingerprint, pinnedKey string) string {
+	line := fmt.Sprintf("machine %s: id %s, address %s, fingerprint %s", label, id, address, fingerprint)
+	if pinnedKey != "" && pinnedKey != fingerprint {
 		line += fmt.Sprintf(" (differs from pinned %s)", pinnedKey)
 	}
-	fmt.Fprintln(w, line)
-	fmt.Fprintf(w, "machine %s: id %s, address %s, fingerprint %s\n", remoteName, localID, localListen, localFP)
+	return line
+}
+
+func writePeerSummary(w io.Writer, name string, remoteID remote.PeerIdentity, pinnedKey, remoteName, localID, localListen, localFP, localPinnedKey string) {
+	fmt.Fprintln(w, peerLine(name, remoteID.ID, remoteID.Listen, remoteID.Fingerprint, pinnedKey))
+	fmt.Fprintln(w, peerLine(remoteName, localID, localListen, localFP, localPinnedKey))
+}
+
+func pinnedForID(identity remote.PeerIdentity, id string) *machine.Peer {
+	for i := range identity.Pinned {
+		if identity.Pinned[i].ID == id {
+			p := identity.Pinned[i]
+			return &p
+		}
+	}
+	return nil
+}
+
+func undoPeerAdvice(remoteName, name string, previous *machine.Peer) string {
+	if previous != nil {
+		return fmt.Sprintf("to undo, restore %s on machine %q to address %q and key %q in machines.toml",
+			peerTableHeader(remoteName), name, previous.Address, previous.Key)
+	}
+	return fmt.Sprintf("to undo, remove that table from machines.toml on machine %q", name)
 }
 
 func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind, target, as string) error {
@@ -100,16 +138,36 @@ func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind,
 	if localListen == "" {
 		return notPeer(errW, name, "this machine has no [self] listen address")
 	}
-	client := remote.Client{Machines: r}
+	client := remote.Client{Machines: r, IdentifyTimeout: a.peerTimeout}
 	remoteID, err := client.PeerIdentity(name)
 	if err != nil {
-		if errors.Is(err, remote.ErrRemoteUsage) {
+		if errors.Is(err, remote.ErrPeerTooOld) {
 			return notPeer(errW, name, fmt.Sprintf("the recado on machine %q is too old to answer; update it there", name))
 		}
 		return notPeer(errW, name, err.Error())
 	}
 	if remoteID.Listen == "" {
 		return notPeer(errW, name, fmt.Sprintf("machine %q has no [self] listen address", name))
+	}
+	candidate, err := machine.ValidatePeer(machine.Peer{
+		Name: name, ID: remoteID.ID, Address: remoteID.Listen, Key: remoteID.Fingerprint,
+	})
+	if err != nil {
+		return notPeer(errW, name, err.Error())
+	}
+	if err := r.CheckPeerConflicts(candidate); err != nil {
+		return err
+	}
+	remoteID.Listen = candidate.Address
+	terminal := a.stdinIsTerminal(cmd.InOrStdin())
+	remoteName, nameErr := a.localPeerName(as)
+	if nameErr != nil && terminal {
+		return nameErr
+	}
+	if nameErr != nil {
+		replay := fmt.Sprintf("recado machine add --as NAME %s %s %s", name, kind, target)
+		_, err := fmt.Fprintf(errW, "not pinned: stdin is not a terminal; run %q in a terminal to pin\n", replay)
+		return err
 	}
 	localID, err := r.SelfID()
 	if err != nil {
@@ -120,10 +178,6 @@ func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind,
 		return err
 	}
 	localFP := localKey.Fingerprint()
-	remoteName, err := a.localPeerName(as)
-	if err != nil {
-		return err
-	}
 	existing, lerr := r.LookupPeer(name)
 	if lerr != nil && !errors.Is(lerr, machine.ErrUnknownPeer) {
 		return lerr
@@ -132,8 +186,13 @@ func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind,
 	if lerr == nil {
 		pinnedKey = existing.Key
 	}
-	writePeerSummary(errW, name, remoteID, pinnedKey, remoteName, localID, localListen, localFP)
-	if !a.stdinIsTerminal(cmd.InOrStdin()) {
+	previous := pinnedForID(remoteID, localID)
+	localPinnedKey := ""
+	if previous != nil {
+		localPinnedKey = previous.Key
+	}
+	writePeerSummary(errW, name, remoteID, pinnedKey, remoteName, localID, localListen, localFP, localPinnedKey)
+	if !terminal {
 		replay := fmt.Sprintf("recado machine add %s %s %s", name, kind, target)
 		if as != "" {
 			replay = fmt.Sprintf("recado machine add --as %s %s %s %s", as, name, kind, target)
@@ -151,11 +210,11 @@ func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind,
 		return err
 	}
 	if err := client.PinPeer(name, machine.Peer{Name: remoteName, ID: localID, Address: localListen, Key: localFP}); err != nil {
-		return err
+		return sanitizedError{err}
 	}
-	if err := r.SetPeer(machine.Peer{Name: name, ID: remoteID.ID, Address: remoteID.Listen, Key: remoteID.Fingerprint}); err != nil {
-		return fmt.Errorf("wrote %s on machine %q with id %q, address %q, key %q, but pinning machine %q here failed: %w; to undo, remove that table from machines.toml on machine %q",
-			peerTableHeader(remoteName), name, localID, localListen, localFP, name, err, name)
+	if err := r.SetPeer(candidate); err != nil {
+		return fmt.Errorf("wrote %s on machine %q with id %q, address %q, key %q, but pinning machine %q here failed: %w; %s",
+			peerTableHeader(remoteName), name, localID, localListen, localFP, name, err, undoPeerAdvice(remoteName, name, previous))
 	}
 	return nil
 }
@@ -168,11 +227,14 @@ func (a *app) newMachineIdentifyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			id, err := r.SelfID()
+			listen, err := r.SelfListen()
 			if err != nil {
 				return err
 			}
-			listen, err := r.SelfListen()
+			if listen == "" {
+				return printJSON(cmd.OutOrStdout(), remote.PeerIdentity{})
+			}
+			id, err := r.SelfID()
 			if err != nil {
 				return err
 			}
@@ -180,8 +242,12 @@ func (a *app) newMachineIdentifyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			pinned, err := r.ListPeers()
+			if err != nil {
+				return err
+			}
 			return printJSON(cmd.OutOrStdout(), remote.PeerIdentity{
-				ID: id, Listen: listen, Fingerprint: key.Fingerprint(),
+				ID: id, Listen: listen, Fingerprint: key.Fingerprint(), Pinned: pinned,
 			})
 		}),
 	}
