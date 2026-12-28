@@ -104,6 +104,13 @@ type app struct {
 
 func newApp() *app { return &app{Harnesses: harness.Default()} }
 
+func (a *app) nowTime() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
+}
+
 func newRootCmd(a *app) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "recado",
@@ -241,7 +248,9 @@ func (a *app) service() (*deliver.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return relay.New(st, a.Harnesses, r).Delivery, nil
+	svc := relay.New(st, a.Harnesses, r).Delivery
+	svc.Now = a.now
+	return svc, nil
 }
 
 func (a *app) caller() caller.Resolver {
@@ -402,12 +411,12 @@ type message struct {
 	Envelope envelope.Envelope `json:"envelope"`
 }
 
-func viewMessage(msg store.Message) message {
+func viewMessage(msg store.Message, now time.Time) message {
 	return message{
 		ID:       msg.Envelope.ID,
 		Short:    msg.Short,
 		State:    string(msg.State),
-		Text:     envelope.Render(msg.Envelope, msg.Short),
+		Text:     envelope.RenderAt(msg.Envelope, msg.Short, now),
 		Envelope: msg.Envelope,
 	}
 }

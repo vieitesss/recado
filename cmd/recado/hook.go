@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -104,7 +105,9 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 	if err != nil {
 		return err
 	}
-	err = svc.Hook(reg, plan, cmd.OutOrStdout(), jsonFlag(cmd), printDrained)
+	err = svc.Hook(reg, plan, cmd.OutOrStdout(), jsonFlag(cmd), func(w io.Writer, pushed, stored []store.Message, json bool) error {
+		return printDrainedAt(w, pushed, stored, json, a.nowTime())
+	})
 	var unknown deliver.UnknownHookEvent
 	if errors.As(err, &unknown) {
 		return usage(deliver.UnknownHookEvent(req.Event))
@@ -132,9 +135,13 @@ func (a *app) hookAgent(h harness.Harness, fallback string) (string, error) {
 }
 
 func printDrained(w io.Writer, pushed, stored []store.Message, json bool) error {
+	return printDrainedAt(w, pushed, stored, json, time.Now())
+}
+
+func printDrainedAt(w io.Writer, pushed, stored []store.Message, json bool, now time.Time) error {
 	messages := make([]message, len(stored))
 	for i, msg := range stored {
-		messages[i] = viewMessage(msg)
+		messages[i] = viewMessage(msg, now)
 	}
 	if json {
 		shorts := make([]string, len(pushed))

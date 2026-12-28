@@ -59,8 +59,9 @@ of recado's delivery path: recovery and debugging, never the normal path.
 				return err
 			}
 			var out []message
+			now := a.nowTime()
 			for _, msg := range msgs {
-				view := viewMessage(msg)
+				view := viewMessage(msg, now)
 				out = append(out, view)
 			}
 
@@ -97,7 +98,7 @@ short id send printed belongs to the recipient's mailbox.`,
 			if err != nil {
 				return err
 			}
-			view := viewMessage(msg)
+			view := viewMessage(msg, a.nowTime())
 			if jsonFlag(cmd) {
 				return printJSON(cmd.OutOrStdout(), struct {
 					ID      string `json:"id"`

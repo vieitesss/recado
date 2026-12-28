@@ -63,7 +63,11 @@ func adapterStopOutput(t *testing.T, h harness.Harness, req harness.HookRequest,
 			t.Fatal(err)
 		}
 	}
-	svc := &Service{Store: st, Harnesses: harness.Set{h}}
+	ts, err := time.Parse(time.RFC3339Nano, "2026-01-02T03:04:05.000Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{Store: st, Harnesses: harness.Set{h}, Now: func() time.Time { return ts }}
 	var out bytes.Buffer
 	if err := svc.Hook(agent, plan, &out, jsonOut, writeStored); err != nil {
 		t.Fatal(err)
@@ -116,6 +120,44 @@ func TestAdapterStopOutputGolden(t *testing.T) {
 				t.Errorf("empty Stop = %q, want %q", got, tc.wantEmpty)
 			}
 		})
+	}
+}
+
+func TestAdapterStopNotesALateMessage(t *testing.T) {
+	h := harness.Harness(&harness.Claude{Home: t.TempDir()})
+	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := harness.HookRequest{Event: "turn-end", Hold: true, Input: strings.NewReader(`{"session_id":"abcd1234"}`)}
+	plan, err := h.(harness.Hooks).PrepareHook(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := store.Agent{ID: "abcd1234", Harness: h.Name(), PID: os.Getpid()}
+	if plan.Process > 0 {
+		agent.PID = plan.Process
+	}
+	if err := st.Register(agent); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetState(agent.ID, store.AgentBusy); err != nil {
+		t.Fatal(err)
+	}
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	env := goldenStopEnvelope(t, agent.ID)
+	env.TS = sent
+	if _, err := st.Append(agent.ID, env, false); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{Store: st, Harnesses: harness.Set{h}, Now: func() time.Time { return sent.Add(3 * 24 * time.Hour) }}
+	var out bytes.Buffer
+	if err := svc.Hook(agent, plan, &out, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"decision":"block","reason":"[recado] from asker · message · sent 3 days ago (id 5fav)\nplease look"}` + "\n"
+	if got := out.String(); got != want {
+		t.Errorf("Stop = %q, want %q", got, want)
 	}
 }
 

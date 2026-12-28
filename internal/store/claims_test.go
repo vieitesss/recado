@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/envelope"
 )
@@ -188,6 +189,112 @@ func TestReconcileQueuedReadsOnlyWhatThePromptCarries(t *testing.T) {
 	}
 	if len(stored) != 1 || stored[0].Envelope.ID != ulidB {
 		t.Fatalf("stored after reconcile = %+v, want only %s", stored, ulidB)
+	}
+}
+
+func TestReconcileQueuedMatchesLateNoteAcrossTime(t *testing.T) {
+	base := time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		delivered time.Time
+		matched   time.Time
+	}{
+		{"rendered at 59 minutes, matched at 61", base.Add(59 * time.Minute), base.Add(61 * time.Minute)},
+		{"rendered at 1 hour, matched at 2 hours", base.Add(time.Hour), base.Add(2 * time.Hour)},
+		{"rendered at 61 minutes, matched at 2 hours", base.Add(61 * time.Minute), base.Add(2 * time.Hour)},
+		{"rendered at 3 days, matched at 4 days", base.Add(3 * 24 * time.Hour), base.Add(4 * 24 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := open(t)
+			env := message(ulidA, "hi")
+			env.TS = base
+			if err := appendTo(s, "sub-1", env); err != nil {
+				t.Fatal(err)
+			}
+			claimed, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(claimed) != 1 {
+				t.Fatalf("claimed = %d messages, want 1", len(claimed))
+			}
+			prompt := "turn:\n" + envelope.RenderAt(claimed[0].Envelope, claimed[0].Short, tc.delivered) + "\nend"
+			if strings.Contains(prompt, envelope.RenderAt(claimed[0].Envelope, claimed[0].Short, tc.matched)) {
+				t.Fatal("test premise: a plain re-render at match time is contained in the prompt")
+			}
+			if err := s.ReconcileQueued("sub-1", prompt); err != nil {
+				t.Fatal(err)
+			}
+			msgs, err := s.Messages("sub-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(msgs) != 1 || msgs[0].State != StateRead {
+				t.Fatalf("messages = %+v, want the delivered message read", msgs)
+			}
+		})
+	}
+}
+
+func TestReconcileQueuedReadsTwoMessagesWithTheSameStartWhenTheSecondIsLate(t *testing.T) {
+	s, _ := open(t)
+	base := time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, env := range []envelope.Envelope{message(ulidA, "first"), message(ulidB, "second")} {
+		env.TS = base
+		if err := appendTo(s, "sub-1", env); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claimed, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 2 {
+		t.Fatalf("claimed = %d messages, want 2", len(claimed))
+	}
+	prompt := "turn:\n" +
+		envelope.RenderAt(claimed[0].Envelope, claimed[0].Short, base.Add(59*time.Minute)) +
+		"\n\n" +
+		envelope.RenderAt(claimed[1].Envelope, claimed[1].Short, base.Add(2*time.Hour)) +
+		"\nend"
+	if err := s.ReconcileQueued("sub-1", prompt); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || msgs[0].State != StateRead || msgs[1].State != StateRead {
+		t.Fatalf("messages = %+v, want both delivered messages read", msgs)
+	}
+}
+
+func TestReconcileQueuedDoesNotReadAMessageQuotedInAnotherBody(t *testing.T) {
+	s, _ := open(t)
+	quoted := message(ulidA, "secret")
+	holder := message(ulidB, "quote: [recado] from asker · message (id 5v6t7)")
+	for _, env := range []envelope.Envelope{quoted, holder} {
+		if err := appendTo(s, "sub-1", env); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claimed, err := s.Mailbox("sub-1", MailboxOptions{StoredOnly: true, Claim: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 2 {
+		t.Fatalf("claimed = %d messages, want 2", len(claimed))
+	}
+	prompt := "turn:\n" + envelope.RenderAt(claimed[1].Envelope, claimed[1].Short, time.Now()) + "\nend"
+	if err := s.ReconcileQueued("sub-1", prompt); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgs[0].State != StateStored || msgs[1].State != StateRead {
+		t.Fatalf("states = %q, %q; want the quoted message stored and the holder read", msgs[0].State, msgs[1].State)
 	}
 }
 

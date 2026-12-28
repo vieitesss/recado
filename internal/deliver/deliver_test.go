@@ -610,8 +610,11 @@ func TestTurnStartWaitsForInFlightDelivery(t *testing.T) {
 func TestDeliverRendersTheMessageForTheRecipient(t *testing.T) {
 	f := setup(t, false)
 	f.register(t, "worker", os.Getpid(), store.AgentIdle)
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	f.svc.Now = func() time.Time { return sent.Add(time.Hour) }
 	env := f.env(t, "asker", "worker", envelope.KindQuestion, "which branch?", map[string]string{"item": "login"})
 	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+	env.TS = sent
 	if _, err := f.svc.Send(env, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -624,6 +627,27 @@ func TestDeliverRendersTheMessageForTheRecipient(t *testing.T) {
 		"reply with: recado reply v6t7 \"…\""
 	if len(texts) != 1 || texts[0] != want {
 		t.Fatalf("harness got %q, want the message rendered with the recipient's short id:\n%s", texts, want)
+	}
+}
+
+func TestDeliverNotesALateMessagePushedToTheHarness(t *testing.T) {
+	f := setup(t, false)
+	f.register(t, "worker", os.Getpid(), store.AgentIdle)
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	f.svc.Now = func() time.Time { return sent.Add(3 * 24 * time.Hour) }
+	env := f.env(t, "asker", "worker", envelope.KindMessage, "hi", nil)
+	env.ID = "01JB7Q4W2Z6ZC9M1Z3X4Y5V6T7"
+	env.TS = sent
+	if _, err := f.svc.Send(env, nil); err != nil {
+		t.Fatal(err)
+	}
+	texts, err := f.fake.Texts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[recado] from asker · message · sent 3 days ago (id v6t7)\nhi"
+	if len(texts) != 1 || texts[0] != want {
+		t.Fatalf("harness got %q, want %q", texts, want)
 	}
 }
 
