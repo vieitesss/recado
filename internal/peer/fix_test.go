@@ -5,15 +5,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -405,6 +408,122 @@ func TestRepeatOnlyFromSameMachine(t *testing.T) {
 			t.Fatalf("mailbox = %+v, want the local message untouched", msgs)
 		}
 	})
+}
+
+func TestRepeatWithDamagedMailboxStillDecides(t *testing.T) {
+	damages := []struct {
+		name   string
+		damage func(t *testing.T, n *testNode)
+	}{
+		{
+			name: "receipts damaged",
+			damage: func(t *testing.T, n *testNode) {
+				t.Helper()
+				path := filepath.Join(filepath.Dir(n.st.MailboxPath("recv-1")), "receipts.jsonl")
+				if err := os.WriteFile(path, []byte("{corrupt\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "another inbox line damaged",
+			damage: func(t *testing.T, n *testNode) {
+				t.Helper()
+				f, err := os.OpenFile(n.st.MailboxPath("recv-1"), os.O_APPEND|os.O_WRONLY, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.WriteString("{corrupt-inbox-line\n"); err != nil {
+					f.Close()
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range damages {
+		setup := func(t *testing.T) (*testNode, *testNode, envelope.Envelope) {
+			t.Helper()
+			alpha, beta := newPair(t)
+			registerAgent(t, beta, "recv-1", "worker")
+			env := newEnvelope(t, "sender", "worker", "once")
+			if res := alpha.client().Send(context.Background(), mustPeer(t, alpha, beta), env); res.Outcome != Stored {
+				t.Fatalf("initial Send = %+v, want stored", res)
+			}
+			tc.damage(t, beta)
+			return alpha, beta, env
+		}
+		t.Run(tc.name+"/repeat", func(t *testing.T) {
+			alpha, beta, env := setup(t)
+			if res := alpha.client().Send(context.Background(), mustPeer(t, alpha, beta), env); res.Outcome != Stored {
+				t.Fatalf("repeat Send = %+v, want stored", res)
+			}
+		})
+		t.Run(tc.name+"/same id from another machine", func(t *testing.T) {
+			_, beta, env := setup(t)
+			other := newTestNode(t, "other", 0, 0)
+			pin(t, beta, other)
+			pin(t, other, beta)
+			collision := newEnvelope(t, "sender", "worker", "from other")
+			collision.ID = env.ID
+			res := other.client().Send(context.Background(), mustPeer(t, other, beta), collision)
+			if res.Outcome != Refused || res.Code != refusedInvalid ||
+				!strings.Contains(res.Reason, "already used by another message") {
+				t.Fatalf("same id from another machine = %+v, want refused invalid for a used id", res)
+			}
+		})
+	}
+}
+
+func TestRepeatOnLockedMailboxEndsWithRequestContext(t *testing.T) {
+	alpha, beta := newPair(t)
+	registerAgent(t, beta, "recv-1", "worker")
+	env := newEnvelope(t, "sender", "worker", "once")
+	if res := alpha.client().Send(context.Background(), mustPeer(t, alpha, beta), env); res.Outcome != Stored {
+		t.Fatalf("initial Send = %+v, want stored", res)
+	}
+	other := newEnvelope(t, "sender", "worker", "second")
+	if _, err := beta.st.Append("recv-1", other, false); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.OpenFile(beta.st.MailboxPath("recv-1"), os.O_RDWR|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}()
+
+	body, err := json.Marshal(wireEnvelope(env, alpha.id, beta.id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, messagePath, bytes.NewReader(body)).WithContext(ctx)
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{alpha.key.Certificate().Leaf}}
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		beta.httpSrv.Handler.ServeHTTP(rec, req)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler still waiting for the locked Mailbox after the request context ended")
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("answer = %d, want 503", rec.Code)
+	}
 }
 
 func TestAcknowledgeOnlyWhenStoredOnDisk(t *testing.T) {
