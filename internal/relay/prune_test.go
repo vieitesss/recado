@@ -120,13 +120,16 @@ func TestRelayWithOnlyPrunedSendersExitsBeforeItPulls(t *testing.T) {
 	}
 }
 
-// enrollIsLocking reports whether an Enroll is in flock, and so has the senders
-// file open.
+// enrollIsLocking reports whether an Enroll is waiting for the senders lock,
+// so it has the senders file open.
 func enrollIsLocking() bool {
 	stacks := make([]byte, 1<<20)
 	stacks = stacks[:runtime.Stack(stacks, true)]
 	for _, goroutine := range strings.Split(string(stacks), "\n\n") {
-		if strings.Contains(goroutine, "syscall.Flock(") && strings.Contains(goroutine, ".Relay.Enroll(") {
+		if !strings.Contains(goroutine, ".Relay.Enroll(") {
+			continue
+		}
+		if strings.Contains(goroutine, "syscall.Flock(") || strings.Contains(goroutine, "lockSendersWait(") {
 			return true
 		}
 	}
