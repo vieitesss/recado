@@ -3,26 +3,16 @@ package relay
 import (
 	"bytes"
 	"fmt"
-	"io"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	"github.com/vieitesss/recado/internal/store"
+	"github.com/vieitesss/recado/internal/logfile"
 )
 
-// A Machine's log takes at most maxLogSize on disk. An entry that does not fit
-// first trims it to its newest keptLogSize.
-const (
-	maxLogSize   = 1 << 20
-	keptLogSize  = maxLogSize / 2
-	maxEntrySize = 32 << 10
-	// What is kept of the stderr of one connection, its newest bytes.
-	maxStderrSize = 16 << 10
-)
+// What is kept of the stderr of one connection, its newest bytes.
+const maxStderrSize = 16 << 10
 
 // stderrDelay is how long what a connection printed may wait to be logged: one
 // that reaches a watermark meanwhile logs nothing.
@@ -132,59 +122,12 @@ var varying = regexp.MustCompile(`\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|[+
 
 // repeatKey is what two entries share when one repeats the other.
 func repeatKey(entry string) string {
-	return clip(varying.ReplaceAllString(entry, "…"))
+	return logfile.Clip(varying.ReplaceAllString(entry, "…"))
 }
 
-// clip shortens an entry over maxEntrySize to its two ends: the start says what
-// failed and the end why.
-func clip(entry string) string {
-	if len(entry) <= maxEntrySize {
-		return entry
-	}
-	const half = maxEntrySize/2 - 32
-	return entry[:half] + "\n[...]\n" + entry[len(entry)-half:]
-}
-
-// append writes entry at the end of the log, under its lock: a Relay that is
-// exiting may share it with its successor. It reports whether it wrote it. It
-// does not wait for the lock: the entry is dropped on purpose, so that a log
-// held by another process stops no delivery.
+// append writes entry at the end of the log, under its lock.
 func (l *relayLog) append(entry string) bool {
-	f, err := store.LockFile(l.path, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX|syscall.LOCK_NB)
-	if err != nil {
-		return false
-	}
-	defer store.Unlock(f)
-	entry = clip(entry)
-	size, err := trimLog(f, maxLogSize-int64(len(entry)))
-	if err != nil {
-		return false
-	}
-	_, err = f.WriteAt([]byte(entry), size)
-	return err == nil
-}
-
-// trimLog keeps f, when it is over limit, to its newest whole lines, and returns
-// its size. It rewrites the file in place, so trimming takes no space on disk.
-func trimLog(f *os.File, limit int64) (int64, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return 0, err
-	}
-	if info.Size() <= limit {
-		return info.Size(), nil
-	}
-	kept := make([]byte, keptLogSize)
-	if _, err := f.ReadAt(kept, info.Size()-keptLogSize); err != nil && err != io.EOF {
-		return 0, err
-	}
-	if i := bytes.IndexByte(kept, '\n'); i >= 0 && i < len(kept)-1 {
-		kept = kept[i+1:]
-	}
-	if _, err := f.WriteAt(kept, 0); err != nil {
-		return 0, err
-	}
-	return int64(len(kept)), f.Truncate(int64(len(kept)))
+	return logfile.Append(l.path, entry)
 }
 
 // tail keeps the newest maxStderrSize written to it. When it drops anything it
