@@ -397,6 +397,48 @@ func start503Peer(t *testing.T, node *listenerNode) *droppingPeerServer {
 	return dp
 }
 
+func startBad200Peer(t *testing.T, node *listenerNode, badAttempts int, answer func(http.ResponseWriter)) *droppingPeerServer {
+	t.Helper()
+	st, err := store.Open(node.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &deliver.Service{
+		Store:     st,
+		Harnesses: harness.Set{&harness.Fake{Dir: t.TempDir()}},
+		Machines:  node.reg,
+		SendPeer:  peer.Sender(node.reg),
+	}
+	real := &peer.Server{Service: service, Machines: node.reg, Key: node.key}
+	dp := &droppingPeerServer{}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := dp.attempts.Add(1)
+		if int(n) <= badAttempts {
+			real.ServeHTTP(&swallowedResponseWriter{header: make(http.Header)}, r)
+			answer(w)
+			return
+		}
+		real.ServeHTTP(w, r)
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsLn := tls.NewListener(ln, real.TLSConfig())
+	srv := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(tlsLn)
+	}()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		<-done
+	})
+	dp.addr = ln.Addr().String()
+	return dp
+}
+
 func pointPeerAt(t *testing.T, node *listenerNode, name, address string) {
 	t.Helper()
 	p, err := node.reg.LookupPeer(name)
@@ -437,6 +479,95 @@ func TestPeerSend503AfterStoreRetriesAndCannotTell(t *testing.T) {
 		}
 	}
 	assertNoRelayFor(t, alpha)
+}
+
+func TestPeerSend200WithoutIDRetriesAndCannotTell(t *testing.T) {
+	variants := []struct {
+		name   string
+		answer func(http.ResponseWriter)
+	}{
+		{
+			name: "empty body",
+			answer: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusOK)
+			},
+		},
+		{
+			name: "cut short",
+			answer: func(w http.ResponseWriter) {
+				w.Header().Set("Connection", "close")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"id":`))
+				w.(http.Flusher).Flush()
+			},
+		},
+		{
+			name: "another id",
+			answer: func(w http.ResponseWriter) {
+				_, _ = w.Write([]byte(`{"id":"01OTHERID00000000000000000"}`))
+			},
+		},
+		{
+			name: "too long",
+			answer: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(strings.Repeat("x", (1<<20)+1)))
+			},
+		},
+	}
+	for _, variant := range variants {
+		for _, tc := range []struct {
+			name      string
+			bad       int
+			uncertain bool
+		}{
+			{name: "retry succeeds", bad: 1},
+			{name: "retry also without id", bad: 2, uncertain: true},
+		} {
+			t.Run(variant.name+"/"+tc.name, func(t *testing.T) {
+				alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
+				beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
+				alpha.pin(beta)
+				beta.pin(alpha)
+				bedA := newListenerBed(t, alpha)
+				bedB := newListenerBed(t, beta)
+				bedB.register("worker", os.Getpid())
+				srv := startBad200Peer(t, beta, tc.bad, variant.answer)
+				pointPeerAt(t, alpha, "beta", srv.addr)
+
+				out, err := runPeerCLI(t, bedA, "asker", "", "send", "recado://beta/worker", "hello", "--json")
+				msgs := storedMessages(t, bedB, "worker")
+				if len(msgs) != 1 {
+					t.Fatalf("beta worker mailbox = %+v, want one message", msgs)
+				}
+				if got := srv.attempts.Load(); got != 2 {
+					t.Errorf("attempts = %d, want 2", got)
+				}
+				if !tc.uncertain {
+					if err != nil {
+						t.Fatalf("send after a bad 200: %v: %s", err, out)
+					}
+					sent := decode[sent](t, out)
+					if sent.ID != msgs[0].Envelope.ID {
+						t.Errorf("sent id = %q, want stored %q", sent.ID, msgs[0].Envelope.ID)
+					}
+				} else {
+					if err == nil {
+						t.Fatalf("send after two bad 200s succeeded: %s", out)
+					}
+					if strings.Contains(out, "message was not sent") {
+						t.Errorf("error output %q says message was not sent", out)
+					}
+					for _, want := range []string{"cannot tell whether", `machine "beta"`, "stored", msgs[0].Envelope.ID} {
+						if !strings.Contains(out, want) {
+							t.Errorf("error output %q, want %q", out, want)
+						}
+					}
+				}
+				assertNoRelayFor(t, alpha)
+			})
+		}
+	}
 }
 
 func TestPeerSendLostAnswerRetriesOnceAndStoresOnce(t *testing.T) {
