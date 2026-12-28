@@ -55,8 +55,10 @@ func configureAgent(agent *store.Agent, configure func(*store.Agent) error, busy
 // started handles a session start: refuses a foreign owner, configures the
 // agent outside the lock, registers it, retires superseded ids, archives gone
 // entries and drains its mailbox. goesOn leaves the recorded state and mailbox
-// as they are; keepStored returns messages the session cannot take to stored.
-func (s *Service) started(agent store.Agent, goesOn, keepStored bool, configure func(*store.Agent) error) (handover, error) {
+// as they are; keepStored returns messages the session cannot take to stored;
+// replaceQueued returns messages queued by a replaced same-process session to
+// stored before this session drains.
+func (s *Service) started(agent store.Agent, goesOn, keepStored, replaceQueued bool, configure func(*store.Agent) error) (handover, error) {
 	if err := s.refuseForeignAgent(agent); err != nil {
 		return handover{}, err
 	}
@@ -67,7 +69,7 @@ func (s *Service) started(agent store.Agent, goesOn, keepStored bool, configure 
 	if err != nil {
 		return handover{}, err
 	}
-	err = s.registerLocked(agent, goesOn)
+	err = s.registerLocked(agent, goesOn, replaceQueued)
 	release()
 	if err != nil {
 		return handover{}, err
@@ -171,7 +173,7 @@ func (s *Service) turn(agent store.Agent, process int, busy bool, configure func
 			release()
 			return err
 		}
-		if err := s.registerLocked(agent, false); err != nil {
+		if err := s.registerLocked(agent, false, false); err != nil {
 			release()
 			return err
 		}
@@ -209,7 +211,7 @@ func (s *Service) turn(agent store.Agent, process int, busy bool, configure func
 
 // turnBegan handles a turn start: restores a retired thread, marks the agent
 // busy and reconciles the messages the turn carried.
-func (s *Service) turnBegan(agent store.Agent, process int, thread string, prompt *string, configure func(*store.Agent) error) (handover, error) {
+func (s *Service) turnBegan(agent store.Agent, process int, thread string, prompt *string, deferRead bool, configure func(*store.Agent) error) (handover, error) {
 	err := s.turn(agent, process, true, configure, func() error {
 		if err := s.restoreThreadLocked(agent.ID, agent.Harness, thread); err != nil {
 			return err
@@ -219,6 +221,9 @@ func (s *Service) turnBegan(agent store.Agent, process int, thread string, promp
 		}
 		if prompt != nil {
 			return s.Store.ReconcileQueued(agent.ID, *prompt)
+		}
+		if deferRead {
+			return nil
 		}
 		return s.Store.MarkQueuedRead(agent.ID)
 	})

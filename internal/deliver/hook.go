@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
@@ -48,12 +49,12 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 		if err := s.changePromptState(agent.ID, plan.Event, plan.ThreadID); err != nil {
 			return err
 		}
-		return writeHookResponse(plan, out, drainResult{}, json, standard)
+		return writeHookResponse(plan, out, drainResult{}, json, standard, s.nowTime())
 	case "message-read":
 		if err := s.messageRead(agent, plan.MessageID); err != nil {
 			return err
 		}
-		return writeHookResponse(plan, out, drainResult{}, json, standard)
+		return writeHookResponse(plan, out, drainResult{}, json, standard, s.nowTime())
 	case "session-end":
 		return s.endSession(agent, plan.ThreadID, plan.Process)
 	}
@@ -61,9 +62,9 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	var err error
 	switch plan.Event {
 	case "session-start":
-		h, err = s.started(agent, plan.KeepSession, plan.KeepStored, plan.Configure)
+		h, err = s.started(agent, plan.KeepSession, plan.KeepStored, plan.ReplaceQueued, plan.Configure)
 	case "turn-start":
-		h, err = s.turnBegan(agent, plan.Process, plan.ThreadID, plan.TurnPrompt, plan.Configure)
+		h, err = s.turnBegan(agent, plan.Process, plan.ThreadID, plan.TurnPrompt, plan.DeferRead, plan.Configure)
 	case "turn-end":
 		h, err = s.turnEnded(agent, plan.Process, plan.ThreadID, plan.TurnEnd, plan.Configure)
 	default:
@@ -75,7 +76,7 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	if err != nil {
 		return err
 	}
-	if err := writeHookResponse(plan, out, h.drained, json, standard); err != nil {
+	if err := writeHookResponse(plan, out, h.drained, json, standard, s.nowTime()); err != nil {
 		h.release(s)
 		return err
 	}
@@ -163,7 +164,7 @@ type hookDecision struct {
 // held turn is a hand-over for it. One without sets it where --hold asked for a
 // decision, which includes a failed Claude Code turn: that one has nothing to
 // hand over and prints nothing.
-func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error) error {
+func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult, json bool, standard func(io.Writer, []store.Message, []store.Message, bool) error, now time.Time) error {
 	if plan.Silent {
 		return nil
 	}
@@ -171,7 +172,7 @@ func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult
 		return errors.New("hook stdout is the null device: messages cannot be handed over")
 	}
 	if plan.Response.StopDecision != "" && (plan.TurnEnd == harness.TurnEndHold || plan.Response.NonStop == "") {
-		return writeStopDecision(out, plan.Response, drained.Stored)
+		return writeStopDecision(out, plan.Response, drained.Stored, now)
 	}
 	if plan.Response.NonStop != "" {
 		return writeResponseLine(out, plan.Response.NonStop)
@@ -203,7 +204,7 @@ func isNullDevice(w io.Writer) bool {
 	return os.SameFile(info, null)
 }
 
-func writeStopDecision(w io.Writer, response harness.HookResponse, stored []store.Message) error {
+func writeStopDecision(w io.Writer, response harness.HookResponse, stored []store.Message, now time.Time) error {
 	if len(stored) == 0 {
 		if response.EmptyStop == "" {
 			return nil
@@ -212,7 +213,7 @@ func writeStopDecision(w io.Writer, response harness.HookResponse, stored []stor
 	}
 	texts := make([]string, len(stored))
 	for i, msg := range stored {
-		texts[i] = envelope.Render(msg.Envelope, msg.Short)
+		texts[i] = envelope.RenderAt(msg.Envelope, msg.Short, now)
 	}
 	out, err := json.Marshal(hookDecision{Decision: response.StopDecision, Reason: strings.Join(texts, "\n\n")})
 	if err != nil {
@@ -277,7 +278,7 @@ func (s *Service) retirePrior(agent store.Agent) error {
 // recorded. Without a reported model, a start in the same process keeps the
 // recorded model and another process leaves it empty. The creator stays with
 // the agent until a start reports one.
-func (s *Service) registerLocked(agent store.Agent, goesOn bool) error {
+func (s *Service) registerLocked(agent store.Agent, goesOn, replaceQueued bool) error {
 	old, err := s.Store.Lookup(agent.ID)
 	switch {
 	case err == nil:
@@ -291,7 +292,7 @@ func (s *Service) registerLocked(agent store.Agent, goesOn bool) error {
 		if agent.LaunchedBy == "" {
 			agent.LaunchedBy = old.LaunchedBy
 		}
-		if restarted {
+		if restarted || replaceQueued {
 			if err := s.Store.ReleaseQueued(agent.ID); err != nil {
 				return err
 			}

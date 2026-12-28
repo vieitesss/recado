@@ -45,7 +45,7 @@ function hookFailure(err: ExecFileException, stderr: string): string {
 
 type pending = { id?: string; text: string };
 
-function hook(event: string, sock?: string, model?: string, message?: string): Promise<pending[]> {
+function hook(event: string, sock?: string, model?: string, message?: string, extraEnv?: Record<string, string>): Promise<pending[]> {
 	const args = ["hook", "pi", event, "--json"];
 	if (sock) args.push("--endpoint", sock);
 	if (model) args.push("--model", model);
@@ -53,8 +53,9 @@ function hook(event: string, sock?: string, model?: string, message?: string): P
 	if (launcherAddr !== undefined) args.push("--launched");
 	// The child may push a backlog to this very socket while draining. Keep
 	// the event loop free to acknowledge it before the child can exit.
+	const env = { ...process.env, RECADO_PI_REPORTS_READ: "1", ...extraEnv };
 	return new Promise((resolve, reject) => {
-		execFile("recado", args, { encoding: "utf8", timeout: hookTimeout }, (err, stdout, stderr) => {
+		execFile("recado", args, { encoding: "utf8", timeout: hookTimeout, env }, (err, stdout, stderr) => {
 			if (err) return reject(new Error(hookFailure(err, stderr)));
 			try {
 				resolve(JSON.parse(stdout).pending ?? []);
@@ -131,15 +132,21 @@ export default function (pi: ExtensionAPI) {
 			.join("");
 	}
 
-	function tookMessage(message: { role?: string; content?: unknown } | undefined): string | undefined {
-		if (message?.role !== "user") return;
-		const text = messageText(message.content);
+	// Pi takes a pushed message when its first line appears as a whole line in
+	// a user message: Pi joins restored messages with a blank line, the owner
+	// may type around them, and an input extension may add lines.
+	function tookMessages(message: { role?: string; content?: unknown } | undefined): string[] {
+		if (message?.role !== "user") return [];
+		const lines = new Set(messageText(message.content).split("\n"));
+		const took: string[] = [];
 		for (const [id, sent] of submitted) {
-			if (!sent.taken && sent.text === text) {
+			const first = sent.text.split("\n")[0];
+			if (!sent.taken && first && lines.has(first)) {
 				sent.taken = true;
-				return id;
+				took.push(id);
 			}
 		}
+		return took;
 	}
 
 	async function reportRead(id: string) {
@@ -151,19 +158,22 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	async function report(ctx: ExtensionContext, event: string, endpoint?: string) {
+	async function report(ctx: ExtensionContext, event: string, endpoint?: string, reason?: string) {
 		const model = ctx.model && typeof ctx.model.id === "string" ? ctx.model.id : undefined;
+		const extra = reason ? { RECADO_PI_SESSION_REASON: reason } : undefined;
 		try {
-			for (const msg of await hook(event, endpoint, model)) enqueue(msg);
+			for (const msg of await hook(event, endpoint, model, undefined, extra)) enqueue(msg);
 		} catch (err) {
 			ctx.ui.notify(`recado: hook ${event} failed: ${(err as Error).message}`, "error");
 		}
 		flush(ctx);
 	}
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		openPrompts = 0;
 		pendingRead.clear();
+		queued.length = 0;
+		submitted.clear();
 		process.env.RECADO_ADDR = agentID(ctx);
 		process.env.RECADO_HARNESS = "pi";
 		const dir = path.join(stateDir(), "run");
@@ -215,7 +225,8 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(`recado: cannot listen on ${sock}: ${err}`, "error");
 			return;
 		}
-		await report(ctx, "session-start", sock);
+		const reason = typeof event?.reason === "string" ? event.reason : undefined;
+		await report(ctx, "session-start", sock, reason);
 	});
 
 	pi.on("agent_start", (_event, ctx) => {
@@ -229,20 +240,17 @@ export default function (pi: ExtensionAPI) {
 		} finally {
 			running = false;
 			openPrompts = 0;
-			pendingRead.clear();
 		}
 	});
 	pi.on("message_start", (event) => {
-		const id = tookMessage(event.message);
-		if (!id) return;
-		pendingRead.add(id);
+		for (const id of tookMessages(event.message)) pendingRead.add(id);
 	});
 	pi.on("message_end", async (event) => {
 		const message = event.message as { role?: string; stopReason?: string } | undefined;
 		if (message?.role !== "assistant") return;
+		if (message.stopReason === "aborted" || message.stopReason === "error") return;
 		const ids = [...pendingRead];
 		pendingRead.clear();
-		if (message.stopReason === "aborted" || message.stopReason === "error") return;
 		await Promise.all(ids.map(reportRead));
 	});
 	pi.on("ui_prompt_start", (_event, ctx) => {
@@ -260,6 +268,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		openPrompts = 0;
 		pendingRead.clear();
+		queued.length = 0;
+		submitted.clear();
 		if (launcherAddr === undefined) delete process.env.RECADO_ADDR;
 		else process.env.RECADO_ADDR = launcherAddr;
 		if (startHarness === undefined) delete process.env.RECADO_HARNESS;
