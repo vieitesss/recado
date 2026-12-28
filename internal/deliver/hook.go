@@ -17,7 +17,7 @@ import (
 type UnknownHookEvent string
 
 func (e UnknownHookEvent) Error() string {
-	return fmt.Sprintf("unknown hook event %q: want session-start, turn-start, turn-end, asking or resumed", string(e))
+	return fmt.Sprintf("unknown hook event %q: want session-start, turn-start, turn-end, message-read, asking or resumed", string(e))
 }
 
 // ForeignAgent is a hook for one harness naming an agent whose live session
@@ -46,6 +46,11 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	switch plan.Event {
 	case "asking", "resumed":
 		if err := s.changePromptState(agent.ID, plan.Event, plan.ThreadID); err != nil {
+			return err
+		}
+		return writeHookResponse(plan, out, drainResult{}, json, standard)
+	case "message-read":
+		if err := s.messageRead(agent, plan.MessageID); err != nil {
 			return err
 		}
 		return writeHookResponse(plan, out, drainResult{}, json, standard)
@@ -119,6 +124,24 @@ func (s *Service) endSession(agent store.Agent, thread string, process int) erro
 		}
 	}
 	return nil
+}
+
+// messageRead records one queued message read when a harness reports taking it
+// into a run. Other queued messages keep their state.
+func (s *Service) messageRead(agent store.Agent, msgID string) error {
+	if err := s.refuseForeignAgent(agent); err != nil {
+		return err
+	}
+	if msgID == "" {
+		return nil
+	}
+	if _, err := s.Store.Lookup(agent.ID); err != nil {
+		if isMissingOrDamaged(err) {
+			return nil
+		}
+		return err
+	}
+	return s.Store.MarkRead(agent.ID, []string{msgID})
 }
 
 type hookDecision struct {

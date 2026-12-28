@@ -61,6 +61,7 @@ turnend) if [ "$3" = "turn-end" ]; then printf '{"pushed":[],"pending":[{"text":
 fail) echo "recado: the state directory is not writable" >&2; exit 2 ;;
 empty) ;;
 garbage) printf 'not json\n' ;;
+old) if [ "$3" = "message-read" ]; then echo 'Error: unknown flag: --message' >&2; exit 2; fi; printf '{"pushed":[],"pending":[]}\n' ;;
 pending) if [ "$3" = "$PENDING_EVENT" ]; then printf '%s\n' "$PENDING"; else printf '{"pushed":[],"pending":[]}\n'; fi ;;
 hang) exec sleep 60 ;;
 *) printf '{"pushed":[],"pending":[]}\n' ;;
@@ -353,6 +354,19 @@ switch (scenario) {
 		const status = recado("status", sent.short).trim();
 		await fire("session_shutdown", ctx);
 		result({ pushed: sent.pushed, short: sent.short, status, sends });
+		break;
+	}
+	case "messageRead": {
+		const ctx = ctxFor("a-session");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const reply = await dialMessage().reply;
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: "for Pi" }] } });
+		await fire("agent_end", ctx);
+		streaming = false;
+		await fire("session_shutdown", ctx);
+		result({ reply, sends, errors });
 		break;
 	}
 	case "secondSession": {
@@ -918,6 +932,31 @@ func TestPiSteeredMessageNotTakenStaysQueued(t *testing.T) {
 	}
 	if msg, _ := sends[0].(map[string]any); !strings.Contains(msg["text"].(string), "for Pi") {
 		t.Errorf("the next session received %v, want the waiting message", msg)
+	}
+}
+
+func TestPiExtensionIgnoresAnOlderRecadoOnMessageRead(t *testing.T) {
+	argsLog := filepath.Join(t.TempDir(), "args")
+	got := runShim(t, "recado.ts", Extension(), piRunner, map[string]string{
+		"SCENARIO":    "messageRead",
+		"FAKE_RECADO": "old",
+		"ARGS_LOG":    argsLog,
+	}, 10*time.Second)
+	if got["reply"] != `{"ok":true}` {
+		t.Errorf("the answer to the steered push = %v, want an acceptance", got["reply"])
+	}
+	if sends, _ := got["sends"].([]any); len(sends) != 1 {
+		t.Errorf("the session received %v, want the steered message once", sends)
+	}
+	if errors, _ := got["errors"].([]any); len(errors) != 0 {
+		t.Errorf("the older recado left notices: %v", errors)
+	}
+	log, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "message-read") || !strings.Contains(string(log), "--message ID-1") {
+		t.Errorf("recado was called with %q, want the message-read report for ID-1", string(log))
 	}
 }
 

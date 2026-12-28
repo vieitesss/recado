@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -270,6 +271,30 @@ func TestPromptStateEvent(t *testing.T) {
 	}
 	if len(pushes) != 0 {
 		t.Errorf("harness saw %d pushes, want none", len(pushes))
+	}
+}
+
+func TestMessageReadEvent(t *testing.T) {
+	f := setup(t, true)
+	f.register(t, "worker", os.Getpid(), store.AgentBusy)
+	taken, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "taken", nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := f.svc.Send(f.env(t, "asker", "worker", envelope.KindMessage, "waiting", nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
+	plan := harness.HookPlan{Event: "message-read", MessageID: taken.Message.Envelope.ID}
+	if err := f.svc.Hook(agent, plan, io.Discard, false, writeStored); err != nil {
+		t.Fatal(err)
+	}
+	if state := f.state(t, "worker", taken.Message.Envelope.ID); state != store.StateRead {
+		t.Errorf("taken message state = %q, want read", state)
+	}
+	if state := f.state(t, "worker", waiting.Message.Envelope.ID); state != store.StateQueued {
+		t.Errorf("waiting message state = %q, want queued: only the named message was taken", state)
 	}
 }
 

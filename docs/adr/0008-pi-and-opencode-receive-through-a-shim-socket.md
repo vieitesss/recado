@@ -27,7 +27,9 @@ leaves its process alone too.
 
 Taking messages for a harness only claims them. Once they have been handed over,
 the claim is settled, and the start of a turn marks as read only the settled ones.
-A claim that was never settled returns to stored.
+A claim that was never settled returns to stored. Pi's extension also reports
+each steered message it takes into a run, so that message becomes read before
+the turn ends; one still waiting inside Pi when the turn ends stays queued.
 
 ## Considered Options
 
