@@ -90,6 +90,27 @@ func TestTuiJumpUsesTheSharedFocusJump(t *testing.T) {
 	}
 }
 
+func TestTuiSourcesDoesNotCreateTheInstallationID(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	if err := os.MkdirAll(filepath.Dir(a.Machines.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	toml := "[machines.rpi]\nkind = 'ssh'\ntarget = 'rpi'\n"
+	if err := os.WriteFile(a.Machines.Path, []byte(toml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := a.tuiSources(context.Background()); err != nil {
+		t.Fatalf("tuiSources: %v", err)
+	}
+	data, err := os.ReadFile(a.Machines.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != toml {
+		t.Errorf("tuiSources changed machines.toml: %q, want %q", data, toml)
+	}
+}
+
 func TestTuiRecordsWithoutDirectoryDoesNotCreateIt(t *testing.T) {
 	xdg := filepath.Join(t.TempDir(), "xdg")
 	t.Setenv("XDG_STATE_HOME", xdg)

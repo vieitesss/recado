@@ -39,16 +39,17 @@ type watchMachine struct {
 }
 
 type watchAgent struct {
-	ID      string `json:"id"`
-	Address string `json:"address"`
-	Name    string `json:"name,omitempty"`
-	Depth   int    `json:"depth"`
-	State   string `json:"state,omitempty"`
-	Waiting bool   `json:"waiting,omitempty"`
-	Dir     string `json:"dir,omitempty"`
-	Harness string `json:"harness,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Since   string `json:"since,omitempty"`
+	ID       string `json:"id"`
+	Address  string `json:"address"`
+	Upstream string `json:"upstream,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Depth    int    `json:"depth"`
+	State    string `json:"state,omitempty"`
+	Waiting  bool   `json:"waiting,omitempty"`
+	Dir      string `json:"dir,omitempty"`
+	Harness  string `json:"harness,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Since    string `json:"since,omitempty"`
 }
 
 type watchOut struct {
@@ -183,6 +184,89 @@ func TestAgentsWatchStreamsSnapshotsWithoutWritingState(t *testing.T) {
 	}
 	if m.Agents[0] != want {
 		t.Errorf("worker = %+v, want %+v", m.Agents[0], want)
+	}
+}
+
+func TestAgentsWatchAddsUpstreamAndNeverCreatesTheInstallationID(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "xdg"))
+	writeAgent(t, a, "worker", `{"harness":"claude","pid":`+strconv.Itoa(os.Getpid())+`,"name":"work"}`)
+	if _, err := os.Stat(a.Machines.Path); !os.IsNotExist(err) {
+		t.Fatalf("config exists before run: %v", err)
+	}
+	run := func(t *testing.T) []watchSnapshot {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		root := newRootCmd(a)
+		root.SetContext(ctx)
+		out, errOut := &watchOut{}, &watchOut{}
+		root.SetOut(out)
+		root.SetErr(errOut)
+		root.SetIn(strings.NewReader(""))
+		root.SetArgs([]string{"agents", "--watch", "--json"})
+		done := make(chan error, 1)
+		go func() { done <- root.Execute() }()
+		waitForWatch(t, 3*time.Second, "worker snapshot", func() bool {
+			return strings.Contains(out.String(), `"id":"worker"`)
+		})
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("agents --watch: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("agents --watch did not stop")
+		}
+		var snaps []watchSnapshot
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var snap watchSnapshot
+			if err := json.Unmarshal([]byte(line), &snap); err != nil {
+				t.Fatalf("snapshot %q: %v", line, err)
+			}
+			snaps = append(snaps, snap)
+		}
+		return snaps
+	}
+
+	for _, snap := range run(t) {
+		for _, machine := range snap.Machines {
+			for _, agent := range machine.Agents {
+				if agent.ID == "worker" && agent.Upstream != "" {
+					t.Errorf("upstream = %q without an installation id", agent.Upstream)
+				}
+			}
+		}
+	}
+	if _, err := os.Stat(a.Machines.Path); !os.IsNotExist(err) {
+		t.Fatalf("agents --watch created %s: %v", a.Machines.Path, err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(a.Machines.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.Machines.Path, []byte("[self]\nid = 'inst-1'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, snap := range run(t) {
+		for _, machine := range snap.Machines {
+			for _, agent := range machine.Agents {
+				if agent.ID != "worker" {
+					continue
+				}
+				found = true
+				if agent.Upstream != "recado+upstream://inst-1/worker" {
+					t.Errorf("upstream = %q, want recado+upstream://inst-1/worker", agent.Upstream)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no snapshot with worker after installation id existed")
 	}
 }
 

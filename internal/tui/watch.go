@@ -14,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
@@ -68,6 +69,7 @@ type snapshotMachine struct {
 type snapshotAgent struct {
 	ID       string `json:"id"`
 	Address  string `json:"address"`
+	Upstream string `json:"upstream,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Depth    int    `json:"depth"`
 	State    string `json:"state,omitempty"`
@@ -105,12 +107,25 @@ func (m *Model) snapshot() snapshot {
 		}
 		for _, r := range m.rows {
 			if r.Group == i {
-				sm.Agents = append(sm.Agents, agentSnapshot(r))
+				sa := agentSnapshot(r)
+				if m.selfID != "" && ownMachine(v.name, r) == addr.LocalMachine {
+					sa.Upstream = addr.Address{Machine: m.selfID, Agent: r.ID, Upstream: true}.String()
+				}
+				sm.Agents = append(sm.Agents, sa)
 			}
 		}
 		s.Machines = append(s.Machines, sm)
 	}
 	return s
+}
+
+// ownMachine is the Machine an agent runs on: its group's unless nesting puts
+// it under another Machine.
+func ownMachine(group string, r Row) string {
+	if r.Machine != "" {
+		return r.Machine
+	}
+	return group
 }
 
 func agentSnapshot(r Row) snapshotAgent {

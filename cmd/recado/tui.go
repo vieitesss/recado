@@ -135,8 +135,8 @@ func (a *app) tuiRemotes(ctx context.Context, lister agents.Lister) ([]tui.Remot
 		return nil, err
 	}
 	// Without an id no agent there can name one here as its creator, so the view
-	// loses nothing but that nesting.
-	self, _ := registry.SelfID()
+	// loses nothing but that nesting. Reading it never creates the id.
+	self, _ := registry.SelfIDIfSet()
 	lister.Machines = registry
 	remotes := make([]tui.Remote, 0, len(machines))
 	for _, m := range machines {

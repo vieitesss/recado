@@ -207,6 +207,14 @@ type Model struct {
 
 	detail        bool
 	detailAddress string // the agent the detail view shows
+	selfID        string // this installation's id, when already known
+}
+
+// WithSelfID sets this installation's id for the watch stream's upstream
+// field. It does not create the id.
+func (m *Model) WithSelfID(id string) *Model {
+	m.selfID = id
+	return m
 }
 
 // New makes a model that reads this Machine through local and its launch

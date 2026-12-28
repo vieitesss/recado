@@ -373,6 +373,13 @@ func (r *Registry) SelfListen() (string, error) {
 	return c.listen, err
 }
 
+// SelfIDIfSet returns this installation's permanent id when machines.toml
+// already has one. It never creates or changes the file.
+func (r *Registry) SelfIDIfSet() (string, error) {
+	c, err := r.read()
+	return c.selfID, err
+}
+
 // SelfID returns this installation's permanent id, the machine name other
 // machines use in its Upstream addresses. The first call generates it and
 // stores it in machines.toml as [self] id; it never changes afterwards.
