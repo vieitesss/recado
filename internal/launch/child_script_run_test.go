@@ -15,6 +15,7 @@ out=${TEST_OUT:?}
 printf '%s\n' "${1-}" > "$out/got-prompt"
 printf '%s\n' "${KEEP_ME-}" > "$out/keep"
 printf '%s\n' "${RECADO_ADDR-}" > "$out/addr"
+printf '%s\n' "${TMPDIR-}" > "$out/tmpdir"
 pwd > "$out/cwd"
 `
 
@@ -84,7 +85,7 @@ func writeChildScriptFile(t *testing.T, path, content string) {
 	}
 }
 
-func (c childScriptCase) run(t *testing.T, name, outName string) (string, string, string, string) {
+func (c childScriptCase) run(t *testing.T, name, outName string) (string, string, string, string, string) {
 	t.Helper()
 	out := filepath.Join(c.root, outName)
 	if err := os.MkdirAll(out, 0o755); err != nil {
@@ -101,6 +102,7 @@ func (c childScriptCase) run(t *testing.T, name, outName string) (string, string
 		"FIXTURE_DIR=" + c.root,
 		"TEST_OUT=" + out,
 		"KEEP_ME=kept",
+		"TMPDIR=" + filepath.Join(c.root, "host-tmp"),
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -118,7 +120,7 @@ func (c childScriptCase) run(t *testing.T, name, outName string) (string, string
 		}
 		return strings.TrimRight(string(data), "\n")
 	}
-	return stderr.String(), read("got-prompt"), read("keep"), read("addr")
+	return stderr.String(), read("got-prompt"), read("keep"), read("addr"), read("tmpdir")
 }
 
 func TestChildScriptRunsInSharedMemorySlice(t *testing.T) {
@@ -135,12 +137,20 @@ exit 0
 		{"subagent-adhoc-def456", "out-two"},
 	}
 	for _, run := range runs {
-		stderr, prompt, keep, addr := c.run(t, run.name, run.out)
+		stderr, prompt, keep, addr, tmpdir := c.run(t, run.name, run.out)
 		if stderr != "" {
 			t.Fatalf("%s: unexpected stderr:\n%s", run.name, stderr)
 		}
 		if prompt != "brief" || keep != "kept" || addr != run.name {
 			t.Fatalf("%s: prompt=%q keep=%q addr=%q", run.name, prompt, keep, addr)
+		}
+		suffix := run.name[len(run.name)-6:]
+		wantTmp := filepath.Join(c.home, ".cache", "recado", "tmp", suffix)
+		if tmpdir != wantTmp {
+			t.Fatalf("%s: TMPDIR = %q, want %q", run.name, tmpdir, wantTmp)
+		}
+		if info, err := os.Stat(wantTmp); err != nil || !info.IsDir() {
+			t.Fatalf("%s: TMPDIR directory %s: info=%v err=%v", run.name, wantTmp, info, err)
 		}
 	}
 
@@ -159,7 +169,7 @@ exit 0
 	runLog := readStringFile(t, filepath.Join(c.root, "systemd-run.log"))
 	var scopes []string
 	for _, line := range nonEmptyLines(runLog) {
-		if strings.Contains(line, "--property=OOMPolicy=continue") {
+		if strings.Contains(line, "--property=OOMPolicy=continue") && strings.Contains(line, c.agent) {
 			scopes = append(scopes, line)
 		}
 	}
@@ -200,9 +210,14 @@ func TestChildScriptFallsBackWithoutWorkingSystemd(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newChildScriptCase(t, tc.systemdRun, tc.systemctl)
-			stderr, prompt, keep, addr := c.run(t, "subagent-build-fallback", "out")
-			if prompt != "brief" || keep != "kept" || addr != "subagent-build-fallback" {
+			const name = "subagent-build-fallback"
+			stderr, prompt, keep, addr, tmpdir := c.run(t, name, "out")
+			if prompt != "brief" || keep != "kept" || addr != name {
 				t.Fatalf("fallback agent did not run as today: prompt=%q keep=%q addr=%q", prompt, keep, addr)
+			}
+			wantTmp := filepath.Join(c.home, ".cache", "recado", "tmp", name[len(name)-6:])
+			if tmpdir != wantTmp {
+				t.Fatalf("fallback TMPDIR = %q, want %q", tmpdir, wantTmp)
 			}
 			lines := nonEmptyLines(stderr)
 			if len(lines) != 1 {

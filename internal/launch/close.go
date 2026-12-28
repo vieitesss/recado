@@ -49,6 +49,7 @@ func runClose(ctx context.Context, errOut io.Writer, args []string) error {
 	if err := state.RemoveFile(statePath); err != nil {
 		return err
 	}
+	removeLocalTempDir(errOut, rec.Name)
 
 	if worktree == "" {
 		fmt.Fprintf(errOut, "[subagent] no worktree recorded for %s; nothing to reap\n", rec.Window)

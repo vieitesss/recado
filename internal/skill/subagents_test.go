@@ -33,6 +33,21 @@ func TestSubagentsGuideDocumentsQuotaDialog(t *testing.T) {
 	}
 }
 
+func TestSubagentsGuideDocumentsPlacementLimits(t *testing.T) {
+	for _, want := range []string{
+		"3 GB per Subagent",
+		"60% of RAM and 2 GB of swap",
+		"OOMPolicy=continue",
+		"systemd-run",
+		"TMPDIR",
+		"~/.cache/recado/tmp/<suffix>",
+	} {
+		if !strings.Contains(SubagentsGuide, want) {
+			t.Errorf("SubagentsGuide does not contain %q", want)
+		}
+	}
+}
+
 func TestSubagentsGuideDocumentsWaitAfter(t *testing.T) {
 	for _, want := range []string{
 		"--after ID",
