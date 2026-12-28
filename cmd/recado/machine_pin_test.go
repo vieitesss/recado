@@ -71,7 +71,7 @@ func newPinFixture(t *testing.T, localConfig, remoteConfig string) *pinFixture {
 			return []string{os.Args[0], "-test.run=^TestRemoteDeliverHelper$", "--"}
 		},
 		"old": func(string) []string {
-			return []string{"sh", "-c", `printf '%s\n' 'Usage:' '  recado machine [command]' '' 'Available Commands:' '  add NAME KIND TARGET Add a machine'; exit 0`}
+			return []string{"sh", "-c", `printf '%s\n' 'Manage remote machines' '' 'Usage:' '  recado machine [command]' '' 'Available Commands:' '  add         Add a machine' '  ls          List machines' '  rm          Remove a machine' '' 'Flags:' '  -h, --help   help for machine' '' 'Global Flags:' '      --json   print machine-readable JSON' '' 'Use "recado machine [command] --help" for more information about a command.'; exit 0`}
 		},
 		"garbage": func(string) []string {
 			return []string{"sh", "-c", `printf '%s\n' 'recado machine identify: nothing here'; exit 0`}
@@ -103,7 +103,7 @@ func newPinFixture(t *testing.T, localConfig, remoteConfig string) *pinFixture {
 
 func fixtureRegistry(path string) *machine.Registry {
 	kinds := machine.DefaultKinds()
-	for _, name := range []string{"fake", "old", "garbage", "half", "hang", "down", "missing", "identity", "noisy", "plain", "sabotage"} {
+	for _, name := range []string{"fake", "old", "garbage", "half", "hang", "down", "missing", "identity", "noisy", "plain", "sabotage", "banner", "holder"} {
 		kinds[name] = func(string) []string { return nil }
 	}
 	return &machine.Registry{Path: path, Kinds: kinds}
@@ -114,7 +114,9 @@ func setMachineKind(f *pinFixture, name, script string) {
 }
 
 func hasControlChar(s string) bool {
-	return strings.IndexFunc(s, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }) >= 0
+	return strings.IndexFunc(s, func(r rune) bool {
+		return r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r))
+	}) >= 0
 }
 
 func installSabotageKind(t *testing.T, f *pinFixture, appendTOML string) {
@@ -332,8 +334,8 @@ func TestMachineAddOlderOrUnreachableIsNotAPeer(t *testing.T) {
 		reason string
 	}{
 		{name: "older recado help", kind: "old", reason: "too old"},
-		{name: "non-identity answer", kind: "garbage", reason: "too old"},
-		{name: "identity missing fingerprint", kind: "half", reason: "too old"},
+		{name: "non-identity answer", kind: "garbage", reason: "wasn't understood"},
+		{name: "identity missing fingerprint", kind: "half", reason: "wasn't understood"},
 		{name: "unreachable", kind: "down", reason: "Connection refused"},
 		{name: "recado missing", kind: "missing", reason: "not installed"},
 	} {
@@ -543,6 +545,29 @@ func TestMachineAddRejectsBadRemoteIdentityBeforePrompt(t *testing.T) {
 	}
 }
 
+func TestMachineAddNoisyLoginShellDoesNotSayTooOld(t *testing.T) {
+	f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+	script := fmt.Sprintf(`echo Welcome to far; exec %s -test.run=^TestRemoteDeliverHelper$ -- recado "$@"`, shellQuote(os.Args[0]))
+	setMachineKind(f, "banner", script)
+	stdout, stderr, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", "banner", "rpi", "--json")
+	if err != nil || exitCode(err) != 0 {
+		t.Fatalf("machine add: exit %d, err %v, stderr %q", exitCode(err), err, stderr)
+	}
+	if decode[pinAddJSON](t, stdout).Peer {
+		t.Fatalf("machine add --json = %s, want not a Peer", stdout)
+	}
+	if strings.Contains(stderr, "too old") {
+		t.Errorf("stderr = %q, want no too-old claim for a shell banner", stderr)
+	}
+	for _, want := range []string{"not a Peer", "wasn't understood", "shell"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	mustNoPeerAt(t, f.localPath, "rpi")
+	mustNoPeerAt(t, f.remotePath, "workstation")
+}
+
 func TestMachineAddSanitizesRemoteStderr(t *testing.T) {
 	f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
 	setMachineKind(f, "noisy", `printf 'boom \033]0;OWNED\007 bad\nsecond \033[31mline\n' >&2; exit 255`)
@@ -735,6 +760,61 @@ func TestMachineAddIdentityWithoutPinnedInfoMakesNoMark(t *testing.T) {
 	}
 }
 
+func TestMachineAddInvalidPinnedEntryIsIgnoredAndNotPrinted(t *testing.T) {
+	bad := "\x1b\x07\n\u202e"
+	validKey := "sha256:" + strings.Repeat("ab", 32)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*machine.Peer)
+	}{
+		{name: "key", mutate: func(p *machine.Peer) { p.Key = bad }},
+		{name: "name", mutate: func(p *machine.Peer) { p.Name = bad }},
+		{name: "address", mutate: func(p *machine.Peer) { p.Address = bad }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+			entry := machine.Peer{Name: "workstation", ID: pinLocalID, Address: "10.0.0.9:17236", Key: validKey}
+			tc.mutate(&entry)
+			payload, err := json.Marshal(struct {
+				ID          string         `json:"id"`
+				Listen      string         `json:"listen"`
+				Fingerprint string         `json:"fingerprint"`
+				Pinned      []machine.Peer `json:"pinned"`
+			}{pinRemoteID, pinRemoteListen, f.remoteFP, []machine.Peer{entry}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := fmt.Sprintf(`case "$*" in *identify*) printf '%%s\n' %s ;; *) exec %s -test.run=^TestRemoteDeliverHelper$ -- recado "$@" ;; esac`,
+				shellQuote(string(payload)), shellQuote(os.Args[0]))
+			setMachineKind(f, "identity", script)
+			stdout, stderr, err := execStreams(t, f.local, "yes\n", "machine", "add", "rpi", "identity", "rpi", "--json")
+			if err != nil || exitCode(err) != 0 {
+				t.Fatalf("machine add: exit %d, err %v, stderr %q", exitCode(err), err, stderr)
+			}
+			if !decode[pinAddJSON](t, stdout).Peer {
+				t.Fatalf("machine add --json = %s, want peer true", stdout)
+			}
+			if hasControlChar(stderr) {
+				t.Errorf("stderr = %q, want no control or format characters from the pinned entry", stderr)
+			}
+			if strings.Count(stderr, "\n") != 2 {
+				t.Errorf("stderr = %q, want exactly the two summary lines before the prompt", stderr)
+			}
+			if strings.Contains(stderr, "differs from pinned") {
+				t.Errorf("stderr = %q, want an invalid pinned entry treated as absent", stderr)
+			}
+			localPeer := mustPeerAt(t, f.localPath, "rpi")
+			if localPeer.Key != f.remoteFP || localPeer.ID != pinRemoteID || localPeer.Address != pinRemoteListen {
+				t.Fatalf("local peer = %+v, want the remote's valid identity", localPeer)
+			}
+			remotePeer := mustPeerAt(t, f.remotePath, "workstation")
+			if remotePeer.Key != f.localFP || remotePeer.ID != pinLocalID || remotePeer.Address != pinLocalListen {
+				t.Fatalf("remote peer = %+v, want the pin written as a new one", remotePeer)
+			}
+		})
+	}
+}
+
 func TestMachineAddIdentifyTimesOutAsUnreachable(t *testing.T) {
 	f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
 	f.local.peerTimeout = 100 * time.Millisecond
@@ -760,6 +840,48 @@ func TestMachineAddIdentifyTimesOutAsUnreachable(t *testing.T) {
 		t.Errorf("stderr = %q, want timeout unreachable, not too old", stderr)
 	}
 	mustMachineAt(t, f.localPath, "rpi")
+	mustNoPeerAt(t, f.localPath, "rpi")
+	mustNoPeerAt(t, f.remotePath, "workstation")
+}
+
+func TestMachineAddIdentifyDoesNotWaitForStderrHolder(t *testing.T) {
+	f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+	f.local.peerTimeout = 200 * time.Millisecond
+	pidFile := filepath.Join(t.TempDir(), "holder.pid")
+	f.local.Machines.Kinds["holder"] = func(string) []string {
+		script := fmt.Sprintf(`sleep 3 >/dev/null & echo $! > %s; exec sleep 3`, shellQuote(pidFile))
+		return []string{"sh", "-c", script}
+	}
+	t.Cleanup(func() {
+		b, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		var pid int
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(b)), "%d", &pid); err != nil {
+			return
+		}
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	})
+	start := time.Now()
+	stdout, stderr, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", "holder", "rpi", "--json")
+	elapsed := time.Since(start)
+	if err != nil || exitCode(err) != 0 {
+		t.Fatalf("machine add: exit %d, err %v, stderr %q", exitCode(err), err, stderr)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("machine add took %s, want the timeout plus a short WaitDelay while stderr is still held", elapsed)
+	}
+	if decode[pinAddJSON](t, stdout).Peer {
+		t.Fatalf("machine add --json = %s, want not a Peer", stdout)
+	}
+	for _, want := range []string{"not a Peer", "timed out"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
 	mustNoPeerAt(t, f.localPath, "rpi")
 	mustNoPeerAt(t, f.remotePath, "workstation")
 }
