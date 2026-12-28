@@ -551,6 +551,34 @@ switch (scenario) {
 		result({ pushed: sent.pushed, atEscape, afterClear, beforeAnswer, afterAnswer, sends });
 		break;
 	}
+	case "escapeHeld": {
+		const ctx = ctxFor("bob");
+		const held = process.env.HELD;
+		const turn = async (text) => {
+			streaming = true;
+			await fire("agent_start", ctx);
+			await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text }] } });
+			await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "aborted" } });
+			await fire("agent_end", ctx);
+			streaming = false;
+			await fire("agent_settled", ctx, { aborted: true });
+		};
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		pending = held === "waiting";
+		if (held === "edited") editor = "look at this first\n" + sends[0].text.split("\n")[0] + " (urgent)\nnot the body";
+		// An input extension rewrote the text Pi took.
+		if (held === "prefixed") await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: "[tagged] " + sends[0].text }] } });
+		await fire("agent_end", ctx);
+		streaming = false;
+		for (let i = 0; i < 6; i++) await turn(held === "rewritten" ? "translated" : "something else");
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, sends: sends.length, status: recado("status", sent.short).trim() });
+		break;
+	}
 	case "escapeSubmitted": {
 		const ctx = ctxFor("bob");
 		await fire("session_start", ctx);
@@ -1401,8 +1429,34 @@ func TestPiNewSessionInTheSameProcessTakesAQueuedMessageOnce(t *testing.T) {
 	}
 }
 
-func TestPiEscapeThenClearedMessageStaysQueuedAndReachesTheNextSession(t *testing.T) {
-	got := runShimWithRecado(t, shimsUnderTest()[0], "escapeCleared")
+func TestPiHandsNothingOverAgainWhileItMayStillHaveTheMessage(t *testing.T) {
+	for held, sends := range map[string]float64{
+		"edited":   1,
+		"waiting":  1,
+		"prefixed": 1,
+		// A rewrite of the whole message hides it, so the repeats are bounded.
+		"rewritten": 4,
+	} {
+		t.Run(held, func(t *testing.T) {
+			got := runShimWithRecado(t, shimsUnderTest()[0], "escapeHeld", "HELD="+held)
+			if got["pushed"] != true || got["sends"] != sends {
+				t.Errorf("got %v, want an accepted push and %v sends", got, sends)
+			}
+			checkShimStatus(t, got, "status", "queued")
+		})
+	}
+}
+
+func TestPiThatCannotTellLeavesAClearedMessageToTheNextSession(t *testing.T) {
+	for _, without := range []string{"NO_EDITOR=1", "NO_PENDING=1", "PI_MODE=rpc"} {
+		t.Run(without, func(t *testing.T) {
+			checkClearedReachesTheNextSession(t, runShimWithRecado(t, shimsUnderTest()[0], "escapeCleared", without))
+		})
+	}
+}
+
+func checkClearedReachesTheNextSession(t *testing.T, got map[string]any) {
+	t.Helper()
 	if got["pushed"] != true {
 		t.Fatalf("the busy push = %v, want the shim to accept it", got)
 	}
