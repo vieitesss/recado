@@ -361,7 +361,7 @@ func waitForSignal(t *testing.T, ch <-chan struct{}, what string, timeout time.D
 func TestStuckRecordsReadDoesNotHoldUpLocalRefresh(t *testing.T) {
 	var listMu sync.Mutex
 	list := []agents.Agent{liveAgent("alice", "/work/alice", "waiting", 1)}
-	source := func() ([]agents.Agent, []error, error) {
+	source := func(bool) ([]agents.Agent, []error, error) {
 		listMu.Lock()
 		defer listMu.Unlock()
 		return append([]agents.Agent(nil), list...), nil, nil
