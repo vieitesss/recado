@@ -137,21 +137,11 @@ func (l Lister) local(ctx context.Context, withGone bool) ([]Agent, []error, err
 // missing Mailbox is readable and empty; a damaged one gives no fields rather
 // than breaking the listing.
 func mailboxSummary(st *store.Store, id string) (*int, *LastMessage) {
-	has, err := st.HasMailbox(id)
-	if err != nil {
-		return nil, nil
-	}
 	zero := 0
-	if !has {
+	msgs, err := st.ReadOnlyMailbox(id)
+	if errors.Is(err, os.ErrNotExist) {
 		return &zero, nil
 	}
-	if _, err := os.Stat(st.MailboxPath(id)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &zero, nil
-		}
-		return nil, nil
-	}
-	msgs, err := st.Mailbox(id, store.MailboxOptions{})
 	if err != nil {
 		return nil, nil
 	}
