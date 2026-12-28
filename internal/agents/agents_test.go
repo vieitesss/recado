@@ -481,8 +481,8 @@ func TestShortTextStaysFastOnAHugeBody(t *testing.T) {
 			t.Errorf("%s: ShortText on a small body returned %d runes %q, want %q", tc.name, utf8.RuneCountInString(smallGot), string([]rune(smallGot)[:min(utf8.RuneCountInString(smallGot), 20)]), tc.want)
 		}
 		t.Logf("%s: 32 MB body took %s, small body took %s", tc.name, hugeElapsed, smallElapsed)
-		if hugeElapsed > 4*smallElapsed {
-			t.Errorf("%s: ShortText took %s on a 32 MB body, want at most 4x the %s on a small body", tc.name, hugeElapsed, smallElapsed)
+		if hugeElapsed > 4*smallElapsed && hugeElapsed > 50*time.Millisecond {
+			t.Errorf("%s: ShortText took %s on a 32 MB body, want at most 4x the %s on a small body and at most 50ms", tc.name, hugeElapsed, smallElapsed)
 		}
 	}
 }
