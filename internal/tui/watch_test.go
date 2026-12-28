@@ -336,6 +336,35 @@ func TestWatchSnapshotLeavesUpstreamOutWithoutInstallationID(t *testing.T) {
 	}
 }
 
+func TestWatchSnapshotRefreshesSelfIDAndKeepsItOnFailedRead(t *testing.T) {
+	one := liveAgent("one", "/home/me/one", "idle", 1)
+	m := watchModel(fixedSource([]agents.Agent{one}, nil), nil)
+	current, fail := "", false
+	m.WithSelfIDSource(func() (string, error) {
+		if fail {
+			return "", errors.New("machines.toml: permission denied")
+		}
+		return current, nil
+	})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+	deliver(m, 0, []agents.Agent{one}, nil)
+	if got := findSnapshotAgent(t, m.snapshot(), "one").Upstream; got != "" {
+		t.Fatalf("upstream without an id = %q, want none", got)
+	}
+	current = "inst-1"
+	if got := findSnapshotAgent(t, m.snapshot(), "one").Upstream; got != "recado+upstream://inst-1/one" {
+		t.Fatalf("upstream after id appears = %q, want recado+upstream://inst-1/one", got)
+	}
+	fail = true
+	if got := findSnapshotAgent(t, m.snapshot(), "one").Upstream; got != "recado+upstream://inst-1/one" {
+		t.Errorf("upstream after failed read = %q, want last known recado+upstream://inst-1/one", got)
+	}
+	fail, current = false, ""
+	if got := findSnapshotAgent(t, m.snapshot(), "one").Upstream; got != "recado+upstream://inst-1/one" {
+		t.Errorf("upstream after empty read = %q, want last known recado+upstream://inst-1/one", got)
+	}
+}
+
 func TestWatchStartSnapshotIsPrintedBeforeLaterUpdates(t *testing.T) {
 	prev := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(prev)

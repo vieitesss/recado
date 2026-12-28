@@ -237,11 +237,7 @@ func (a *app) runAgentsWatch(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	selfID, err := registry.SelfIDIfSet()
-	if err != nil {
-		return err
-	}
-	m := tui.New(local, records, nil, remotes...).WithSelfID(selfID)
+	m := tui.New(local, records, nil, remotes...).WithSelfIDSource(registry.SelfIDIfSet)
 	return tui.Watch(ctx, m, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), tui.WatchOptions{Stop: cancel})
 }
 

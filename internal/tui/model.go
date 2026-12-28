@@ -223,13 +223,32 @@ type Model struct {
 	detail        bool
 	detailAddress string // the agent the detail view shows
 	selfID        string // this installation's id, when already known
+	selfIDSource  func() (string, error)
 }
 
 // WithSelfID sets this installation's id for the watch stream's upstream
 // field. It does not create the id.
 func (m *Model) WithSelfID(id string) *Model {
 	m.selfID = id
+	m.selfIDSource = nil
 	return m
+}
+
+// WithSelfIDSource reads this installation's id for each snapshot. It never
+// creates the id, and a failed or empty read keeps the last id it knew.
+func (m *Model) WithSelfIDSource(read func() (string, error)) *Model {
+	m.selfIDSource = read
+	return m
+}
+
+// currentSelfID refreshes this installation's id when its source is set.
+func (m *Model) currentSelfID() string {
+	if m.selfIDSource != nil {
+		if id, err := m.selfIDSource(); err == nil && id != "" {
+			m.selfID = id
+		}
+	}
+	return m.selfID
 }
 
 // WithClipboard sets how the view copies addresses and finds upstream ones.

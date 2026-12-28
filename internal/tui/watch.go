@@ -91,6 +91,7 @@ func (m *Model) snapshot() snapshot {
 			s.Asking++
 		}
 	}
+	selfID := m.currentSelfID()
 	for i, v := range m.machines {
 		sm := snapshotMachine{Name: v.name, Agents: make([]snapshotAgent, 0)}
 		switch {
@@ -108,8 +109,8 @@ func (m *Model) snapshot() snapshot {
 		for _, r := range m.rows {
 			if r.Group == i {
 				sa := agentSnapshot(r)
-				if m.selfID != "" && ownMachine(v.name, r) == addr.LocalMachine {
-					sa.Upstream = addr.Address{Machine: m.selfID, Agent: r.ID, Upstream: true}.String()
+				if selfID != "" && ownMachine(v.name, r) == addr.LocalMachine {
+					sa.Upstream = addr.Address{Machine: selfID, Agent: r.ID, Upstream: true}.String()
 				}
 				sm.Agents = append(sm.Agents, sa)
 			}
