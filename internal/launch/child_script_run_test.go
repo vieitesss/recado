@@ -24,6 +24,29 @@ printf '%s\n' "${TMPDIR-}" > "$out/tmpdir"
 pwd > "$out/cwd"
 `
 
+const childScriptStartMarker = "__recado_child_script_start__"
+
+// childScriptTimeoutStub stands in for the timeout tool, which macOS lacks.
+// It kills the command with status 124 once the tenths-of-a-second limit passes.
+const childScriptTimeoutStub = `#!/bin/sh
+limit=$(( $1 * 10 ))
+shift
+"$@" &
+pid=$!
+elapsed=0
+while kill -0 "$pid" 2>/dev/null; do
+	if [ "$elapsed" -ge "$limit" ]; then
+		if kill -TERM "$pid" 2>/dev/null; then
+			wait "$pid" 2>/dev/null
+			exit 124
+		fi
+	fi
+	sleep 0.1
+	elapsed=$((elapsed + 1))
+done
+wait "$pid"
+`
+
 type childScriptCase struct {
 	root  string
 	home  string
@@ -88,6 +111,7 @@ func newChildScriptCase(t *testing.T, systemdRun, systemctl string) childScriptC
 	if systemctl != "" {
 		writeExe(t, filepath.Join(c.bin, "systemctl"), systemctl)
 	}
+	writeExe(t, filepath.Join(c.bin, "timeout"), childScriptTimeoutStub)
 	writeExe(t, c.agent, childScriptAgent)
 	return c
 }
@@ -102,7 +126,8 @@ func (c childScriptCase) run(t *testing.T, shellPath, name, outName, brief strin
 	if err := os.WriteFile(prompt, []byte(brief), 0o600); err != nil {
 		t.Fatalf("write prompt: %v", err)
 	}
-	cmd := exec.Command(shellPath, "-lc", launch.ChildScript, name, prompt, "recado://local/manager", c.agent)
+	command := "printf '%s\\n' " + shell.Quote(childScriptStartMarker) + " >&2\n" + launch.ChildScript
+	cmd := exec.Command(shellPath, "-lc", command, name, prompt, "recado://local/manager", c.agent)
 	cmd.Env = []string{
 		"HOME=" + c.home,
 		"PATH=" + os.Getenv("PATH"),
@@ -120,6 +145,10 @@ func (c childScriptCase) run(t *testing.T, shellPath, name, outName, brief strin
 	if _, err := os.Stat(prompt); !os.IsNotExist(err) {
 		t.Fatalf("prompt file %s still exists (err=%v)", prompt, err)
 	}
+	_, scriptStderr, ok := strings.Cut(stderr.String(), childScriptStartMarker+"\n")
+	if !ok {
+		t.Fatalf("child script did not start after the login profiles; stderr:\n%s", stderr.String())
+	}
 	read := func(file string) string {
 		data, err := os.ReadFile(filepath.Join(out, file))
 		if err != nil {
@@ -127,7 +156,7 @@ func (c childScriptCase) run(t *testing.T, shellPath, name, outName, brief strin
 		}
 		return strings.TrimRight(string(data), "\n")
 	}
-	return stderr.String(), read("got-prompt"), read("keep"), read("addr"), read("tmpdir")
+	return scriptStderr, read("got-prompt"), read("keep"), read("addr"), read("tmpdir")
 }
 
 func suffixOf(t *testing.T, name string) string {
