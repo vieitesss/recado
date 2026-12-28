@@ -72,7 +72,7 @@ func (r Relay) Enroll(machine, id string) error {
 		return err
 	}
 	r.thawRelayForEnroll(machine, base)
-	f, err := lockSenders(base + ".senders")
+	f, err := lockSendersWait(base+".senders", sendersLockWait)
 	if err != nil {
 		return err
 	}
