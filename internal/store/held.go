@@ -164,7 +164,8 @@ func (s *Store) lockHeldQueue(peerID string) (string, func(), error) {
 }
 
 // TryLockHeldSender takes the lock that allows only one process to send to a
-// Peer at a time. ok is false when another process holds it.
+// Peer, or to drop its held messages, at a time. ok is false when another
+// process holds it.
 func (s *Store) TryLockHeldSender(peerID string) (release func(), ok bool, err error) {
 	dir, err := s.heldPeerDir(peerID)
 	if err != nil {

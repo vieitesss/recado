@@ -662,55 +662,6 @@ func TestHeldLockErrorAfterSaveExitsZeroHeld(t *testing.T) {
 	}
 }
 
-func TestMachineRmWhileSendWaitsReportsDropped(t *testing.T) {
-	alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
-	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
-	alpha.pin(beta)
-	bedA := newListenerBed(t, alpha)
-	bedA.register("asker", deadPID)
-	release, ok, err := bedA.st.TryLockHeldSender(beta.id)
-	if err != nil || !ok {
-		t.Fatalf("hold drain lock: ok=%v err=%v", ok, err)
-	}
-	defer release()
-	cmd := bedA.command(bedA.bin, "send", "recado://beta/worker", "waiting", "--json")
-	cmd.Env = envWith(bedA.env, map[string]string{"RECADO_ADDR": "asker"})
-	var out, errOut bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errOut
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitListenerFor(t, "the message to be saved on disk", func() bool {
-		held, err := bedA.st.HeldForPeer(beta.id)
-		return err == nil && len(held) == 1
-	})
-	rmOut, rmErrOut, rmErr := runNodeCLIStreams(t, bedA, "", "machine", "rm", "beta")
-	if rmErr != nil {
-		t.Fatalf("machine rm beta: %v: stdout=%q stderr=%q", rmErr, rmOut, rmErrOut)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatalf("send succeeded: stdout=%q stderr=%q, want dropped error exit 1", out.String(), errOut.String())
-		}
-		if !strings.Contains(errOut.String(), "dropped") || !strings.Contains(errOut.String(), `"beta"`) {
-			t.Errorf("stderr = %q, want the dropped message reported for beta", errOut.String())
-		}
-		if strings.Contains(errOut.String(), "held for machine") {
-			t.Errorf("stderr = %q, still reports held after machine rm", errOut.String())
-		}
-		if msgs := storedMessages(t, bedA, "asker"); len(msgs) != 0 {
-			t.Errorf("asker mailbox = %+v, want none: its command was told", msgs)
-		}
-	case <-time.After(listenerWait):
-		_ = cmd.Process.Kill()
-		<-done
-		t.Fatal("send did not return after machine rm dropped its message")
-	}
-}
-
 func TestMachineRmKeepsTheMachineWhenAHeldMessageCannotBeDropped(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("permission test needs a non-root user")

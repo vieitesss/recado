@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -75,6 +76,13 @@ func (a *app) newMachineCmd() *cobra.Command {
 			// Held messages go first: a rm that is killed or fails leaves the
 			// machine there to run it again.
 			if peerErr == nil {
+				// No send may deliver a message whose sender is being told
+				// that it was dropped.
+				release, err := a.lockHeldSender(peer.ID)
+				if err != nil {
+					return fmt.Errorf("the %s machine was not removed, as %w; run recado machine rm %s again", args[0], err, args[0])
+				}
+				defer release()
 				if err := a.dropHeldForPeer(cmd, args[0], peer); err != nil {
 					return fmt.Errorf("the %s machine was not removed, as not all its held messages could be dropped: %w; run recado machine rm %s again", args[0], err, args[0])
 				}
@@ -148,6 +156,32 @@ func (a *app) newMachineCmd() *cobra.Command {
 	})
 	cmd.AddCommand(a.newMachineIdentifyCmd(), a.newMachinePinCmd())
 	return cmd
+}
+
+// senderWait is how long machine rm waits for a send to a Peer to end.
+const senderWait = 5 * time.Second
+
+// lockHeldSender waits for the lock that allows one process at a time to send
+// to a Peer.
+func (a *app) lockHeldSender(peerID string) (release func(), err error) {
+	svc, err := a.service()
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(senderWait)
+	for {
+		release, ok, err := svc.Store.TryLockHeldSender(peerID)
+		if err != nil {
+			return nil, fmt.Errorf("its held messages could not be locked: %w", err)
+		}
+		if ok {
+			return release, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("messages are being sent to it")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // dropHeldForPeer drops the messages held for a Peer and tells their senders.

@@ -164,8 +164,12 @@ func TestMachineRmStopsSendsFromDeliveringWhatItDrops(t *testing.T) {
 	if err := rm.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if err := late.Wait(); err == nil || !strings.Contains(lateOut.String(), "dropped") {
-		t.Errorf("late send = %v, %q; want it told of the drop", err, lateOut.String())
+	err := late.Wait()
+	if got := lateOut.String(); err == nil || !strings.Contains(got, "dropped") || !strings.Contains(got, `"beta"`) || strings.Contains(got, "held for machine") {
+		t.Errorf("late send = %v, %q; want it told of the drop for beta", err, got)
+	}
+	if msgs := storedMessages(t, bed, "late"); len(msgs) != 0 {
+		t.Errorf("late mailbox = %+v, want none: its command was told", msgs)
 	}
 	if msgs := storedMessages(t, betaBed, "worker"); len(msgs) != 0 {
 		t.Errorf("beta received %+v; want nothing that was dropped", msgs)
