@@ -277,6 +277,94 @@ func TestWatchSnapshotFieldsAndAsking(t *testing.T) {
 	}
 }
 
+func TestWatchSnapshotUpstreamOnlyForAgentsOfThisMachine(t *testing.T) {
+	mgr := liveAgent("mgr", "/home/me/work", "idle", 1)
+	awayChild := agentOn("pi", "away-child", "/srv/away", "busy", 1)
+	awayChild.LaunchedBy = "recado://local/mgr"
+	remoteBoss := agentOn("pi", "boss", "/srv/boss", "idle", 1)
+	localChild := liveAgent("local-child", "/home/me/child", "busy", 1)
+	localChild.LaunchedBy = "recado://pi/boss"
+	gone := fullGoneAgent("gone-local", "/home/me/gone")
+	localRec := goneRecord("local", "gone-local", "/home/me/gone")
+	m := watchModel(fixedSource([]agents.Agent{mgr, localChild, gone}, nil), func() ([]LaunchRecord, error) {
+		return []LaunchRecord{localRec}, nil
+	}, Remote{Machine: "pi", Source: fixedSource([]agents.Agent{remoteBoss, awayChild}, nil)})
+	m.WithSelfID("inst-1")
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	m.machines[0].records = []LaunchRecord{localRec}
+	deliver(m, 0, []agents.Agent{mgr, localChild, gone}, nil)
+	deliver(m, 1, []agents.Agent{remoteBoss, awayChild}, nil)
+	s := m.snapshot()
+	local := findSnapshotAgent(t, s, "mgr")
+	if local.Upstream != "recado+upstream://inst-1/mgr" {
+		t.Errorf("local manager upstream = %q, want recado+upstream://inst-1/mgr", local.Upstream)
+	}
+	if got := findSnapshotAgent(t, s, "away-child"); got.Upstream != "" {
+		t.Errorf("agent on pi has upstream %q, want none", got.Upstream)
+	}
+	if got := findSnapshotAgent(t, s, "boss"); got.Upstream != "" {
+		t.Errorf("agent on pi group has upstream %q, want none", got.Upstream)
+	}
+	if got := findSnapshotAgent(t, s, "local-child"); got.Upstream != "recado+upstream://inst-1/local-child" {
+		t.Errorf("local agent nested under pi has upstream %q, want its local upstream", got.Upstream)
+	}
+	if got := findSnapshotAgent(t, s, "gone-local"); got.Upstream != "recado+upstream://inst-1/gone-local" {
+		t.Errorf("gone local agent has upstream %q, want its local upstream", got.Upstream)
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rawAgent(t, decoded, "away-child")["upstream"]; ok {
+		t.Errorf("remote agent JSON has upstream: %v", rawAgent(t, decoded, "away-child"))
+	}
+	if got := rawAgent(t, decoded, "mgr")["upstream"]; got != "recado+upstream://inst-1/mgr" {
+		t.Errorf("local agent JSON upstream = %v, want its upstream address", got)
+	}
+}
+
+func TestWatchSnapshotLeavesUpstreamOutWithoutInstallationID(t *testing.T) {
+	m := watchModel(fixedSource([]agents.Agent{liveAgent("one", "/home/me/one", "idle", 1)}, nil), nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+	deliver(m, 0, []agents.Agent{liveAgent("one", "/home/me/one", "idle", 1)}, nil)
+	if got := findSnapshotAgent(t, m.snapshot(), "one"); got.Upstream != "" {
+		t.Errorf("upstream = %q without an installation id, want none", got.Upstream)
+	}
+}
+
+func TestWatchSnapshotRefreshesSelfIDAndKeepsItOnFailedRead(t *testing.T) {
+	one := liveAgent("one", "/home/me/one", "idle", 1)
+	m := watchModel(fixedSource([]agents.Agent{one}, nil), nil)
+	current, fail := "", false
+	m.WithSelfIDSource(func() (string, error) {
+		if fail {
+			return "", errors.New("machines.toml: permission denied")
+		}
+		return current, nil
+	})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+	deliver(m, 0, []agents.Agent{one}, nil)
+	if got := findSnapshotAgent(t, m.snapshot(), "one").Upstream; got != "" {
+		t.Fatalf("upstream without an id = %q, want none", got)
+	}
+	current = "inst-1"
+	if got := findSnapshotAgent(t, m.snapshot(), "one").Upstream; got != "recado+upstream://inst-1/one" {
+		t.Fatalf("upstream after id appears = %q, want recado+upstream://inst-1/one", got)
+	}
+	fail = true
+	if got := findSnapshotAgent(t, m.snapshot(), "one").Upstream; got != "recado+upstream://inst-1/one" {
+		t.Errorf("upstream after failed read = %q, want last known recado+upstream://inst-1/one", got)
+	}
+	fail, current = false, ""
+	if got := findSnapshotAgent(t, m.snapshot(), "one").Upstream; got != "recado+upstream://inst-1/one" {
+		t.Errorf("upstream after empty read = %q, want last known recado+upstream://inst-1/one", got)
+	}
+}
+
 func TestWatchStartSnapshotIsPrintedBeforeLaterUpdates(t *testing.T) {
 	prev := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(prev)

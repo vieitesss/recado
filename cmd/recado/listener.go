@@ -5,7 +5,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/listener"
 	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/store"
@@ -32,19 +31,15 @@ func (a *app) newPeerListenerCmd() *cobra.Command {
 	}
 }
 
-func (a *app) listenerFor(svc *deliver.Service) listener.Listener {
-	l := listener.New(svc.Store, svc.Harnesses, svc.Machines)
-	l.Start = a.startListener
-	l.StopWait = a.stopWait
-	return l
-}
-
 func (a *app) listener() (listener.Listener, error) {
 	svc, err := a.service()
 	if err != nil {
 		return listener.Listener{}, err
 	}
-	return a.listenerFor(svc), nil
+	l := listener.New(svc.Store, svc.Harnesses, svc.Machines)
+	l.Start = a.startListener
+	l.StopWait = a.stopWait
+	return l, nil
 }
 
 // startPeerListenerIfWanted starts the hidden listener process when listen is

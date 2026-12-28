@@ -73,8 +73,10 @@ under the agent that launched them, marked `@machine` when they run on another
 one. A machine that can't be reached says so and keeps its last known agents,
 dimmed. Arrows or `j`/`k` move, `Enter` jumps to the selected agent in the Rex
 app (in the detail view, the agent shown), `d` opens the selected agent's
-detail, `r` refreshes, `esc` goes back to the list (and quits from it), and `q`
-quits. It changes nothing except what the Rex app shows.
+detail, `y` copies the selected agent's address (the agent shown in detail)
+and `Y` copies its upstream address (only for this machine's agents), `r`
+refreshes, `esc` goes back to the list (and quits from it), and `q` quits.
+It changes nothing except what the Rex app shows and the clipboard.
 
 Agents use three commands:
 
@@ -232,6 +234,7 @@ success, `1` failure, `2` usage error or unknown address.
   | Field | Meaning |
   | --- | --- |
   | `id`, `address`, `name` | as in `recado agents --json`. `address` is unique in a snapshot |
+  | `upstream` | this Machine's agents with an installation id: their upstream address, `recado+upstream://<installation id>/<agent id>`. Left out for agents of other Machines and until this installation has an id; reading the stream does not create it |
   | `depth` | 0 at the top, +1 per level |
   | `state` | `busy`, `asking`, `idle`, `gone` (its session ended, its launch is still open) or `unknown` (launched on a Machine that has never answered). A reader shows any other as it is. `gone` and `unknown` have no `since`, are never `waiting`, aren't live, and come after their live siblings |
   | `waiting` | true when it waits on its owner |
@@ -243,7 +246,8 @@ success, `1` failure, `2` usage error or unknown address.
   | `since` | when it entered its state |
 
   An `unknown` agent has only `id`, `address`, `depth`, `state` and `dir`, plus
-  `subagent` or `machine` where they apply.
+  `subagent` or `machine` where they apply and `upstream` for this Machine's
+  agents when the installation id exists.
 
 `recado <command> --help` documents the rest. Design decisions and their
 reasons are in [docs/adr](docs/adr); the vocabulary is in
