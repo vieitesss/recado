@@ -1,10 +1,6 @@
 package relay
 
 import (
-	"os"
-	"os/exec"
-	"syscall"
-
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -20,19 +16,4 @@ func (r Relay) Send(env envelope.Envelope) (deliver.Result, error) {
 // Reply answers a message and enrolls the Sender for a route that needs it.
 func (r Relay) Reply(from addr.Address, query, body string, attachments ...envelope.Attachment) (deliver.Result, error) {
 	return r.Delivery.Reply(from, query, body, r.Enroll, attachments...)
-}
-
-// startDetached launches a detached relay for machine under root's state directory.
-func startDetached(root, machine string) error {
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(executable, "relay", machine)
-	cmd.Env = append(os.Environ(), "RECADO_STATE_DIR="+root)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	return cmd.Process.Release()
 }
