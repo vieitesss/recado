@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -29,30 +30,7 @@ agent's session; otherwise set REX_CLIENT to choose one.`,
 			if err != nil {
 				return usage(err)
 			}
-			if !to.IsLocal() {
-				return fmt.Errorf("agent %s is on Machine %s; recado can't show agents of other Machines yet",
-					focus.Clean(args[0]), focus.Clean(to.Machine))
-			}
-			st, err := a.storeForLookup()
-			if err != nil {
-				return err
-			}
-			ag, err := st.ResolveRecipient(to.Agent)
-			if err != nil {
-				return err
-			}
-			if !ag.Live() {
-				label := focus.Clean(ag.Name)
-				if label == "" {
-					label = focus.Clean(ag.ID)
-				}
-				return fmt.Errorf("agent %s is gone", label)
-			}
-			res, err := focus.Jump(cmd.Context(), focus.Target{
-				ID:    ag.ID,
-				Name:  ag.Name,
-				Block: ag.RexBlock,
-			}, os.Getenv("REX_CLIENT"), a.focusRex)
+			res, err := a.focusAgent(cmd.Context(), to)
 			if err != nil {
 				return err
 			}
@@ -77,4 +55,33 @@ agent's session; otherwise set REX_CLIENT to choose one.`,
 			return err
 		}),
 	}
+}
+
+// focusAgent runs the lookup and Rex jump for an already parsed address.
+// The focus command and the TUI's Enter share it.
+func (a *app) focusAgent(ctx context.Context, to addr.Address) (focus.Result, error) {
+	if !to.IsLocal() {
+		return focus.Result{}, fmt.Errorf("agent %s is on Machine %s; recado can't show agents of other Machines yet",
+			focus.Clean(to.Agent), focus.Clean(to.Machine))
+	}
+	st, err := a.storeForLookup()
+	if err != nil {
+		return focus.Result{}, err
+	}
+	ag, err := st.ResolveRecipient(to.Agent)
+	if err != nil {
+		return focus.Result{}, err
+	}
+	if !ag.Live() {
+		label := focus.Clean(ag.Name)
+		if label == "" {
+			label = focus.Clean(ag.ID)
+		}
+		return focus.Result{}, fmt.Errorf("agent %s is gone", label)
+	}
+	return focus.Jump(ctx, focus.Target{
+		ID:    ag.ID,
+		Name:  ag.Name,
+		Block: ag.RexBlock,
+	}, os.Getenv("REX_CLIENT"), a.focusRex)
 }

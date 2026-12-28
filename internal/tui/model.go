@@ -1,5 +1,5 @@
 // Package tui shows the live agents of this Machine and of the configured ones
-// in a read-only terminal view.
+// in a terminal view.
 package tui
 
 import (
@@ -39,6 +39,9 @@ type LaunchRecord struct {
 
 // RecordSource reads this Machine's launch records.
 type RecordSource func() ([]LaunchRecord, error)
+
+// Jump shows the agent at address in the owner's Rex app, as recado focus does.
+type Jump func(address string) error
 
 // Read lists the local agents, gone ones only when withGone is set, without
 // running rex, which the view never shows.
@@ -110,8 +113,8 @@ const (
 	retryInterval   = time.Minute // while a remote Machine fails
 	remoteTimeout   = 10 * time.Second
 
-	keysLine       = "↑↓/jk move  d detail  r refresh  q/esc/ctrl+c quit"
-	detailKeysLine = "esc back  q/ctrl+c quit"
+	keysLine       = "↑↓/jk move  Enter jump  d detail  r refresh  q/esc/ctrl+c quit"
+	detailKeysLine = "Enter jump  esc back  q/ctrl+c quit"
 )
 
 type loadMsg struct {
@@ -125,6 +128,10 @@ type loadMsg struct {
 type recordsMsg struct {
 	records []LaunchRecord
 	err     error
+}
+
+type jumpDoneMsg struct {
+	err error
 }
 
 type tickMsg struct {
@@ -184,6 +191,9 @@ type Model struct {
 	home           string
 	records        RecordSource
 	recordsReading bool
+	jump           Jump
+	jumpRunning    bool
+	jumpErr        string
 
 	width, height int
 	machines      []*machineView // this Machine first
@@ -196,10 +206,11 @@ type Model struct {
 }
 
 // New makes a model that reads this Machine through local and its launch
-// records through records, and each of remotes. records may be nil.
-func New(local Source, records RecordSource, remotes ...Remote) *Model {
+// records through records, that jumps through jump, and reads each of remotes.
+// records and jump may be nil.
+func New(local Source, records RecordSource, jump Jump, remotes ...Remote) *Model {
 	home, _ := os.UserHomeDir()
-	m := &Model{now: time.Now, home: home, records: records}
+	m := &Model{now: time.Now, home: home, records: records, jump: jump}
 	m.machines = append(m.machines, &machineView{name: addr.LocalMachine, source: local})
 	for _, r := range remotes {
 		m.machines = append(m.machines, &machineView{name: r.Machine, source: r.Source})
@@ -208,8 +219,8 @@ func New(local Source, records RecordSource, remotes ...Remote) *Model {
 }
 
 // Run starts the view on in and out.
-func Run(in io.Reader, out io.Writer, local Source, records RecordSource, remotes ...Remote) error {
-	p := tea.NewProgram(New(local, records, remotes...), tea.WithInput(in), tea.WithOutput(out))
+func Run(in io.Reader, out io.Writer, local Source, records RecordSource, jump Jump, remotes ...Remote) error {
+	p := tea.NewProgram(New(local, records, jump, remotes...), tea.WithInput(in), tea.WithOutput(out))
 	_, err := p.Run()
 	return err
 }
@@ -305,6 +316,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.clamp()
 	case tea.KeyPressMsg:
+		m.jumpErr = ""
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
@@ -315,6 +327,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, tea.Quit
+		case "enter":
+			if m.jumpRunning {
+				return m, nil
+			}
+			address, why := m.jumpTarget()
+			if why != "" {
+				m.jumpErr = why
+				return m, nil
+			}
+			if address == "" || m.jump == nil {
+				return m, nil
+			}
+			m.jumpRunning = true
+			jump := m.jump
+			return m, func() tea.Msg { return jumpDoneMsg{err: jump(address)} }
 		case "d":
 			if !m.detail {
 				if address := m.selectedAddress(); address != "" {
@@ -333,6 +360,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "r":
 			return m, m.loadAll()
 		}
+	case jumpDoneMsg:
+		m.jumpRunning = false
+		if msg.err != nil {
+			m.jumpErr = printable(msg.err.Error())
+		}
+		return m, nil
 	case tickMsg:
 		if v := m.machines[msg.machine]; msg.gen == v.tickGen && !v.refreshing {
 			return m, m.load(msg.machine)
@@ -492,6 +525,62 @@ func (m *Model) move(delta int) {
 	m.clamp()
 }
 
+func (m *Model) jumpTarget() (string, string) {
+	address := m.selectedAddress()
+	if m.detail {
+		address = m.detailAddress
+	}
+	if address == "" {
+		return "", ""
+	}
+	to, err := addr.Parse(address)
+	if err != nil {
+		return "", printable(err.Error())
+	}
+	a, ok := m.shownAgent(address)
+	if !ok {
+		if !m.detail && !to.IsLocal() {
+			return "", otherMachineMessage(to)
+		}
+		return "", "agent no longer listed: " + printable(address)
+	}
+	switch {
+	case a.State == "unknown":
+		return "", fmt.Sprintf("agent %s is unknown: Machine %s has not answered", agentLabel(a), printable(to.Machine))
+	case a.State == "gone" || !a.Live:
+		return "", fmt.Sprintf("agent %s is gone", agentLabel(a))
+	case !to.IsLocal():
+		return "", otherMachineMessage(to)
+	case a.RexBlock == "":
+		return "", fmt.Sprintf("agent %s has no recorded Rex block", agentLabel(a))
+	}
+	return address, ""
+}
+
+func (m *Model) shownAgent(address string) (agents.Agent, bool) {
+	for _, v := range m.machines {
+		for _, a := range v.shown {
+			if a.Address == address {
+				return a, true
+			}
+		}
+	}
+	return agents.Agent{}, false
+}
+
+func agentLabel(a agents.Agent) string {
+	label := printable(a.Name)
+	if label == "" {
+		label = printable(a.ID)
+	}
+	return label
+}
+
+func otherMachineMessage(to addr.Address) string {
+	return fmt.Sprintf("agent %s is on Machine %s; recado can't show agents of other Machines yet",
+		printable(to.Agent), printable(to.Machine))
+}
+
 func (m *Model) notes() []string {
 	notes := []string{}
 	local := m.machines[0] // another Machine's failure shows in its heading
@@ -503,6 +592,9 @@ func (m *Model) notes() []string {
 	}
 	if note := damageNote(local.damaged); note != "" {
 		notes = append(notes, note)
+	}
+	if m.jumpErr != "" {
+		notes = append(notes, printable(m.jumpErr))
 	}
 	return notes
 }
@@ -787,16 +879,24 @@ func (m *Model) detailView() tea.View {
 	width, height := m.viewWidth(), m.viewHeight()
 	body := m.detailBody()
 	room := height - 1
+	note := ""
+	if m.jumpErr != "" && room > 0 {
+		note = clip(printable(m.jumpErr), width)
+		room--
+	}
 	if room < 0 {
 		room = 0
 	}
-	lines := make([]string, 0, room+1)
+	lines := make([]string, 0, height)
 	for i := 0; i < room; i++ {
 		if i < len(body) {
 			lines = append(lines, clip(body[i], width))
 		} else {
 			lines = append(lines, "")
 		}
+	}
+	if note != "" {
+		lines = append(lines, note)
 	}
 	lines = append(lines, clip(detailKeysLine, width))
 	v := tea.NewView(strings.Join(lines, "\n"))

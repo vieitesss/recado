@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,10 +33,57 @@ func TestTuiHelpNamesTheDetailKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"d opens", "detail", "esc", "ctrl+c"} {
+	for _, want := range []string{"d opens", "detail", "esc", "ctrl+c", "Enter"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("tui help missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestTuiHelpSaysItOnlyChangesRexApp(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	out, err := exec(t, a, "", "tui", "--help")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "changes nothing except what the Rex app shows") {
+		t.Errorf("tui help does not say what the view changes:\n%s", out)
+	}
+	if strings.Contains(out, "read-only") {
+		t.Errorf("tui help still calls the view read-only:\n%s", out)
+	}
+}
+
+func TestTuiJumpUsesTheSharedFocusJump(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	writeAgent(t, a, "worker", liveAgent("worker", "build", "block-1"))
+	var calls [][]string
+	a.focusRex = successfulJumpRex(&calls)
+	jump := a.tuiJump(context.Background())
+	if err := jump("recado://local/worker"); err != nil {
+		t.Fatalf("tui jump: %v", err)
+	}
+	if len(calls) != 4 {
+		t.Errorf("rex calls = %q, want the four focus jump calls", calls)
+	}
+
+	writeAgent(t, a, "plain", liveAgent("plain", "plain", ""))
+	before := len(calls)
+	err := jump("recado://local/plain")
+	if err == nil || !strings.Contains(err.Error(), "no recorded Rex block") {
+		t.Errorf("tui jump without block = %v, want no recorded Rex block", err)
+	}
+	if len(calls) != before {
+		t.Errorf("tui jump without block called rex: %q", calls[before:])
+	}
+
+	writeAgent(t, a, "gone", fmt.Sprintf(`{"harness":"fake","pid":%d,"name":"old","rex_block":"block-old"}`, deadPID))
+	err = jump("recado://local/gone")
+	if err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Errorf("tui jump to gone agent = %v, want gone", err)
+	}
+	if len(calls) != before {
+		t.Errorf("tui jump to gone agent called rex: %q", calls[before:])
 	}
 }
 
