@@ -417,57 +417,93 @@ func (s *Store) findHeldEntryName(dir, id string) (string, bool, error) {
 	return "", false, nil
 }
 
-// readHeldLocked reads the queue while the caller holds its lock. Damaged
-// entries are set aside by renaming and reported; the entries behind them
-// stay.
-func (s *Store) readHeldLocked(peerID, dir string) ([]HeldMessage, error) {
-	s.cleanupHeldOutcomesLocked(dir)
-	names, err := s.heldEntryNames(dir)
-	if err != nil {
-		return nil, err
-	}
-	sort.Strings(names)
-	var msgs []HeldMessage
-	queueDir := filepath.Join(dir, heldQueueDirName)
-	for _, name := range names {
-		entryPath := filepath.Join(queueDir, name)
-		if _, _, ok := parseHeldEntryName(name); !ok {
-			cause := errors.New("invalid entry name")
-			if err := s.setAsideHeldFile(dir, name); err != nil {
-				s.warnHeld("warning: held/%s/queue/%s: damaged entry could not be set aside: %v; entry left in queue\n", peerID, name, err)
-			} else {
-				s.warnHeld("warning: held/%s/queue/%s: damaged entry set aside: %v\n", peerID, name, cause)
-			}
-			continue
-		}
+// readHeldEntry reads one queue entry while the caller holds the queue's lock.
+// A damaged entry is set aside by renaming and reported. ok says that m is the
+// entry's message; err, that the entry gave none and is still in the queue.
+func (s *Store) readHeldEntry(peerID, dir, name string) (m HeldMessage, ok bool, err error) {
+	var cause error
+	if _, _, valid := parseHeldEntryName(name); !valid {
+		cause = errors.New("invalid entry name")
+	} else {
+		entryPath := filepath.Join(dir, heldQueueDirName, name)
 		if s.HeldRead != nil {
 			s.HeldRead(entryPath)
 		}
-		data, err := os.ReadFile(entryPath)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+		data, readErr := os.ReadFile(entryPath)
+		if errors.Is(readErr, os.ErrNotExist) {
+			return HeldMessage{}, false, nil
 		}
-		if err != nil {
-			s.warnHeld("warning: held/%s/queue/%s: could not read entry: %v\n", peerID, name, err)
-			continue
+		if readErr != nil {
+			s.warnHeld("warning: held/%s/queue/%s: could not read entry: %v\n", peerID, name, readErr)
+			return HeldMessage{}, false, readErr
 		}
-		m, err := decodeHeldMessage(peerID, data)
-		if err != nil {
-			if renameErr := s.setAsideHeldFile(dir, name); renameErr != nil {
-				s.warnHeld("warning: held/%s/queue/%s: damaged entry could not be set aside: %v: %v; entry left in queue\n", peerID, name, err, renameErr)
-			} else {
-				s.warnHeld("warning: held/%s/queue/%s: damaged entry set aside: %v\n", peerID, name, err)
-			}
-			continue
+		m, cause = decodeHeldMessage(peerID, data)
+	}
+	if cause != nil {
+		if renameErr := s.setAsideHeldFile(dir, name); renameErr != nil {
+			s.warnHeld("warning: held/%s/queue/%s: damaged entry could not be set aside: %v: %v; entry left in queue\n", peerID, name, cause, renameErr)
+			return HeldMessage{}, false, renameErr
 		}
-		lastError, lastAt := s.readHeldAttempt(dir, name)
-		if lastError != "" || !lastAt.IsZero() {
-			m.LastError = lastError
-			m.LastErrorAt = lastAt
+		s.warnHeld("warning: held/%s/queue/%s: damaged entry set aside: %v\n", peerID, name, cause)
+		return HeldMessage{}, false, nil
+	}
+	lastError, lastAt := s.readHeldAttempt(dir, name)
+	if lastError != "" || !lastAt.IsZero() {
+		m.LastError = lastError
+		m.LastErrorAt = lastAt
+	}
+	return m, true, nil
+}
+
+// sortedHeldNames lists the queue's entries, oldest first, without reading any.
+func (s *Store) sortedHeldNames(dir string) ([]string, error) {
+	names, err := s.heldEntryNames(dir)
+	sort.Strings(names)
+	return names, err
+}
+
+// readHeldLocked reads the whole queue while the caller holds its lock.
+func (s *Store) readHeldLocked(peerID, dir string) ([]HeldMessage, error) {
+	s.cleanupHeldOutcomesLocked(dir)
+	names, err := s.sortedHeldNames(dir)
+	if err != nil {
+		return nil, err
+	}
+	var msgs []HeldMessage
+	for _, name := range names {
+		if m, ok, _ := s.readHeldEntry(peerID, dir, name); ok {
+			msgs = append(msgs, m)
 		}
-		msgs = append(msgs, m)
 	}
 	return msgs, nil
+}
+
+// NextHeld returns the oldest message held for a Peer, reading no other, and
+// whether ownID is still in the queue. head is nil when none can be read. An
+// entry that gives no message is added to skip, so it is not tried again.
+func (s *Store) NextHeld(peerID, ownID string, skip map[string]bool) (head *HeldMessage, ownPresent bool, err error) {
+	dir, release, err := s.lockHeldQueue(peerID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	s.cleanupHeldOutcomesLocked(dir)
+	names, err := s.sortedHeldNames(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, name := range names {
+		if skip[name] {
+			continue
+		}
+		if m, ok, _ := s.readHeldEntry(peerID, dir, name); ok {
+			head = &m
+			break
+		}
+		skip[name] = true
+	}
+	_, ownPresent, err = s.findHeldEntryName(dir, ownID)
+	return head, ownPresent, err
 }
 
 // HeldForPeer returns the messages held for a Peer, oldest first.
@@ -703,19 +739,19 @@ func (s *Store) GiveUpHeldWait(peerID, id string, w *HeldWaiter) (HeldWaitReport
 		w.Close()
 		return HeldWaitReport{Result: res, HasResult: true}, nil
 	}
-	msgs, err := s.readHeldLocked(peerID, dir)
+	names, err := s.sortedHeldNames(dir)
 	if err != nil {
 		return HeldWaitReport{}, err
 	}
 	report := HeldWaitReport{}
-	if len(msgs) > 0 {
-		report.HeadLastError = msgs[0].LastError
-	}
-	for _, m := range msgs {
-		if m.Envelope.ID == id {
+	for i, name := range names {
+		_, entryID, ok := parseHeldEntryName(name)
+		if i == 0 {
+			report.HeadLastError, _ = s.readHeldAttempt(dir, name)
+		}
+		if ok && entryID == id {
 			report.OwnPresent = true
-			report.OwnLastError = m.LastError
-			break
+			report.OwnLastError, _ = s.readHeldAttempt(dir, name)
 		}
 	}
 	w.Close()

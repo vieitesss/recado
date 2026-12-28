@@ -120,24 +120,7 @@ func (s *Service) toPeer(env envelope.Envelope, p machine.Peer) (Result, error) 
 			return s.drainPeer(p, env, deadline, waiter)
 		}
 		if time.Now().After(deadline) {
-			report, err := s.Store.GiveUpHeldWait(p.ID, env.ID, waiter)
-			if err != nil {
-				return heldResult(p, env, fmt.Sprintf("could not read its state: %v", err)), nil
-			}
-			if report.HasResult {
-				return resultFromHeld(p, env, report.Result)
-			}
-			if !report.OwnPresent {
-				return Result{}, droppedError(p, "the message is no longer in the held queue")
-			}
-			reason := report.OwnLastError
-			if reason == "" {
-				reason = report.HeadLastError
-			}
-			if reason == "" {
-				reason = "another send is still waiting for the machine"
-			}
-			return heldResult(p, env, reason), nil
+			return s.stillHeld(p, env, waiter, "", "another send is still waiting for the machine")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -174,20 +157,14 @@ func (s *Service) drainPeer(p machine.Peer, own envelope.Envelope, deadline time
 	if found {
 		return resultFromHeld(p, own, res)
 	}
+	unreadable := map[string]bool{}
 	for {
 		if time.Now().After(deadline) {
-			return s.heldResultFor(p, own, "timed out sending held messages"), nil
+			return s.stillHeld(p, own, waiter, "", "timed out sending held messages")
 		}
-		msgs, err := s.Store.HeldForPeer(p.ID)
+		head, ownPresent, err := s.Store.NextHeld(p.ID, own.ID, unreadable)
 		if err != nil {
 			return heldResult(p, own, fmt.Sprintf("could not read its queue: %v", err)), nil
-		}
-		ownPresent := false
-		for i := range msgs {
-			if msgs[i].Envelope.ID == own.ID {
-				ownPresent = true
-				break
-			}
 		}
 		if !ownPresent {
 			res, found, err := s.Store.TakeHeldResult(p.ID, own.ID, waiter)
@@ -199,8 +176,9 @@ func (s *Service) drainPeer(p machine.Peer, own envelope.Envelope, deadline time
 			}
 			return Result{}, droppedError(p, "the message is no longer in the held queue")
 		}
-		// The queue is oldest first, and our own message was appended last.
-		head := &msgs[0]
+		if head == nil {
+			return s.stillHeld(p, own, waiter, "the held message could not be read", "")
+		}
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		res := s.sendPeer(ctx, p, head.Envelope)
 		cancel()
@@ -215,7 +193,7 @@ func (s *Service) drainPeer(p machine.Peer, own envelope.Envelope, deadline time
 					s.consumeOwnResult(p.ID, own.ID, waiter)
 					return Result{Message: store.Message{Envelope: own, Short: strings.ToLower(own.ID), State: store.StateStored}}, nil
 				}
-				return heldResult(p, own, fmt.Sprintf("message %s was stored by machine %q, but its held entry could not be removed: %v", head.Envelope.ID, p.Name, err)), nil
+				return s.stillHeld(p, own, waiter, fmt.Sprintf("message %s was stored by machine %q, but its held entry could not be removed: %v", head.Envelope.ID, p.Name, err), "")
 			}
 			if head.Envelope.ID == own.ID {
 				s.consumeOwnResult(p.ID, own.ID, waiter)
@@ -243,7 +221,7 @@ func (s *Service) drainPeer(p machine.Peer, own envelope.Envelope, deadline time
 				return Result{}, refusalError(p, own, reason)
 			}
 			if err != nil {
-				return heldResult(p, own, fmt.Sprintf("message %s was refused by machine %q, but its held entry could not be removed: %v", head.Envelope.ID, p.Name, err)), nil
+				return s.stillHeld(p, own, waiter, fmt.Sprintf("message %s was refused by machine %q, but its held entry could not be removed: %v", head.Envelope.ID, p.Name, err), "")
 			}
 		default:
 			reason := oneLine(peerFailureReason(res))
@@ -251,27 +229,32 @@ func (s *Service) drainPeer(p machine.Peer, own envelope.Envelope, deadline time
 			if head.Envelope.ID != own.ID {
 				_ = s.Store.UpdateHeldError(p.ID, own.ID, reason, s.nowTime())
 			}
-			if outcome, found, rerr := s.Store.TakeHeldResult(p.ID, own.ID, waiter); rerr == nil && found {
-				return resultFromHeld(p, own, outcome)
-			}
-			return heldResult(p, own, reason), nil
+			return s.stillHeld(p, own, waiter, reason, "")
 		}
 	}
 }
 
-func (s *Service) heldResultFor(p machine.Peer, own envelope.Envelope, fallback string) Result {
-	msgs, err := s.Store.HeldForPeer(p.ID)
-	if err == nil {
-		for _, m := range msgs {
-			if m.Envelope.ID == own.ID && m.LastError != "" {
-				return heldResult(p, own, m.LastError)
-			}
-		}
-		if len(msgs) > 0 && msgs[0].LastError != "" {
-			return heldResult(p, own, msgs[0].LastError)
+// stillHeld ends the wait of a command whose message was not taken. It closes
+// the waiter under the queue's lock, so that no outcome is written for a command
+// that will not read it. Without a reason it gives the message's last error,
+// else the head's, else fallback.
+func (s *Service) stillHeld(p machine.Peer, own envelope.Envelope, waiter *store.HeldWaiter, reason, fallback string) (Result, error) {
+	report, err := s.Store.GiveUpHeldWait(p.ID, own.ID, waiter)
+	if err != nil {
+		return heldResult(p, own, fmt.Sprintf("could not read its state: %v", err)), nil
+	}
+	if report.HasResult {
+		return resultFromHeld(p, own, report.Result)
+	}
+	if !report.OwnPresent {
+		return Result{}, droppedError(p, "the message is no longer in the held queue")
+	}
+	for _, r := range []string{reason, report.OwnLastError, report.HeadLastError} {
+		if r != "" {
+			return heldResult(p, own, r), nil
 		}
 	}
-	return heldResult(p, own, fallback)
+	return heldResult(p, own, fallback), nil
 }
 
 func peerFailureReason(res PeerResult) string {
