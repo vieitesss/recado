@@ -1,5 +1,5 @@
 // Package tui shows the live agents of this Machine and of the configured ones
-// in a terminal view.
+// in a terminal view or a JSON Lines stream.
 package tui
 
 import (
@@ -142,19 +142,22 @@ type tickMsg struct {
 // machineView is the last listing of one Machine and its refresh timer. Each
 // Machine is read on its own, so a slow one never delays the others.
 type machineView struct {
-	name       string
-	source     Source
-	loaded     bool // has been read at least once
-	refreshing bool
-	tickGen    uint64
-	agents     []agents.Agent
-	retained   []agents.Agent // live rows kept while a withGone read decides
-	shown      []agents.Agent // agents plus the gone and unknown rows from records
-	damaged    []error
-	records    []LaunchRecord
-	recordsErr error
-	err        error     // of the last read
-	readAt     time.Time // of the last good read
+	name        string
+	source      Source
+	localEvery  time.Duration
+	remoteEvery time.Duration
+	retryEvery  time.Duration
+	loaded      bool // has been read at least once
+	refreshing  bool
+	tickGen     uint64
+	agents      []agents.Agent
+	retained    []agents.Agent // live rows kept while a withGone read decides
+	shown       []agents.Agent // agents plus the gone and unknown rows from records
+	damaged     []error
+	records     []LaunchRecord
+	recordsErr  error
+	err         error     // of the last read
+	readAt      time.Time // of the last good read
 }
 
 func (v *machineView) local() bool { return addr.IsLocalMachine(v.name) }
@@ -163,11 +166,11 @@ func (v *machineView) local() bool { return addr.IsLocalMachine(v.name) }
 func (v *machineView) interval() time.Duration {
 	switch {
 	case v.local():
-		return refreshInterval
+		return v.localEvery
 	case v.err != nil:
-		return retryInterval
+		return v.retryEvery
 	}
-	return remoteInterval
+	return v.remoteEvery
 }
 
 // heading is the line above the Machine's agents.
@@ -191,6 +194,7 @@ type Model struct {
 	home           string
 	records        RecordSource
 	recordsReading bool
+	tick           func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
 	jump           Jump
 	jumpRunning    bool
 	jumpErr        string
@@ -211,9 +215,15 @@ type Model struct {
 func New(local Source, records RecordSource, jump Jump, remotes ...Remote) *Model {
 	home, _ := os.UserHomeDir()
 	m := &Model{now: time.Now, home: home, records: records, jump: jump}
-	m.machines = append(m.machines, &machineView{name: addr.LocalMachine, source: local})
+	m.machines = append(m.machines, &machineView{
+		name: addr.LocalMachine, source: local,
+		localEvery: refreshInterval, remoteEvery: remoteInterval, retryEvery: retryInterval,
+	})
 	for _, r := range remotes {
-		m.machines = append(m.machines, &machineView{name: r.Machine, source: r.Source})
+		m.machines = append(m.machines, &machineView{
+			name: r.Machine, source: r.Source,
+			localEvery: refreshInterval, remoteEvery: remoteInterval, retryEvery: retryInterval,
+		})
 	}
 	return m
 }
@@ -304,10 +314,18 @@ func (m *Model) loadRecords() tea.Cmd {
 }
 
 func (m *Model) scheduleTick(machine int) tea.Cmd {
+	return m.scheduleTickAfter(machine, m.machines[machine].interval())
+}
+
+func (m *Model) scheduleTickAfter(machine int, d time.Duration) tea.Cmd {
 	v := m.machines[machine]
 	v.tickGen++
 	gen := v.tickGen
-	return tea.Tick(v.interval(), func(time.Time) tea.Msg { return tickMsg{machine: machine, gen: gen} })
+	tick := tea.Tick
+	if m.tick != nil {
+		tick = m.tick
+	}
+	return tick(d, func(time.Time) tea.Msg { return tickMsg{machine: machine, gen: gen} })
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {

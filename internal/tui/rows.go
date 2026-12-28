@@ -16,19 +16,24 @@ import (
 
 // Row is one line of the agent list, with every value ready to show.
 type Row struct {
-	ID       string
-	Address  string // as reached from this Machine, unique in the list
-	Group    int    // the group the row is shown in
-	Depth    int
-	State    string
-	Dir      string
-	Harness  string
-	Model    string
-	Age      string
-	Waiting  bool
-	Subagent bool   // a top-level Subagent whose creator is not listed
-	Machine  string // the agent's Machine, when it is not its group's
-	Stale    bool   // from a Machine whose last read failed
+	ID         string
+	Address    string // as reached from this Machine, unique in the list
+	Name       string
+	Group      int // the group the row is shown in
+	Depth      int
+	State      string
+	RawState   string
+	Dir        string
+	Harness    string
+	RawHarness string
+	Model      string
+	RawModel   string
+	Since      string
+	Age        string
+	Waiting    bool
+	Subagent   bool   // a top-level Subagent whose creator is not listed
+	Machine    string // the agent's Machine, when it is not its group's
+	Stale      bool   // from a Machine whose last read failed
 }
 
 // mark is what follows a row's columns.
@@ -128,6 +133,7 @@ func BuildRows(groups []Group, now time.Time, home string) []Row {
 	harnesses := make([]string, n)
 	models := make([]string, n)
 	ages := make([]string, n)
+	since := make([]string, n)
 	times := make([]time.Time, n)
 	knownTime := make([]bool, n)
 	waiting := make([]bool, n)
@@ -142,6 +148,10 @@ func BuildRows(groups []Group, now time.Time, home string) []Row {
 		if a.Live {
 			times[i], knownTime[i] = stateTime(a)
 			ages[i] = formatAge(now, times[i], knownTime[i])
+			since[i] = a.StateTS
+			if since[i] == "" {
+				since[i] = a.Started
+			}
 		} else {
 			ages[i] = "-"
 		}
@@ -217,8 +227,10 @@ func BuildRows(groups []Group, now time.Time, home string) []Row {
 			machine = own.Machine
 		}
 		rows = append(rows, Row{
-			ID: list[i].ID, Address: list[i].Address, Group: group, Depth: depth, State: state,
-			Dir: dirs[i], Harness: harnesses[i], Model: models[i], Age: ages[i],
+			ID: list[i].ID, Address: list[i].Address, Name: list[i].Name,
+			Group: group, Depth: depth, State: state, RawState: list[i].State,
+			Dir: dirs[i], Harness: harnesses[i], RawHarness: list[i].Harness,
+			Model: models[i], RawModel: list[i].Model, Since: since[i], Age: ages[i],
 			Waiting: waiting[i], Subagent: orphan, Machine: machine, Stale: own.Stale,
 		})
 		for _, c := range children[i] {
