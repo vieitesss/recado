@@ -53,7 +53,9 @@ func parseVersion(v string) ([3]int, bool) {
 	return out, true
 }
 
-func lookupEnv(env []string, name string) (string, bool) {
+// LookupEnv reads a variable as os.Getenv does: the first occurrence wins.
+// ok is false when the variable is missing or its first occurrence is empty.
+func LookupEnv(env []string, name string) (string, bool) {
 	prefix := name + "="
 	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, prefix); ok {
@@ -67,7 +69,7 @@ func lookupEnv(env []string, name string) (string, bool) {
 // declared one. A shim exports it to everything the agent spawns, so a harness
 // started as a child inherits the name of the harness that started it.
 func EnvHarness(env []string) string {
-	name, _ := lookupEnv(env, HarnessEnv)
+	name, _ := LookupEnv(env, HarnessEnv)
 	return name
 }
 

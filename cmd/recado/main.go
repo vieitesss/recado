@@ -23,6 +23,7 @@ import (
 	"github.com/vieitesss/recado/internal/focus"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/relay"
 	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -240,7 +241,7 @@ func (a *app) service() (*deliver.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &deliver.Service{Store: st, Harnesses: a.Harnesses, Machines: r}, nil
+	return relay.New(st, a.Harnesses, r).Delivery, nil
 }
 
 func (a *app) caller() caller.Resolver {

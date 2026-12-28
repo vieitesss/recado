@@ -34,6 +34,50 @@ import (
 	"github.com/vieitesss/recado/internal/launch/util"
 )
 
+// tmpdirScript points TMPDIR at this Subagent's directory under ~/.cache/recado/tmp.
+var tmpdirScript = `
+subagent_suffix=${RECADO_ADDR#"${RECADO_ADDR%` + strings.Repeat("?", state.SuffixLen) + `}"}
+subagent_tmpdir="$HOME/` + state.TempDirRel + `/$subagent_suffix"
+if (umask 077 && mkdir -p "$subagent_tmpdir") 2>/dev/null; then
+	export TMPDIR="$subagent_tmpdir"
+else
+	printf "%s\n" "[subagent] warning: cannot create TMPDIR $subagent_tmpdir; keeping inherited TMPDIR" >&2
+fi
+`
+
+const (
+	// subagentSlice is the shared capped slice every Subagent runs in.
+	subagentSlice = "recado-subagents.slice"
+	// subagentScopeArgs are spliced into the script so zsh never splits a variable.
+	subagentScopeArgs = "--user --scope --quiet --collect --slice=" + subagentSlice + " --property=OOMPolicy=continue"
+)
+
+// memoryCapScript runs the Subagent in the shared capped slice, probing before exec because there is no way back.
+var memoryCapScript = `
+subagent_timeout=5
+# Probe before exec: after exec there is no way back to an uncapped start.
+if command -v systemd-run >/dev/null 2>&1 &&
+	command -v systemctl >/dev/null 2>&1 &&
+	command -v timeout >/dev/null 2>&1 &&
+	timeout "$subagent_timeout" systemctl --user set-property --runtime ` + subagentSlice + ` MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1; then
+	# Older systemd-run lacks --expand-environment=no and rejects it, so ask before passing it.
+	case "$(timeout "$subagent_timeout" systemd-run --help 2>/dev/null)" in
+	*--expand-environment*)
+		if timeout "$subagent_timeout" systemd-run ` + subagentScopeArgs + ` --expand-environment=no -- /bin/sh -c true >/dev/null 2>&1; then
+			exec systemd-run ` + subagentScopeArgs + ` --expand-environment=no -- "$@" "$prompt"
+		fi
+		;;
+	*)
+		if timeout "$subagent_timeout" systemd-run ` + subagentScopeArgs + ` -- /bin/sh -c true >/dev/null 2>&1; then
+			exec systemd-run ` + subagentScopeArgs + ` -- "$@" "$prompt"
+		fi
+		;;
+	esac
+fi
+printf "%s\n" "[subagent] warning: systemd-run or its user manager is unavailable; running without the Subagent memory cap" >&2
+exec "$@" "$prompt"
+`
+
 var childScript = `
 if ! prompt=$(cat "$1"); then
 	printf "%s\n" "[subagent] cannot read prompt file: $1" >&2
@@ -45,8 +89,7 @@ rm -f "$1"
 unset ` + strings.Join(sessionUnsetVars(), " ") + `
 export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1
 shift 2
-exec "$@" "$prompt"
-`
+` + tmpdirScript + memoryCapScript
 
 // sessionUnsetVars collects the session variables every default adapter
 // exports, so a launched agent does not inherit the session that started it.
@@ -423,19 +466,20 @@ func launchName(stage string) string {
 	taken := map[string]struct{}{}
 	if recs, err := state.Open().List(); err == nil {
 		for _, rec := range recs {
-			taken[rec.Name] = struct{}{}
+			if suffix, ok := state.SubagentSuffix(rec.Name); ok {
+				taken[suffix] = struct{}{}
+			}
 		}
 	}
-	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 	for {
-		var b [6]byte
+		var b [state.SuffixLen]byte
 		rand.Read(b[:])
 		for i := range b {
-			b[i] = alphabet[int(b[i])%len(alphabet)]
+			b[i] = state.SuffixAlphabet[int(b[i])%len(state.SuffixAlphabet)]
 		}
-		name := "subagent-" + stage + "-" + string(b[:])
-		if _, exists := taken[name]; !exists {
-			return name
+		suffix := string(b[:])
+		if _, exists := taken[suffix]; !exists {
+			return "subagent-" + stage + "-" + suffix
 		}
 	}
 }

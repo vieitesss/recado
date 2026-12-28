@@ -54,18 +54,18 @@ kind = "ssh"
 target = "pi-ssh"
 `)
 
-	// Default local stubs: Darwin 8 cores, load 0.40, 8 GB RAM (~88% free).
+	// Default local stubs: Darwin 8 cores, load 0.40, 32 GB RAM (~88% free).
 	f.setEnv("UNAME_STUB", "Darwin")
 	f.setEnv("SYSCTL_NCPU", "8")
 	f.setEnv("SYSCTL_LOAD1", "0.40")
-	f.setEnv("SYSCTL_MEMSIZE", "8589934592")
-	f.setEnv("VM_STAT_FREE", "200000")
-	f.setEnv("VM_STAT_INACTIVE", "200000")
-	f.setEnv("VM_STAT_SPECULATIVE", "58752")
+	f.setEnv("SYSCTL_MEMSIZE", "34359738368")
+	f.setEnv("VM_STAT_FREE", "800000")
+	f.setEnv("VM_STAT_INACTIVE", "800000")
+	f.setEnv("VM_STAT_SPECULATIVE", "245000")
 
-	// Default remote stubs: Linux 4 cores, load 0.10, 6.5 GB avail of 8 GB, 47.0C.
+	// Default remote stubs: Linux 4 cores, load 0.10, 28 GB avail of 32 GB, 47.0C.
 	f.setEnv("NPROC_STUB", "4")
-	pf.setLinuxProc("0.10", 6815744, "47000")
+	pf.setLinuxProcTotal("0.10", 33554432, 29360128, "47000")
 
 	linkTree(t, templatePlaceBinDir, f.binDir)
 	linkTree(t, templatePlaceRemoteBinDir, remoteBinDir)
@@ -75,7 +75,12 @@ target = "pi-ssh"
 
 func (pf *placeFixture) setLinuxProc(load1 string, availKB int64, tempMC string) {
 	pf.t.Helper()
-	meminfo := fmt.Sprintf("MemTotal:       8388608 kB\nMemAvailable:   %d kB\n", availKB)
+	pf.setLinuxProcTotal(load1, 8388608, availKB, tempMC)
+}
+
+func (pf *placeFixture) setLinuxProcTotal(load1 string, totalKB, availKB int64, tempMC string) {
+	pf.t.Helper()
+	meminfo := fmt.Sprintf("MemTotal:       %d kB\nMemAvailable:   %d kB\n", totalKB, availKB)
 	if err := os.WriteFile(filepath.Join(pf.placeRoot, "proc", "meminfo"), []byte(meminfo), 0o644); err != nil {
 		pf.t.Fatalf("write meminfo: %v", err)
 	}
@@ -308,7 +313,8 @@ func TestPlaceLocalProbeReceivesBlockIDsAndCountsRSS(t *testing.T) {
 	pf := newPlaceFixture(t)
 	pf.failSSHTarget("pi-ssh")
 	pf.setEnv("SYSCTL_LOAD1", "0.40")
-	pf.setEnv("VM_STAT_FREE", "200000")
+	pf.setEnv("SYSCTL_MEMSIZE", "8589934592")
+	pf.setEnv("VM_STAT_FREE", "430000")
 	pf.setEnv("VM_STAT_INACTIVE", "0")
 	pf.setEnv("VM_STAT_SPECULATIVE", "0")
 	pf.seedOpenRecord("win-local", "b-local", "local", time.Now().Add(-10*time.Minute), 100)
@@ -325,19 +331,35 @@ func TestPlaceLocalProbeReceivesBlockIDsAndCountsRSS(t *testing.T) {
 		t.Fatalf("rex process call count = %d, want 1; log:\n%s", got, pf.readLog("rex.log"))
 	}
 
-	// With RSS = 0 (missing child pid), unspent 1 GB + 1 GB new > 1.925 GB left -> waits.
+	// With RSS = 0 (missing child pid), unspent 3 GB + 3 GB new = 6.0 GB > 5.4 GB left -> waits.
 	pf.setRexProcessBlock("b-local", `{"last_exit":null}`)
 	stdout, _, code = pf.run("place")
 	if code == 0 {
 		t.Fatalf("expected wait when RSS is not subtracted; stdout:\n%s", stdout)
 	}
-	assertContains(t, lastLine(stdout), "memory 1.9 GB left < 2.0 GB needed")
+	assertContains(t, lastLine(stdout), "memory 5.4 GB left < 6.0 GB needed")
+}
+
+func TestPlaceBudgetIsThreeGB(t *testing.T) {
+	pf := newPlaceFixture(t)
+	pf.failSSHTarget("pi-ssh")
+	pf.setEnv("SYSCTL_MEMSIZE", "8589934592")
+	pf.setEnv("VM_STAT_PAGE_SIZE", "16384")
+	pf.setEnv("VM_STAT_FREE", "204800")
+	pf.setEnv("VM_STAT_INACTIVE", "0")
+	pf.setEnv("VM_STAT_SPECULATIVE", "0")
+
+	stdout, _, code := pf.run("place")
+	if code == 0 {
+		t.Fatalf("expected wait with only ~1.9 GB left; stdout:\n%s", stdout)
+	}
+	assertContains(t, lastLine(stdout), "memory 1.9 GB left < 3.0 GB needed")
 }
 
 func TestPlaceMemoryRuleRpiExamples(t *testing.T) {
 	oldTime := time.Now().Add(-10 * time.Minute)
 
-	t.Run("4 open 2 mid-gate 6.5GB places rpi", func(t *testing.T) {
+	t.Run("4 open 2 mid-gate 28GB avail places rpi", func(t *testing.T) {
 		pf := newPlaceFixture(t)
 		pf.setEnv("SYSCTL_LOAD1", "7.0")
 		pf.seedOpenRecord("win-r1", "b-idle1", "rpi", oldTime, 200)
@@ -369,6 +391,7 @@ func TestPlaceMemoryRuleRpiExamples(t *testing.T) {
 	t.Run("5 idle 6.5GB waits", func(t *testing.T) {
 		pf := newPlaceFixture(t)
 		pf.setEnv("SYSCTL_LOAD1", "7.0")
+		pf.setLinuxProc("0.10", 6815744, "47000")
 		var psRows []string
 		for n := 1; n <= 5; n++ {
 			pid := 100 + n*2
@@ -390,10 +413,10 @@ func TestPlaceMemoryRuleRpiExamples(t *testing.T) {
 func TestPlaceMemoryExactBoundaryAccepted(t *testing.T) {
 	pf := newPlaceFixture(t)
 	pf.failSSHTarget("pi-ssh")
-	// 10 GiB total (10485760 KiB): 15% reserve is 1572864 KiB; 1048576 KiB budget -> 2621440 KiB = 163840 16 KiB pages.
+	// 10 GiB total (10485760 KiB): 15% reserve is 1572864 KiB; 3145728 KiB budget -> 4718592 KiB = 294912 16 KiB pages.
 	pf.setEnv("SYSCTL_MEMSIZE", "10737418240")
 	pf.setEnv("VM_STAT_PAGE_SIZE", "16384")
-	pf.setEnv("VM_STAT_FREE", "163840")
+	pf.setEnv("VM_STAT_FREE", "294912")
 	pf.setEnv("VM_STAT_INACTIVE", "0")
 	pf.setEnv("VM_STAT_SPECULATIVE", "0")
 
@@ -654,10 +677,10 @@ printf '%s\n' "${NPROC_STUB:-4}"
 func TestPlaceProcessTreeAndAncestorExclusion(t *testing.T) {
 	pf := newPlaceFixture(t)
 	pf.setEnv("SYSCTL_LOAD1", "7.0")
-	// 2600000 - 15% of 8388608 (1258291.2) = 1341708.8 kB left.
-	// With full 900000 kB RSS -> needed = 1048576 + 148576 = 1197152 kB <= 1341708.8 kB -> passes.
-	// Missing any 200000 kB peer -> RSS <= 700000 kB -> needed >= 1397152 kB > 1341708.8 kB -> fails.
-	pf.setLinuxProc("0.10", 2600000, "45000")
+	// 6750000 - 15% of 8388608 (1258291.2) = 5491708.8 kB left.
+	// With full 900000 kB RSS -> needed = 3145728 + 2245728 = 5391456 kB <= 5491708.8 kB -> passes.
+	// Missing any 200000 kB peer -> RSS <= 700000 kB -> needed >= 5591456 kB > 5491708.8 kB -> fails.
+	pf.setLinuxProc("0.10", 6750000, "45000")
 	pf.seedOpenRecord("win-r1", "b-r1", "rpi", time.Now().Add(-10*time.Minute), 100)
 
 	// $PPID is the probe shell; 556 shares its process group and session (555).
@@ -698,7 +721,7 @@ exec /bin/ps "$@"
 	// Set root 100 to pgid=555, sess=555 (same as $PPID) and small RSS=100000,
 	// while sibling 556 has pgid=555, sess=555, RSS=900000.
 	// If ancestor group 555 were NOT blocked, 556 would push RSS to 1000000 and pass;
-	// because 555 IS blocked, only root 100 (100000) counts -> needs 1997152 > 1341708 -> waits!
+	// because 555 IS blocked, only root 100 (100000) counts -> needs 6191456 > 5491708.8 -> waits!
 	writeExe(t, filepath.Join(pf.binDir, "ps"), `#!/bin/sh
 set -eu
 if [ "${1:-}" = -axo ]; then
