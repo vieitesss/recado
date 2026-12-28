@@ -207,6 +207,42 @@ success, `1` failure, `2` usage error or unknown address.
   for recovery and debugging; delivery never needs them. `inbox --as` takes a
   registered agent, an existing mailbox or your own id; anything else is an
   unknown address.
+- `recado agents --watch --json` streams the live agent tree as JSON Lines, one
+  whole snapshot per line: at the start, after every change, and at least every
+  60 s. It reads local agents every 2 s and remote Machines every 60 s; lines
+  `remote 10` or `remote 60` on stdin change the remote interval (`remote 10`
+  also reads a machine at once when its last read is older). An unusable line
+  is ignored with a warning on stderr. `--watch` needs `--json` and cannot be
+  combined with `--all`, `--state`, `--machine` or `--rex-session`. It exits 0
+  on SIGINT, SIGTERM, or when stdout closes. Each snapshot has these fields:
+
+  | Field | Meaning |
+  | --- | --- |
+  | `v` | format version, 1. A reader refuses one it doesn't know and ignores fields it doesn't know |
+  | `waiting`, `asking` | how many agents, on all Machines, are Waiting, and how many of those are asking |
+  | `machines` | `local` first, then the configured ones, in display order |
+  | `status` | `ok`, `connecting` (never read yet) or `unreachable` (the last read failed). Agents under either are the last known ones, plus any `unknown` ones, so `agents` can be non-empty even with no `as_of` |
+  | `error` | why, when unreachable |
+  | `as_of` | time of the last good read; missing when there was none |
+  | `agents` | rows in display order, already nested: a row's parent is the nearest row above it with a smaller `depth` |
+
+  Per agent; anything unknown is left out:
+
+  | Field | Meaning |
+  | --- | --- |
+  | `id`, `address`, `name` | as in `recado agents --json`. `address` is unique in a snapshot |
+  | `depth` | 0 at the top, +1 per level |
+  | `state` | `busy`, `asking`, `idle`, `gone` (its session ended, its launch is still open) or `unknown` (launched on a Machine that has never answered). A reader shows any other as it is. `gone` and `unknown` have no `since`, are never `waiting`, aren't live, and come after their live siblings |
+  | `waiting` | true when it waits on its owner |
+  | `subagent` | true for a Subagent at the top because its creator isn't listed |
+  | `machine` | the agent's own Machine, when it isn't the one it is listed under |
+  | `dir` | its directory, with this Machine's home as `~`. Absolute for an agent on another Machine |
+  | `harness` | `claude`, `pi`, `opencode`, `agy`, `codex` |
+  | `model` | the model's id |
+  | `since` | when it entered its state |
+
+  An `unknown` agent has only `id`, `address`, `depth`, `state` and `dir`, plus
+  `subagent` or `machine` where they apply.
 
 `recado <command> --help` documents the rest. Design decisions and their
 reasons are in [docs/adr](docs/adr); the vocabulary is in

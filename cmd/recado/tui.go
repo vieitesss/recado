@@ -36,14 +36,24 @@ on stdin and stdout.`,
 			if !inOK || !outOK || !tui.IsTerminal(in) || !tui.IsTerminal(out) {
 				return errors.New("tui needs a terminal on stdin and stdout")
 			}
-			lister := agents.Lister{Root: a.Root, Machines: a.Machines}
-			remotes, err := a.tuiRemotes(cmd.Context(), lister)
+			local, records, remotes, err := a.tuiSources(cmd.Context())
 			if err != nil {
 				return err
 			}
-			return tui.Run(in, out, tui.LocalSource(lister), tuiRecords, remotes...)
+			return tui.Run(in, out, local, records, remotes...)
 		}),
 	}
+}
+
+// tuiSources is the local listing, launch records and configured Machines both
+// the TUI and the watch stream read.
+func (a *app) tuiSources(ctx context.Context) (tui.Source, tui.RecordSource, []tui.Remote, error) {
+	lister := agents.Lister{Root: a.Root, Machines: a.Machines}
+	remotes, err := a.tuiRemotes(ctx, lister)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return tui.LocalSource(lister), tuiRecords, remotes, nil
 }
 
 // tuiRecords reads this Machine's launch records for the view's rows and detail pane.

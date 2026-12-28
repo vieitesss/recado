@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -16,6 +19,7 @@ import (
 	"github.com/vieitesss/recado/internal/agents"
 	"github.com/vieitesss/recado/internal/caller"
 	"github.com/vieitesss/recado/internal/store"
+	"github.com/vieitesss/recado/internal/tui"
 )
 
 func (a *app) newInboxCmd() *cobra.Command {
@@ -119,6 +123,7 @@ func (a *app) newAgentsCmd() *cobra.Command {
 		rexSession string
 		state      string
 		all        bool
+		watch      bool
 	)
 	cmd := &cobra.Command{
 		Use:   "agents [--all] [--state busy|asking|idle] [--machine NAME] [--rex-session NAME]",
@@ -144,9 +149,27 @@ session id or label is NAME.
 
 --machine NAME lists the agents on a configured machine, through the same
 transport send uses. That machine's registry decides liveness, names and Rex
-labels; each entry's address is recado://NAME/<id>, ready for send.`,
+labels; each entry's address is recado://NAME/<id>, ready for send.
+
+With --watch and --json it streams snapshots of the TUI's agent tree as JSON
+Lines, one whole snapshot per line, instead of listing once.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
+			if watch {
+				switch {
+				case !jsonFlag(cmd):
+					return usagef("--watch needs --json")
+				case all:
+					return usagef("--watch cannot be used with --all")
+				case state != "":
+					return usagef("--watch cannot be used with --state")
+				case machine != "":
+					return usagef("--watch cannot be used with --machine")
+				case rexSession != "":
+					return usagef("--watch cannot be used with --rex-session")
+				}
+				return a.runAgentsWatch(cmd)
+			}
 			if state != "" && !store.AgentState(state).Valid() {
 				return usagef("unknown --state %q: want busy, asking or idle", state)
 			}
@@ -182,7 +205,36 @@ labels; each entry's address is recado://NAME/<id>, ready for send.`,
 	cmd.Flags().StringVar(&state, "state", "", "only live agents in this state: busy, asking or idle")
 	cmd.Flags().StringVar(&machine, "machine", "", "list this machine's agents (default: local)")
 	cmd.Flags().StringVar(&rexSession, "rex-session", "", "only agents in this Rex session (id or label)")
+	cmd.Flags().BoolVar(&watch, "watch", false, "stream JSON snapshots of the live agents (needs --json)")
 	return cmd
+}
+
+func (a *app) runAgentsWatch(cmd *cobra.Command) error {
+	ctx, cancel := context.WithCancel(cmd.Context())
+	defer cancel()
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGPIPE)
+	defer signal.Stop(sigs)
+	go func() {
+		for {
+			select {
+			case sig := <-sigs:
+				if sig == syscall.SIGPIPE {
+					continue
+				}
+				cancel()
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	local, records, remotes, err := a.tuiSources(ctx)
+	if err != nil {
+		return err
+	}
+	m := tui.New(local, records, remotes...)
+	return tui.Watch(ctx, m, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), tui.WatchOptions{Stop: cancel})
 }
 
 func printAgents(w io.Writer, list []agents.Agent, local bool) error {
