@@ -733,6 +733,73 @@ esac`, remoteSubagentNameShell, remoteRepo, sentinelCommit, nameFile))
 	})
 }
 
+func TestRemoteLaunchConcurrentRepoInitBothSucceed(t *testing.T) {
+	rf := newRemoteFixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("lookpath git: %v", err)
+	}
+	writeExe(t, filepath.Join(rf.remoteBinDir, "git"), fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "${1:-}" = "init" ]; then
+    printf x >> "$FIXTURE_DIR/init-entered"
+    n=0
+    while [ "$(wc -c < "$FIXTURE_DIR/init-entered")" -lt 2 ] && [ "$n" -lt 200 ]; do
+        sleep 0.01
+        n=$((n + 1))
+    done
+    if ! mkdir "$FIXTURE_DIR/init-winner" 2>/dev/null; then
+        printf 'fatal: cannot copy template: File exists\n' >&2
+        exit 128
+    fi
+fi
+exec %q "$@"
+`, realGit))
+
+	args := []string{"launch", "--host", "rpi", "--stage", "build", "--item", "widget"}
+	start := func(stdin string) <-chan runResult {
+		done := make(chan runResult, 1)
+		cmd := exec.Command(binaryPath, append([]string{"subagent"}, args...)...)
+		cmd.Dir = rf.workRepo
+		cmd.Env = rf.buildEnv()
+		cmd.Stdin = strings.NewReader(stdin)
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start launch: %v", err)
+		}
+		go func() {
+			err := cmd.Wait()
+			code := 0
+			if err != nil {
+				if exitErr, ok := err.(*exec.ExitError); ok {
+					code = exitErr.ExitCode()
+				} else {
+					code = -1
+				}
+			}
+			done <- runResult{stdout: outBuf.String(), stderr: errBuf.String(), code: code}
+		}()
+		return done
+	}
+	runs := []<-chan runResult{
+		start("First launch.\n"),
+		start("Second launch.\n"),
+	}
+	for i, ch := range runs {
+		res := <-ch
+		if res.code != 0 {
+			t.Errorf("launch %d exit = %d, stderr:\n%s", i+1, res.code, res.stderr)
+		}
+	}
+
+	remoteRepo := filepath.Join(rf.remoteHome, "work")
+	if got := gitOutput(t, remoteRepo, "rev-parse", "--git-dir"); got == "" {
+		t.Fatal("remote repo is not a git repository")
+	}
+}
+
 func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
 	t.Parallel()
 
