@@ -550,3 +550,107 @@ rex.bind("ctrl+alt+g", "recado_agents")
 	load("/nonexistent/recado")
 	closes(open("recado not found"))
 }
+
+// The hosts and apps are stand-ins, as above. The server the action ran on is
+// the one rex.call reaches, also when it is a third host (ctx.server).
+func TestContractRexPluginMovesOnlyTheCallersApp(t *testing.T) {
+	p := newPlugin(t)
+	session, window, block := testenv.RexWindow(t, "far", "sleep 30")
+	far := inRex("far", "busy", "")
+	far.RexBlock, far.RexSession = block, session
+	p.answers(map[string][]agents.Agent{"local": {}, "pi": {far}})
+
+	app := func(id, label string) string {
+		if label == "" {
+			return fmt.Sprintf(`{ client_id = %q, info = { kind = "app" } }`, id)
+		}
+		return fmt.Sprintf(`{ client_id = %q, info = { kind = "app", label = %q } }`, id, label)
+	}
+	// here lists the apps of the server the action ran on, and there those of
+	// the host pi.
+	stubs := func(here, there []string) string {
+		return fmt.Sprintf(`
+local call = rex.call
+local function stand(apps)
+	return function(method, args)
+		if method == "client.list" then return { clients = apps } end
+		if method == "client.perform" then
+			local log = assert(io.open(%q, "a"))
+			log:write(args.client_id, "\n")
+			log:close()
+			return {}
+		end
+		return call(method, args)
+	end
+end
+rex.servers = function() return { "pi" } end
+rex.server = function() return { call = stand({ %s }) } end
+rex.call = stand({ %s })
+`, filepath.Join(p.dir, "performed"), strings.Join(there, ", "), strings.Join(here, ", "))
+	}
+
+	const (
+		onItsServer = `{ client_id = "client-1" }`
+		onThirdHost = `{ client_id = "client-1", server = "nas" }`
+		onPi        = `{ client_id = "client-1", server = "pi" }`
+		connect     = "recado: connect the Rex app to the host pi"
+		several     = "recado: several Rex apps are connected to the host pi; cannot tell which is yours"
+	)
+	mine := []string{app("client-1", "mine")}
+	for _, c := range []struct {
+		name        string
+		ctx         string
+		here, there []string
+		err, moved  string
+	}{
+		{"only another's app", onItsServer, mine, []string{app("app-other", "other")}, connect, ""},
+		{"only another's app, third host", onThirdHost, mine, []string{app("app-other", "other")}, connect, ""},
+		{"own app, third host", onThirdHost, mine, []string{app("app-other", "other"), app("app-mine", "mine")}, "", "app-mine\n"},
+		{"caller without a label", onItsServer, []string{app("client-1", "")}, []string{app("app-other", "")}, connect, ""},
+		{"caller not listed", onThirdHost, nil, []string{app("app-other", "other")}, connect, ""},
+		{"two with the label", onItsServer, mine, []string{app("app-a", "mine"), app("app-b", "mine")}, several, ""},
+		// On pi itself, rex.call reaches pi and the caller's ID is good there.
+		{"the very client", onPi, []string{app("app-other", "mine"), app("client-1", "mine")}, nil, "", "client-1\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p.t = t
+			p.write("performed", "")
+			got := p.pick("pi/far", c.ctx, stubs(c.here, c.there))
+			if got.Err != c.err {
+				t.Errorf("err %q, want %q", got.Err, c.err)
+			}
+			if moved := p.read("performed"); moved != c.moved {
+				t.Errorf("moved %q, want %q (window %s)", moved, c.moved, window)
+			}
+		})
+	}
+}
+
+func TestContractRexPluginLeavesOutMalformedAgents(t *testing.T) {
+	p := newPlugin(t)
+	const good = `"id":"good","live":true,"rex_block":"b"`
+	entries := []string{
+		`{` + good + `}`,
+		`{"name":"no id","live":true,"rex_block":"b"}`,
+		`{"id":"","live":true,"rex_block":"b"}`,
+		`{"id":7,"live":true,"rex_block":"b"}`,
+		`7`, `"agent"`, `null`,
+	}
+	for _, field := range []string{
+		`"name":7`, `"cwd":["a"]`, `"state":true`, `"launched_by":7`,
+		`"live":"yes"`, `"rex_block":7`, `"rex_session":{}`,
+	} {
+		key, _, _ := strings.Cut(field, ":")
+		id := "bad-" + strings.Trim(key, `"`)
+		// The later key wins over the well-typed one before it.
+		entries = append(entries, fmt.Sprintf(`{"id":%q,"live":true,"rex_block":"b",%s}`, id, field))
+	}
+	entries = append(entries, `{"id":"last","live":true,"rex_block":"b","cwd":null}`)
+	p.write("local.json", `{"agents":[`+strings.Join(entries, ",")+`]}`)
+
+	got := p.pick("", "", "")
+
+	if want := []string{"local/good", "local/last"}; !got.OK || !slices.Equal(ids(got.Items), want) {
+		t.Fatalf("items = %v (err %q), want %v", ids(got.Items), got.Err, want)
+	}
+}
