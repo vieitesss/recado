@@ -308,6 +308,23 @@ func successor(machine, lockPath string, pid int) bool {
 	return err == nil && other != pid
 }
 
+// freezeMarkPath names the file in which a setup records the Relay it is about
+// to freeze. A setup killed while freezing leaves it, so the next command can
+// thaw the Relay even if the stop was still pending in some threads.
+func freezeMarkPath(base string) string { return base + ".freeze" }
+
+// markFreeze records pid as the Relay about to be frozen. It is written before
+// SIGSTOP, so a remaining mark proves a stop may still be pending.
+func markFreeze(base string, pid int) error {
+	return os.WriteFile(freezeMarkPath(base), fmt.Appendf(nil, "%d %s\n", pid, store.ProcessStartID(pid)), 0o600)
+}
+
+// freezeMarked reports whether the freeze mark names process pid with start.
+func freezeMarked(base string, pid int, start string) bool {
+	markedPID, markedStart := readRecord(freezeMarkPath(base))
+	return start != "" && markedPID == pid && markedStart == start
+}
+
 // thawRelay resumes a Relay that a setup killed without thawing it left
 // stopped, unless a living setup holds its freeze lock. It signals only a
 // process isRelay identifies as this Machine's Relay.
@@ -320,16 +337,22 @@ func (r Relay) thawRelay(machine, base string) {
 	lockPath := base + ".lock"
 	held, err := lockHeld(lockPath)
 	if err != nil || !held {
+		_ = os.Remove(freezeMarkPath(base))
 		return
 	}
 	pid, err := findRelay(machine, lockPath)
 	if err != nil || pid <= 0 {
+		_ = os.Remove(freezeMarkPath(base))
 		return
 	}
-	stopped, err := threadsStopped(pid)
-	if err != nil || !stopped {
-		return
+	marked := freezeMarked(base, pid, store.ProcessStartID(pid))
+	if !marked {
+		stopped, err := threadsStopped(pid)
+		if err != nil || !stopped {
+			return
+		}
 	}
+	_ = os.Remove(freezeMarkPath(base))
 	resumeRelay(machine, lockPath, pid)
 }
 
@@ -358,15 +381,31 @@ func (r Relay) thawRelayForEnroll(machine, base string) {
 	if pid <= 1 || start == "" || store.ProcessStartID(pid) != start {
 		return
 	}
-	stopped, err := threadsStopped(pid)
-	if err != nil || !stopped {
-		return
+	marked := freezeMarked(base, pid, start)
+	if !marked {
+		stopped, err := threadsStopped(pid)
+		if err != nil || !stopped {
+			return
+		}
 	}
 	unlock, _ := lockFreeze(filepath.Dir(base))
 	if unlock == nil {
 		return
 	}
 	defer unlock()
+	// Look again under the freeze lock: a setup may have finished meanwhile.
+	pid, start = readRecord(lockPath)
+	if pid <= 1 || start == "" || store.ProcessStartID(pid) != start {
+		return
+	}
+	marked = freezeMarked(base, pid, start)
+	if !marked {
+		stopped, err := threadsStopped(pid)
+		if err != nil || !stopped {
+			return
+		}
+	}
+	_ = os.Remove(freezeMarkPath(base))
 	resumeRelay(machine, lockPath, pid)
 }
 
@@ -382,6 +421,10 @@ func (r Relay) freezeAndKill(machine, base string, pid int) (ending, error) {
 		return running, err
 	}
 	defer unlock()
+	if err := markFreeze(base, pid); err != nil {
+		return running, err
+	}
+	defer func() { _ = os.Remove(freezeMarkPath(base)) }()
 	thaw, err := freezeProcess(pid)
 	dead := false
 	defer func() {
