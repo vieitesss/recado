@@ -763,7 +763,7 @@ case "$sub" in
             if [ "$calls" -le "$max_polls" ]; then
                 printf '{"last_exit":null}\n'
             else
-                printf '{"last_exit":0}\n'
+                printf '{"last_exit":{"exit_code":0}}\n'
             fi
             exit 0
         fi

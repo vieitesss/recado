@@ -282,7 +282,7 @@ func TestPlaceLoadRuleAndRecentLaunchCharge(t *testing.T) {
 			LaunchTime: recentTime,
 			BriefRead:  true,
 		})
-		pf.setRexProcessBlock("b-exited", `{"last_exit":0}`)
+		pf.setRexProcessBlock("b-exited", `{"last_exit":{"exit_code":0}}`)
 
 		stdout, _, code := pf.run("place")
 		if code == 0 {
