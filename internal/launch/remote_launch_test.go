@@ -557,6 +557,29 @@ func TestRemoteLaunchExistingRepoMultipleStagesAndReportNumbering(t *testing.T) 
 func TestRemoteLaunchRefusalsNeverOverwriteOrPush(t *testing.T) {
 	t.Parallel()
 
+	t.Run("empty pre-existing directory", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		remoteRepo := filepath.Join(rf.remoteHome, "work")
+		if err := os.MkdirAll(remoteRepo, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		_, stderr, code := rf.runInDir(rf.workRepo, "Do work.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "not a git repo")
+		entries, err := os.ReadDir(remoteRepo)
+		if err != nil {
+			t.Fatalf("read repo dir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("empty directory changed: %v", entries)
+		}
+		assertNotContains(t, rf.readLog("ssh.log"), "git init")
+		assertNotContains(t, rf.readLog("ssh.log"), "git-receive-pack")
+	})
+
 	t.Run("non-git remote directory", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		remoteRepo := filepath.Join(rf.remoteHome, "work")
@@ -876,6 +899,51 @@ exec %q "$@"
 	}
 }
 
+// A concurrent launch can inspect the directory while another's git init has
+// created it but has not finished; it must not refuse it as a non-git path.
+func TestRemoteLaunchConcurrentInspectDuringInitDoesNotRefuse(t *testing.T) {
+	rf := newRemoteFixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("lookpath git: %v", err)
+	}
+	gate := filepath.Join(rf.root, "init-gate")
+	releaseGate := newFIFOGate(t, gate)
+	writeExe(t, filepath.Join(rf.remoteBinDir, "git"), fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "${1:-}" = "init" ] && mkdir "$FIXTURE_DIR/init-entered" 2>/dev/null; then
+    mkdir -p "$3"
+    : > "$FIXTURE_DIR/partial-ready"
+    read _ < %q || true
+fi
+exec %q "$@"
+`, gate, realGit))
+
+	first := rf.startLaunch(t, "First.\n")
+	waitForFile(t, filepath.Join(rf.root, "partial-ready"))
+	second := rf.startLaunch(t, "Second.\n")
+	var secondRes runResult
+	select {
+	case secondRes = <-second:
+	case <-time.After(30 * time.Second):
+		releaseGate()
+		t.Fatal("second launch did not finish")
+	}
+	releaseGate()
+	var firstRes runResult
+	select {
+	case firstRes = <-first:
+	case <-time.After(30 * time.Second):
+		t.Fatal("first launch did not finish")
+	}
+	if secondRes.code != 0 {
+		t.Errorf("second launch exit = %d, stderr:\n%s", secondRes.code, secondRes.stderr)
+	}
+	if firstRes.code != 0 {
+		t.Errorf("first launch exit = %d, stderr:\n%s", firstRes.code, firstRes.stderr)
+	}
+}
+
 // A failed git init must leave no directory and show git's own error, and a
 // later launch must be able to initialize the path.
 func TestRemoteLaunchFailedInitLeavesNoRepoForRetry(t *testing.T) {
@@ -904,12 +972,39 @@ exec %q "$@"
 	if _, err := os.Stat(remoteRepo); !os.IsNotExist(err) {
 		t.Fatalf("failed init left %s: %v", remoteRepo, err)
 	}
+	if _, err := os.Stat(remoteRepo + ".recado-init"); !os.IsNotExist(err) {
+		t.Fatalf("failed init left marker: %v", err)
+	}
 
 	writeExe(t, gitPath, fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", realGit))
 	_, stderr, code = rf.runInDir(rf.workRepo, "Retry.\n",
 		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
 	if code != 0 {
 		t.Fatalf("launch retry exit = %d, stderr:\n%s", code, stderr)
+	}
+	if _, err := os.Stat(remoteRepo + ".recado-init"); !os.IsNotExist(err) {
+		t.Fatalf("successful init left marker: %v", err)
+	}
+}
+
+// A launch killed while holding the init claim lets a later launch initialize
+// the path, even when the killed launch left an empty directory.
+func TestRemoteLaunchRetriesKilledInitLeftover(t *testing.T) {
+	rf := newRemoteFixture(t)
+	remoteRepo := filepath.Join(rf.remoteHome, "work")
+	if err := os.MkdirAll(remoteRepo, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(remoteRepo+".recado-init", nil, 0o600); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	_, stderr, code := rf.runInDir(rf.workRepo, "Retry.\n",
+		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	if code != 0 {
+		t.Fatalf("launch retry exit = %d, stderr:\n%s", code, stderr)
+	}
+	if _, err := os.Stat(remoteRepo + ".recado-init"); !os.IsNotExist(err) {
+		t.Fatalf("successful init left marker: %v", err)
 	}
 }
 
