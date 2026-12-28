@@ -112,6 +112,11 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 	if err != nil {
 		return err
 	}
+	if plan.Event != "session-start" && plan.Event != "session-end" {
+		if err := recordHookModel(svc, h, id, hookModel(h, req), plan.Process); err != nil {
+			return err
+		}
+	}
 	if plan.Event == "session-start" {
 		a.relayFor(svc).EnrollConfigured(id)
 	}
