@@ -114,7 +114,10 @@ func writePeerSummary(w io.Writer, name string, remoteID remote.PeerIdentity, pi
 func pinnedForID(identity remote.PeerIdentity, id string) *machine.Peer {
 	for i := range identity.Pinned {
 		if identity.Pinned[i].ID == id {
-			p := identity.Pinned[i]
+			p, err := machine.ValidatePeer(identity.Pinned[i])
+			if err != nil {
+				return nil
+			}
 			return &p
 		}
 	}

@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +13,17 @@ import (
 // IdentifyTimeout bounds how long asking another recado for its identity waits.
 const IdentifyTimeout = 15 * time.Second
 
-// ErrPeerTooOld means the recado on the machine answered something that is not
-// an identity, as an older version does.
+// ErrPeerTooOld means the recado on the machine rejected the identify command
+// as usage or printed the help an older recado gives for it.
 var ErrPeerTooOld = errors.New("recado on the machine is too old to answer")
+
+// ErrPeerAnswerUnknown means the machine's answer to identify was not an
+// identity, as when a login shell prints text before the command runs.
+var ErrPeerAnswerUnknown = errors.New("the machine's answer wasn't understood; a shell that prints text at login can cause this")
+
+// mainIdentifyHelp is what recado built from main prints for the unknown
+// machine identify command.
+var mainIdentifyHelp = []byte("Manage remote machines\n\nUsage:\n  recado machine [command]\n")
 
 // PeerIdentity is what another recado answers about itself for pinning.
 type PeerIdentity struct {
@@ -37,6 +46,7 @@ func (c Client) PeerIdentity(machineName string) (PeerIdentity, error) {
 	if err != nil {
 		return PeerIdentity{}, err
 	}
+	cmd.WaitDelay = 200 * time.Millisecond
 	out, err := run(machineName, cmd, nil, false, nil)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -49,13 +59,16 @@ func (c Client) PeerIdentity(machineName string) (PeerIdentity, error) {
 	}
 	var id PeerIdentity
 	if err := decode(machineName, "machine identify", out, &id); err != nil {
-		return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerTooOld, err)
+		if bytes.HasPrefix(out, mainIdentifyHelp) {
+			return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerTooOld, err)
+		}
+		return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerAnswerUnknown, err)
 	}
 	if id.Listen == "" {
 		return id, nil
 	}
 	if id.ID == "" || id.Fingerprint == "" {
-		return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerTooOld, InvalidResponse(machineName, "machine identify", errors.New("missing id or fingerprint")))
+		return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerAnswerUnknown, InvalidResponse(machineName, "machine identify", errors.New("missing id or fingerprint")))
 	}
 	return id, nil
 }
