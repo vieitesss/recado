@@ -700,6 +700,9 @@ func TestMachineRmWhileSendWaitsReportsDropped(t *testing.T) {
 		if strings.Contains(errOut.String(), "held for machine") {
 			t.Errorf("stderr = %q, still reports held after machine rm", errOut.String())
 		}
+		if msgs := storedMessages(t, bedA, "asker"); len(msgs) != 0 {
+			t.Errorf("asker mailbox = %+v, want none: its command was told", msgs)
+		}
 	case <-time.After(listenerWait):
 		_ = cmd.Process.Kill()
 		<-done
