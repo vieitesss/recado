@@ -89,36 +89,26 @@ open() { # WINDOW DIR COMMAND...
 	tm new-session -d -s "$w" -x 140 -y 45 -c "$dir" "$@"
 }
 append() { # copy stdin to the transcript as one whole entry
-	local f lock tmp stale holder moved tries=0
-	f=$(mktemp "$RV/entry.XXXXXX")
-	cat >"$f"
-	lock=$evidence/transcript.lock
-	tmp=$(mktemp "$evidence/.transcript-lock.XXXXXX")
-	printf '%s\n' "$$" >"$tmp"
-	# Portable lock: ln fails if the lock exists, and the holder's pid is in
-	# the file from the moment it appears. A killed holder leaves a stale lock.
-	while ! ln "$tmp" "$lock" 2>/dev/null; do
-		holder=$(cat "$lock" 2>/dev/null || true)
-		if [ -z "$holder" ] || ! kill -0 "$holder" 2>/dev/null; then
-			stale=$evidence/.transcript-lock.stale.$$
-			if mv "$lock" "$stale" 2>/dev/null; then
-				moved=$(cat "$stale" 2>/dev/null || true)
-				if [ -n "$moved" ] && [ "$moved" != "$holder" ] && kill -0 "$moved" 2>/dev/null; then
-					ln "$stale" "$lock" 2>/dev/null || true
-				fi
-				rm -f "$stale"
-			fi
-		fi
-		tries=$((tries + 1))
-		if [ "$tries" -ge 300 ]; then
-			rm -f "$tmp" "$f"
-			die "transcript lock held by ${holder:-unknown} for 30s"
-		fi
-		sleep 0.1
-	done
-	rm -f "$tmp"
-	cat "$f" >>"$evidence/transcript.txt"
-	rm -f "$lock" "$f"
+	"$RV/bin/node" -e '
+const fs = require("fs");
+const path = process.argv[1];
+try {
+	const data = fs.readFileSync(0);
+	const fd = fs.openSync(path, "a");
+	try {
+		const written = fs.writeSync(fd, data);
+		if (written !== data.length) {
+			console.error("verify: short transcript write: " + written + " of " + data.length + " bytes");
+			process.exitCode = 1;
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+} catch (err) {
+	console.error("verify: could not save transcript entry: " + err.message);
+	process.exitCode = 1;
+}
+' "$evidence/transcript.txt"
 }
 
 case "$cmd" in
@@ -207,7 +197,7 @@ run)
 		sed 's/^/stderr: /' "$err"
 		printf 'exit: %s\n' "$code"
 	} >"$entry"
-	append <"$entry"
+	append <"$entry" || true
 	cat "$out"
 	cat "$err" >&2
 	rm -f "$out" "$err" "$entry"
