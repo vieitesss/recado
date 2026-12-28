@@ -696,6 +696,101 @@ func TestRecordRemovedAsLiveSubagentEndsRemovesRow(t *testing.T) {
 	}
 }
 
+func TestLiveAgentWithoutOpenRecordMissingFromNextListing(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "busy", 1)
+	sub := liveAgent("sub", "/home/me/sub", "busy", 1)
+	sub.LaunchedBy = "recado://local/manager"
+	current := []agents.Agent{manager, sub}
+	var asked []bool
+	source := func(withGone bool) ([]agents.Agent, []error, error) {
+		asked = append(asked, withGone)
+		return current, nil, nil
+	}
+	m := testModelWithRecords(source, func() ([]LaunchRecord, error) { return nil, nil })
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+	if !hasRow(m.rows, "sub") {
+		t.Fatalf("live row without a launch record not shown: %+v", m.rows)
+	}
+
+	current = []agents.Agent{manager}
+	_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next := m.Update(load())
+	if hasRow(m.rows, "sub") {
+		t.Errorf("row stayed after the live agent was missing without an open launch record: %+v", m.rows)
+	}
+	if m.machines[0].refreshing {
+		t.Error("model asked at once for gone agents for a live agent without an open launch record")
+	}
+	finishRecords(t, m, next)
+	if len(asked) != 2 || asked[0] || asked[1] {
+		t.Errorf("asked withGone = %v, want two live-only listings and no gone listing", asked)
+	}
+}
+
+func TestRecordClosingWhileRowRetainedDropsRowWhenRecordsArrive(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		failFollowUp bool
+	}{
+		{name: "before second listing answers"},
+		{name: "after second listing failed", failFollowUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := liveAgent("manager", "/home/me/work", "busy", 1)
+			sub := liveAgent("sub", "/home/me/sub", "busy", 1)
+			sub.LaunchedBy = "recado://local/manager"
+			rec := goneRecord("local", "sub", "/home/me/sub")
+			rec.Caller = "recado://local/manager"
+			records := []LaunchRecord{rec}
+			current := []agents.Agent{manager, sub}
+			source := func(withGone bool) ([]agents.Agent, []error, error) {
+				if withGone {
+					if tc.failFollowUp {
+						return nil, nil, errors.New("machine did not answer")
+					}
+					return []agents.Agent{manager}, nil, nil
+				}
+				return current, nil, nil
+			}
+			m := testModelWithRecords(source, func() ([]LaunchRecord, error) { return records, nil })
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+			finishRecords(t, m, loadOnce(t, m))
+			selectRow(t, m, "sub")
+
+			current = []agents.Agent{manager}
+			records = nil
+			_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+			_, next := m.Update(load())
+			if !hasRow(m.rows, "sub") || m.rows[m.selected].ID != "sub" {
+				t.Fatalf("row or selection not kept while the gone answer is pending: %+v", m.rows)
+			}
+			if !m.machines[0].refreshing {
+				t.Fatal("model did not ask the machine at once for gone agents")
+			}
+			msg := next()
+			batch, ok := msg.(tea.BatchMsg)
+			if !ok || len(batch) != 2 {
+				t.Fatalf("follow-up returned %T, want batch of load and records", msg)
+			}
+			followUpLoad, recordsLoad := batch[0], batch[1]
+			if tc.failFollowUp {
+				_, _ = m.Update(followUpLoad())
+				if !hasRow(m.rows, "sub") || m.rows[m.selected].ID != "sub" {
+					t.Fatalf("row or selection lost after the failed gone listing: %+v", m.rows)
+				}
+			}
+			_, recordsNext := m.Update(recordsLoad())
+			if recordsNext != nil {
+				t.Errorf("finishing a records read returned a command, want none")
+			}
+			if hasRow(m.rows, "sub") {
+				t.Errorf("row stayed after its launch record closed: %+v", m.rows)
+			}
+		})
+	}
+}
+
 func TestGoneAnswerDecidesLiveAgainOrNoRow(t *testing.T) {
 	for _, tc := range []struct {
 		name string
