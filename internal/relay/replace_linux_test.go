@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 const (
 	busyThreadsEnv = "RECADO_TEST_BUSY_THREADS"
 	relayHelperEnv = "RECADO_TEST_RELAY_HELPER"
+	relayBeatEnv   = "RECADO_TEST_RELAY_BEAT"
 )
 
 func TestMain(m *testing.M) {
@@ -28,6 +30,24 @@ func TestMain(m *testing.M) {
 		}
 		if err := writeRecord(lock); err != nil {
 			os.Exit(2)
+		}
+		if os.Getenv(busyThreadsEnv) != "" {
+			runtime.GOMAXPROCS(busyThreads + 1)
+			for range busyThreads {
+				go func() {
+					runtime.LockOSThread()
+					for n := 0; ; n++ {
+					}
+				}()
+			}
+		}
+		if beat := os.Getenv(relayBeatEnv); beat != "" {
+			go func() {
+				for n := 0; ; n++ {
+					_ = os.WriteFile(beat, []byte(strconv.Itoa(n)+"\n"), 0o600)
+					time.Sleep(5 * time.Millisecond)
+				}
+			}()
 		}
 		time.Sleep(time.Minute)
 		return
@@ -241,6 +261,78 @@ func TestEnrollThawsAStoppedRelayFromItsRecord(t *testing.T) {
 	}
 	if openers() != 0 {
 		t.Errorf("Enroll searched with lockOpeners %d times", openers())
+	}
+}
+
+// A setup killed after it marked the Relay it was freezing can die before every
+// thread of the Relay has stopped. Enroll still has to thaw it.
+func TestEnrollThawsARelayAFreezeLeftStopping(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := base + ".lock"
+	beatPath := filepath.Join(filepath.Dir(base), "beat")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, "relay", "rpi")
+	helper.Env = append(os.Environ(),
+		relayHelperEnv+"="+lockPath,
+		busyThreadsEnv+"=1",
+		relayBeatEnv+"="+beatPath,
+	)
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = helper.Process.Kill()
+		_ = helper.Wait()
+	})
+	pid := helper.Process.Pid
+	var start string
+	if err := waitFor(10*time.Second, func() (bool, error) {
+		recorded, recordedStart := readRecord(lockPath)
+		start = recordedStart
+		_, beatErr := os.ReadFile(beatPath)
+		return recorded == pid && recordedStart != "" && store.ProcessStartID(pid) == recordedStart && isRelay(pid, "rpi", lockPath) && beatErr == nil, nil
+	}); err != nil {
+		t.Fatalf("the helper never became a recorded, running relay: %v", err)
+	}
+	readBeat := func() int {
+		data, err := os.ReadFile(beatPath)
+		if err != nil {
+			return -1
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil {
+			return -1
+		}
+		return n
+	}
+	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	for attempt := range 10 {
+		// What a setup killed while freezing left behind.
+		if err := os.WriteFile(base+".freeze", []byte(strconv.Itoa(pid)+" "+start+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Enroll("rpi", "manager"); err != nil {
+			t.Fatal(err)
+		}
+		beat := readBeat()
+		if err := waitFor(freezeWait, func() (bool, error) {
+			return readBeat() > beat, nil
+		}); err != nil {
+			t.Fatalf("attempt %d: Enroll left the relay stopped", attempt)
+		}
 	}
 }
 
