@@ -18,6 +18,7 @@ import (
 	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
+	"github.com/vieitesss/recado/internal/testenv"
 )
 
 // sent is what send, ask, reply and deliver report about one message.
@@ -30,7 +31,13 @@ func TestMain(m *testing.M) {
 		actAsRelay()
 		return
 	}
+	cleanup, err := testenv.GuardClipboard()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "recado test guard:", err)
+		os.Exit(1)
+	}
 	code := m.Run()
+	cleanup()
 	if build.dir != "" {
 		_ = os.RemoveAll(build.dir)
 	}

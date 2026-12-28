@@ -33,6 +33,11 @@ $v agent bob
 In a new shell, `export RV=/tmp/rv.XXXXXX` again. After changing Go code, start
 a new run: `up` is what builds.
 
+A run never reaches the owner's clipboard: `$RV/bin` holds stand-ins for
+`wl-copy` and `pbcopy` that write to `$RV/clip`, and every run gets
+`WAYLAND_DISPLAY=wayland-nowhere`. To drive OSC 52 instead, leave it out for one
+command: `WAYLAND_DISPLAY= $v tui`.
+
 ## Doctor
 
 `$v doctor` is read-only. It checks the binary runs and is newer than the

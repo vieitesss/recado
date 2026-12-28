@@ -731,9 +731,7 @@ while True:
 	}
 	assertContains(t, stderr, fmt.Sprintf("pid %d left", mover.pid))
 	assertContains(t, stderr, "not terminating")
-	if _, err := os.Stat(movedFile); err != nil {
-		t.Fatalf("SIGINT handler did not run before escalation: %v", err)
-	}
+	waitForFile(t, movedFile)
 	if !mover.alive() {
 		t.Fatalf("close terminated mover pid %d after it left worktree", mover.pid)
 	}

@@ -39,34 +39,34 @@ const (
 // Listener owns Peer listener lifecycle for a state directory. Start launches
 // a detached listener; nil launches the recado hidden command.
 type Listener struct {
-	Delivery     *deliver.Service
-	Start        func() error
-	StopWait     time.Duration
-	Now          func() time.Time // defaults to time.Now; tests inject a clock
-	PollInterval time.Duration    // zero uses the default
+	delivery  *deliver.Service
+	Start     func() error
+	StopWait  time.Duration
+	now       func() time.Time // tests inject a clock; nil uses time.Now
+	pollEvery time.Duration    // zero uses the default
 }
 
 // New returns a Listener delivering through svc.
 func New(st *store.Store, harnesses harness.Set, machines *machine.Registry) Listener {
-	return Listener{Delivery: &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines}}
+	return Listener{delivery: &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines}}
 }
 
-func (l Listener) now() time.Time {
-	if l.Now != nil {
-		return l.Now()
+func (l Listener) clock() time.Time {
+	if l.now != nil {
+		return l.now()
 	}
 	return time.Now()
 }
 
 func (l Listener) pollInterval() time.Duration {
-	if l.PollInterval > 0 {
-		return l.PollInterval
+	if l.pollEvery > 0 {
+		return l.pollEvery
 	}
 	return defaultPollInterval
 }
 
 func (l Listener) dir() string {
-	return filepath.Join(l.Delivery.Store.Root(), dirName)
+	return filepath.Join(l.delivery.Store.Root(), dirName)
 }
 
 func (l Listener) base() string {
@@ -77,31 +77,58 @@ func (l Listener) lockPath() string { return l.base() + ".lock" }
 func (l Listener) logPath() string  { return l.base() + ".log" }
 func (l Listener) busyPath() string { return l.base() + ".busy" }
 
-// Wanted reports whether the listener should run now, and the listen address
+const (
+	readMachines = "machines.toml"
+	readRegistry = "the registry"
+	readKey      = "the key"
+)
+
+// readError names what could not be read.
+type readError struct {
+	what string
+	err  error
+}
+
+func (e readError) Error() string { return e.what + ": " + e.err.Error() }
+func (e readError) Unwrap() error { return e.err }
+
+// wanted reports whether the listener should run now, and the listen address
 // it must use.
-func Wanted(st *store.Store, machines *machine.Registry) (string, bool, error) {
+func wanted(st *store.Store, machines *machine.Registry) (string, bool, error) {
 	if st == nil || machines == nil {
 		return "", false, nil
 	}
 	listen, err := machines.SelfListen()
 	if err != nil {
-		return "", false, err
+		return "", false, readError{readMachines, err}
 	}
 	if listen == "" {
 		return "", false, nil
 	}
 	peers, err := machines.ListPeers()
 	if err != nil {
-		return "", false, err
+		return "", false, readError{readMachines, err}
 	}
 	if len(peers) == 0 {
 		return "", false, nil
 	}
 	live, err := liveAgent(st)
 	if err != nil {
-		return "", false, err
+		return "", false, readError{readRegistry, err}
 	}
 	return listen, live, nil
+}
+
+// needed reports whether the listener belongs running now: wanted, or its
+// configuration or registry unreadable while a local agent lives. It returns
+// the configured listen address and any read error so the caller can log it.
+func (l Listener) needed() (listen string, run bool, readErr error) {
+	listen, ok, err := wanted(l.delivery.Store, l.delivery.Machines)
+	if err == nil {
+		return listen, ok, nil
+	}
+	live, liveErr := liveAgent(l.delivery.Store)
+	return listen, liveErr != nil || live, err
 }
 
 func liveAgent(st *store.Store) (bool, error) {
@@ -120,16 +147,11 @@ func liveAgent(st *store.Store) (bool, error) {
 	return false, nil
 }
 
-// Start launches the hidden listener command detached from this process.
-func Start(root string) error {
-	return lifecycle.StartDetached([]string{Command}, "RECADO_STATE_DIR="+root)
-}
-
 func (l Listener) start() error {
 	if l.Start != nil {
 		return l.Start()
 	}
-	return Start(l.Delivery.Store.Root())
+	return lifecycle.StartDetached([]string{Command}, "RECADO_STATE_DIR="+l.delivery.Store.Root())
 }
 
 // EnsureRunning starts the listener when it is wanted, or when the machines
@@ -137,15 +159,8 @@ func (l Listener) start() error {
 // instance lock. A listener left paused by an interrupted replacement is
 // resumed first.
 func (l Listener) EnsureRunning() error {
-	_, ok, err := Wanted(l.Delivery.Store, l.Delivery.Machines)
-	if err == nil && !ok {
+	if _, run, _ := l.needed(); !run {
 		return nil
-	}
-	if err != nil {
-		live, liveErr := liveAgent(l.Delivery.Store)
-		if liveErr == nil && !live {
-			return nil
-		}
 	}
 	l.instanceFor().ThawFromRecord()
 	held, err := l.lockHeld()
@@ -171,37 +186,37 @@ func (l Listener) lockHeld() (bool, error) {
 // [self] listen is set, a Peer is pinned and a local agent is live, and ends
 // when that stops being true. SIGTERM finishes the request being stored first.
 func (l Listener) Run(ctx context.Context) (err error) {
-	if _, ok, wantErr := Wanted(l.Delivery.Store, l.Delivery.Machines); wantErr == nil && !ok {
+	if _, run, _ := l.needed(); !run {
 		return nil
-	} else if wantErr != nil {
-		if live, liveErr := liveAgent(l.Delivery.Store); liveErr == nil && !live {
-			return nil
-		}
 	}
 	if err := os.MkdirAll(l.dir(), store.DirMode); err != nil {
 		return err
 	}
-	log := openLog(l.logPath(), l.now)
-	defer func() {
-		if err != nil {
-			log.line("error: %v", err)
+	lock, lockErr := lifecycle.Lock(l.lockPath())
+	if lockErr != nil {
+		if errors.Is(lockErr, syscall.EWOULDBLOCK) {
+			return lockErr
 		}
-	}()
-	lock, err := lifecycle.Lock(l.lockPath())
-	if err != nil {
-		return err
+		openLog(l.logPath(), l.clock).line("error: %v", lockErr)
+		return lockErr
 	}
 	defer func() {
 		if lock != nil {
 			store.Unlock(lock)
 		}
 	}()
+	log := openLog(l.logPath(), l.clock)
+	defer func() {
+		if err != nil {
+			log.line("error: %v", err)
+		}
+	}()
 	if err := lifecycle.WriteRecord(lock); err != nil {
 		return err
 	}
 	server := &peer.Server{
-		Service:  l.Delivery,
-		Machines: l.Delivery.Machines,
+		Service:  l.delivery,
+		Machines: l.delivery.Machines,
 		Log:      log,
 	}
 	busy := &busyTracker{path: l.busyPath()}
@@ -215,70 +230,31 @@ func (l Listener) Run(ctx context.Context) (err error) {
 			stopServing(current, shutdownWait)
 			return nil
 		}
-		listen, ok, readErr := Wanted(l.Delivery.Store, l.Delivery.Machines)
-		if readErr == nil && ok && server.Key == nil {
-			key, keyErr := peer.Load(l.Delivery.Machines.Path)
-			if keyErr != nil {
-				readErr = keyErr
-			} else {
-				server.Key = key
-			}
+		listen, run, readErr := l.needed()
+		if readErr == nil && run && server.Key == nil {
+			readErr = l.loadKey(server)
 		}
 		if readErr != nil {
 			log.readFailure(readErr)
-			if live, liveErr := liveAgent(l.Delivery.Store); liveErr == nil && !live {
+			if !run {
 				stopServing(current, shutdownWait)
 				return nil
 			}
 		} else {
 			log.readable()
-			if !ok {
+			if !run {
 				stopServing(current, shutdownWait)
 				current = nil
-				// Let go of the lock before looking again: an agent that starts
-				// while this process exits sees a free lock and starts a new one,
-				// or is seen here and this process keeps running.
-				store.Unlock(lock)
-				lock = nil
-				_, still, reErr := Wanted(l.Delivery.Store, l.Delivery.Machines)
-				if reErr != nil {
-					log.readFailure(reErr)
-				} else if !still {
+				keep, lookErr := l.releaseAndLookAgain(&lock, log)
+				if lookErr != nil {
+					return lookErr
+				}
+				if !keep {
 					return nil
-				}
-				f, lockErr := lifecycle.TryLock(l.lockPath())
-				if lockErr != nil {
-					return lockErr
-				}
-				if f == nil {
-					return nil // another listener took its place
-				}
-				lock = f
-				if err := lifecycle.WriteRecord(lock); err != nil {
-					return err
 				}
 				continue
 			}
-			if current != nil && current.addr != listen {
-				stopServing(current, shutdownWait)
-				current = nil
-			}
-			if current == nil {
-				ln, listenErr := net.Listen("tcp", listen)
-				if listenErr != nil {
-					log.bindFailure(listen, listenErr)
-				} else {
-					srv := server.HTTPServer()
-					srv.ErrorLog = stdlog.New(io.Discard, "", 0)
-					s := &serving{addr: listen, srv: srv, done: make(chan struct{})}
-					go func() {
-						s.err = srv.ServeTLS(ln, "", "")
-						close(s.done)
-					}()
-					log.listening(listen)
-					current = s
-				}
-			}
+			current = ensureServing(server, current, listen, log)
 		}
 		var done <-chan struct{}
 		if current != nil {
@@ -305,6 +281,72 @@ func (l Listener) Run(ctx context.Context) (err error) {
 		case <-timer.C:
 		}
 	}
+}
+
+// loadKey loads the listener key once the machines can be read and names it
+// when the key cannot be read.
+func (l Listener) loadKey(server *peer.Server) error {
+	key, err := peer.Load(l.delivery.Machines.Path)
+	if err != nil {
+		return readError{readKey, err}
+	}
+	server.Key = key
+	return nil
+}
+
+// releaseAndLookAgain lets go of the instance lock before looking again, so an
+// agent that starts while this process exits sees a free lock and starts a
+// new listener, or is seen here and this process keeps running.
+func (l Listener) releaseAndLookAgain(lock **os.File, log *logFile) (bool, error) {
+	store.Unlock(*lock)
+	*lock = nil
+	_, run, readErr := l.needed()
+	if readErr != nil {
+		log.readFailure(readErr)
+		if !run {
+			return false, nil
+		}
+	} else if !run {
+		return false, nil
+	}
+	f, err := lifecycle.TryLock(l.lockPath())
+	if err != nil {
+		return false, err
+	}
+	if f == nil {
+		return false, nil // another listener took its place
+	}
+	*lock = f
+	if err := lifecycle.WriteRecord(*lock); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ensureServing opens the configured listen address, moving off another one
+// first, and returns the serving listener.
+func ensureServing(server *peer.Server, current *serving, listen string, log *logFile) *serving {
+	if current != nil && current.addr != listen {
+		stopServing(current, shutdownWait)
+		current = nil
+	}
+	if current != nil {
+		return current
+	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		log.bindFailure(listen, err)
+		return nil
+	}
+	srv := server.HTTPServer()
+	srv.ErrorLog = stdlog.New(io.Discard, "", 0)
+	s := &serving{addr: listen, srv: srv, done: make(chan struct{})}
+	go func() {
+		s.err = srv.ServeTLS(ln, "", "")
+		close(s.done)
+	}()
+	log.listening(listen)
+	return s
 }
 
 type serving struct {
@@ -396,7 +438,7 @@ func (l Listener) Replace() (bool, error) {
 	case lifecycle.EndingSuperseded:
 		return true, nil
 	}
-	if _, ok, err := Wanted(l.Delivery.Store, l.Delivery.Machines); err != nil {
+	if _, ok, err := wanted(l.delivery.Store, l.delivery.Machines); err != nil {
 		return false, stillOld(err)
 	} else if !ok {
 		return false, nil

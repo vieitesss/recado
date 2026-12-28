@@ -37,6 +37,39 @@ func TestSelfIDIsGeneratedOnceAndKept(t *testing.T) {
 	}
 }
 
+func TestSelfIDIfSetNeverCreatesTheID(t *testing.T) {
+	r := newRegistry(t)
+	if id, err := r.SelfIDIfSet(); err != nil || id != "" {
+		t.Fatalf("SelfIDIfSet on a missing file = %q, %v; want empty, nil", id, err)
+	}
+	if _, err := os.Stat(r.Path); !os.IsNotExist(err) {
+		t.Fatalf("SelfIDIfSet created %s: %v", r.Path, err)
+	}
+	writeFile(t, r, "# hosts\n[machines.rpi]\nkind = 'ssh'\ntarget = 'pi'\n")
+	before, err := os.ReadFile(r.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := r.SelfIDIfSet(); err != nil || id != "" {
+		t.Fatalf("SelfIDIfSet without [self] = %q, %v; want empty, nil", id, err)
+	}
+	after, err := os.ReadFile(r.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("SelfIDIfSet changed the file:\nbefore=%q\nafter=%q", before, after)
+	}
+	writeFile(t, r, "[self]\nid = 'studio-1'\n")
+	if id, err := r.SelfIDIfSet(); err != nil || id != "studio-1" {
+		t.Errorf("SelfIDIfSet with id = %q, %v; want studio-1, nil", id, err)
+	}
+	writeFile(t, r, "[self]\nid = 'no/slash'\n")
+	if id, err := r.SelfIDIfSet(); err == nil || id != "" {
+		t.Errorf("SelfIDIfSet on a broken file = %q, %v; want an error", id, err)
+	}
+}
+
 func TestSelfIDCreatesTheFile(t *testing.T) {
 	r := newRegistry(t)
 	id, err := r.SelfID()

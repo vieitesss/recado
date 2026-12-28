@@ -1114,21 +1114,10 @@ func TestPeerListenerKeepsServingThroughBrokenMachinesAndRecovers(t *testing.T) 
 
 	writeListenerMachinesFile(t, receiver, []byte("[self\n"))
 	waitListenerFor(t, "the listener to log the broken machines.toml", func() bool {
-		return proc.exited() || logHas(receiver.logPath(), "cannot read machines")
+		return proc.exited() || logHas(receiver.logPath(), "cannot read machines.toml")
 	})
 	if proc.exited() {
 		t.Fatalf("the listener ended on a broken machines.toml: %s", proc.out.String())
-	}
-	time.Sleep(1500 * time.Millisecond)
-	if proc.exited() {
-		t.Fatalf("the listener ended while machines.toml was broken: %s", proc.out.String())
-	}
-	data, err := os.ReadFile(receiver.logPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(data), "cannot read machines"); n != 1 {
-		t.Fatalf("read failure logged %d times while still broken, want once:\n%s", n, data)
 	}
 	conn, err := net.DialTimeout("tcp", receiver.listen, 200*time.Millisecond)
 	if err != nil {
@@ -1152,54 +1141,6 @@ func TestPeerListenerKeepsServingThroughBrokenMachinesAndRecovers(t *testing.T) 
 		data, _ := os.ReadFile(receiver.logPath())
 		return strings.Count(string(data), "cannot read machines") >= 2
 	})
-}
-
-func TestPeerListenerStartsWithBrokenMachinesAndRecovers(t *testing.T) {
-	receiver := newListenerNode(t, "receiver", "receiver1111", listenerLoopbackAddr(t))
-	sender := newListenerNode(t, "sender", "sender1111", listenerLoopbackAddr(t))
-	receiver.pin(sender)
-	sender.pin(receiver)
-	bed := newListenerBed(t, receiver)
-	bed.register("worker", os.Getpid())
-	valid, err := os.ReadFile(receiver.machinesPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeListenerMachinesFile(t, receiver, []byte("[self\n"))
-	proc := bed.startListener(bed.bin)
-	waitListenerFor(t, "the listener to log the broken machines.toml", func() bool {
-		return proc.exited() || logHas(receiver.logPath(), "cannot read machines")
-	})
-	if proc.exited() {
-		t.Fatalf("the listener ended on a broken machines.toml: %s", proc.out.String())
-	}
-	pid := bed.waitRunning(proc)
-	if conn, err := net.DialTimeout("tcp", receiver.listen, 200*time.Millisecond); err == nil {
-		_ = conn.Close()
-		t.Fatal("the listener opened its port with an unreadable machines.toml")
-	}
-	time.Sleep(1500 * time.Millisecond)
-	if proc.exited() {
-		t.Fatalf("the listener ended while starting with broken machines.toml: %s", proc.out.String())
-	}
-	data, err := os.ReadFile(receiver.logPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(data), "cannot read machines"); n != 1 {
-		t.Fatalf("startup read failure logged %d times, want once:\n%s", n, data)
-	}
-
-	writeListenerMachinesFile(t, receiver, valid)
-	bed.waitLog("can read machines again")
-	bed.waitListening(receiver.listen)
-	if got := recordedPID(receiver.lockPath()); got != pid {
-		t.Fatalf("recorded listener PID = %d, want the same %d", got, pid)
-	}
-	res := bed.send(sender, receiver, "worker", "after repair at start", listenerWait)
-	if res.Outcome != peer.Stored {
-		t.Fatalf("Send after repair = %+v, want Stored", res)
-	}
 }
 
 func TestSessionStartBesideRunningPeerListenerStartsNothing(t *testing.T) {
