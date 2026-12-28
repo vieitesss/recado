@@ -36,13 +36,16 @@ func TestUpdateInstallsOverTheRunningBinaryThenRunsSetup(t *testing.T) {
 		if c.Args[0] == "sh" {
 			installDir = lastEnv(c.Env, "RECADO_INSTALL_DIR")
 		}
+		if len(c.Args) > 1 && c.Args[1] == "--version" {
+			fmt.Fprint(c.Stdout, "recado v1.0.0\n")
+		}
 		return nil
 	}
 	out, err := exec(t, a, "", "upgrade")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sh -c install-it", "/opt/bin/recado skill setup"}
+	want := []string{"sh -c install-it", "/opt/bin/recado skill setup", "/opt/bin/recado --version"}
 	if !slices.Equal(ran, want) {
 		t.Fatalf("ran %q, want %q", ran, want)
 	}
@@ -84,13 +87,16 @@ func TestUpdateMainBuildsFromSource(t *testing.T) {
 		if c.Args[0] == "sh" {
 			gobin = lastEnv(c.Env, "GOBIN")
 		}
+		if len(c.Args) > 1 && c.Args[1] == "--version" {
+			fmt.Fprint(c.Stdout, "recado v1.0.0\n")
+		}
 		return nil
 	}
 	out, err := exec(t, a, "", "update", "--main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sh -c " + mainInstallCmd, "/opt/bin/recado skill setup"}
+	want := []string{"sh -c " + mainInstallCmd, "/opt/bin/recado skill setup", "/opt/bin/recado --version"}
 	if !slices.Equal(ran, want) {
 		t.Fatalf("ran %q, want %q", ran, want)
 	}
@@ -271,7 +277,7 @@ func TestUpdateMainStillHonoursInstallCmd(t *testing.T) {
 	if _, err := exec(t, a, "", "update", "--main"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sh -c install-it", "/opt/bin/recado skill setup"}
+	want := []string{"sh -c install-it", "/opt/bin/recado skill setup", "/opt/bin/recado --version"}
 	if !slices.Equal(ran, want) {
 		t.Fatalf("ran %q, want %q", ran, want)
 	}
@@ -339,7 +345,7 @@ func TestUpdateInstallsOverANonRecadoBinary(t *testing.T) {
 	if installName != "recado-dev" {
 		t.Errorf("RECADO_INSTALL_NAME = %q, want recado-dev", installName)
 	}
-	want := []string{"sh -c install-it", bin + " skill setup"}
+	want := []string{"sh -c install-it", bin + " skill setup", bin + " --version"}
 	if !slices.Equal(ran, want) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}
@@ -459,7 +465,7 @@ func TestUpdateMainInstallsOverANonRecadoBinary(t *testing.T) {
 	if installName != "recado-dev" {
 		t.Errorf("RECADO_INSTALL_NAME = %q, want recado-dev", installName)
 	}
-	want := []string{"sh -c " + mainInstallCmd, bin + " skill setup"}
+	want := []string{"sh -c " + mainInstallCmd, bin + " skill setup", bin + " --version"}
 	if !slices.Equal(ran, want) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}

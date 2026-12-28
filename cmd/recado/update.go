@@ -1,16 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
 
 const installURL = "https://recado.vieitesss.eu/install"
+
+const mainModule = "github.com/vieitesss/recado"
 
 const defaultInstallCmd = `set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL ` + installURL + ` -o "$f"; sh "$f"`
 
@@ -40,7 +44,8 @@ binary's directory and RECADO_INSTALL_NAME to its file name.
 
 With --main the install command is ` + mainInstallCmd + ` instead, so
 the binary is built from the main branch and needs the Go toolchain on
-PATH. $RECADO_INSTALL_CMD overrides both.`,
+PATH. It fetches recado itself from GitHub, keeping any GONOPROXY or
+GOPRIVATE patterns already set. $RECADO_INSTALL_CMD overrides both.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
@@ -68,7 +73,8 @@ PATH. $RECADO_INSTALL_CMD overrides both.`,
 					// cross-compilation cannot install into GOBIN. An empty
 					// GOFLAGS would fall back to a "go env -w" value, so a
 					// vendor flag in the caller's shell is overridden.
-					"GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "GOFLAGS=-mod=mod")
+					"GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "GOFLAGS=-mod=mod",
+					"GONOPROXY="+mainGonoproxy())
 			}
 			c.Stdout, c.Stderr = out, cmd.ErrOrStderr()
 			if err := a.runCmd(c); err != nil {
@@ -89,12 +95,56 @@ PATH. $RECADO_INSTALL_CMD overrides both.`,
 				fmt.Fprintf(out, "install succeeded but %s did not change: the install script may be older and ignore RECADO_INSTALL_NAME\n", bin)
 				return nil
 			}
-			fmt.Fprintf(out, "updated  %s\n", bin)
+			var versionOut bytes.Buffer
+			vc := osexec.Command(bin, "--version")
+			vc.Stdout = &versionOut
+			vc.Stderr = cmd.ErrOrStderr()
+			if err := a.runCmd(vc); err != nil {
+				return fmt.Errorf("%s --version failed: %w", bin, err)
+			}
+			installed := strings.TrimSpace(versionOut.String())
+			installed = strings.TrimPrefix(installed, "recado ")
+			if installed == "" {
+				fmt.Fprintf(out, "updated  %s\n", bin)
+				return nil
+			}
+			fmt.Fprintf(out, "updated  %s (%s)\n", bin, installed)
 			return nil
 		}),
 	}
 	update.Flags().BoolVar(&fromMain, "main", false, "build and install the main branch from source (needs Go)")
 	return update
+}
+
+// mainGonoproxy returns the GONOPROXY for a --main build: the patterns the
+// owner already has in effect, including those set with "go env -w", plus the
+// recado module so Go fetches main from GitHub instead of a proxy's cached copy.
+func mainGonoproxy() string {
+	existing := ""
+	if out, err := osexec.Command("go", "env", "GONOPROXY").Output(); err == nil {
+		existing = strings.TrimSpace(string(out))
+	} else {
+		existing = strings.TrimSpace(os.Getenv("GONOPROXY"))
+		if existing == "" {
+			existing = strings.TrimSpace(os.Getenv("GOPRIVATE"))
+		}
+	}
+	var patterns []string
+	found := false
+	for _, p := range strings.Split(existing, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if p == mainModule {
+			found = true
+		}
+		patterns = append(patterns, p)
+	}
+	if !found {
+		patterns = append(patterns, mainModule)
+	}
+	return strings.Join(patterns, ",")
 }
 
 func (a *app) runCmd(c *osexec.Cmd) error {
