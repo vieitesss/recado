@@ -10,8 +10,8 @@ itself.
 - `tui-waiting` counts and sorts the agents waiting on the owner.
 - `tui-refresh` follows changes within about 2 seconds.
 - `tui-machines` shows other machines' agents, and says when one is unreachable.
-- `tui-keys` selects with Up/down or `j`/`k`, opens detail with `d`, refreshes with `r`, and quits with `q`, `esc` or `ctrl+c`.
-- `tui-detail` shows the selected agent's fields; `d` opens it, `esc` goes back, and `Enter` does nothing yet.
+- `tui-keys` selects with Up/down or `j`/`k`, jumps to the selected agent in the Rex app with `Enter`, opens detail with `d`, refreshes with `r`, and quits with `q`, `esc` or `ctrl+c`.
+- `tui-detail` shows the selected agent's fields; `d` opens it, `Enter` jumps to the agent shown, and `esc` goes back.
 - `tui-gone` shows a stopped agent whose launch record is still open as `gone`.
 
 ## How to get to it (user POV)
@@ -23,7 +23,7 @@ itself.
 Preconditions: baseline, then one turn each: `$v type alice hello`, `$v type bob hello`, and `$v wait` for `stub-saw: hello` on both.
 
 - **Open.** `$v tui`, `$v wait tui '2 waiting on you'`, `$v screen tui idle`. Both rows say `WAITING`.
-- **Detail.** `$v key tui d`, `$v wait tui 'Name: '` and `$v wait tui 'Address: recado://local/'` show the selected agent; `$v screen tui detail`. `$v key tui Enter` does nothing yet (`$v wait tui 'Name: '`), and `$v key tui Escape` goes back: `$v wait tui 'd detail'`.
+- **Detail.** `$v key tui d`, `$v wait tui 'Name: '` and `$v wait tui 'Address: recado://local/'` show the selected agent; `$v screen tui detail`. `$v key tui Enter` fails without Rex and shows `no recorded Rex block` (`$v wait tui 'no recorded Rex block'`), and `$v key tui Escape` goes back: `$v wait tui 'd detail'`.
 - **Refresh.** `$v type alice 'run: sleep 6'`, then `$v wait tui '1 waiting on you'`, `$v screen tui busy`. Alice says `busy`, below bob.
 - **Gone.** `$v wait tui '2 waiting on you'` once alice's turn ends, `$v stop bob`, then `$v wait tui '1 waiting on you'`. Bob's row is gone.
 - **Gone record.** Write a launch record by hand for the stopped bob: `mkdir -p "$RV/local/.local/state/subagent/windows" && printf '{"version":1,"window":"bob","name":"bob","host":"local","cwd":"%s","caller":"recado://local/alice"}\n' "$RV/local/work/bob" > "$RV/local/.local/state/subagent/windows/bob.json"`. `$v wait tui 'gone'` and `$v wait tui '~/work/bob'`: bob has a `gone` row under alice, then `$v screen tui gone-record`.

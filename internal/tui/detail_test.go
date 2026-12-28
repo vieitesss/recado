@@ -70,38 +70,6 @@ func TestDOpensDetailWithAgentFields(t *testing.T) {
 	}
 }
 
-func TestEnterChangesNothingInEitherView(t *testing.T) {
-	one := liveAgent("one", "/home/me/dotfiles", "idle", 1)
-	two := liveAgent("two", "/home/me/site", "idle", 1)
-	m := testModel(fixedSource([]agents.Agent{one, two}, nil))
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
-	loadOnce(t, m)
-	m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
-
-	listBefore := viewText(m)
-	if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil {
-		t.Fatal("enter on the list returned a command")
-	}
-	if m.detail {
-		t.Fatal("enter on the list opened the detail view")
-	}
-	if viewText(m) != listBefore {
-		t.Errorf("enter on the list changed the view:\nbefore:\n%s\nafter:\n%s", listBefore, viewText(m))
-	}
-
-	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
-	detailBefore := viewText(m)
-	if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil {
-		t.Fatal("enter in the detail view returned a command")
-	}
-	if !m.detail {
-		t.Fatal("enter in the detail view closed it")
-	}
-	if viewText(m) != detailBefore {
-		t.Errorf("enter in the detail view changed the view:\nbefore:\n%s\nafter:\n%s", detailBefore, viewText(m))
-	}
-}
-
 func TestDetailShowsDashForFieldsOlderRecadoOmits(t *testing.T) {
 	a := liveAgent("old", "/home/me/dotfiles", "idle", 1)
 	a.Name = ""
