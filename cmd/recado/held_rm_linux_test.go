@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/store"
 )
 
 // waitsForLock reports whether process pid is blocked taking a flock.
@@ -70,6 +71,12 @@ func TestMachineRmKilledAtAnySenderCanBeRunAgain(t *testing.T) {
 		t.Run(stopped, func(t *testing.T) {
 			alpha, beta, bed := heldForRm(t, senders...)
 			cmd, release := startRmStoppedTelling(t, bed, senders[:i], stopped)
+			if unlock, ok, err := bed.st.TryLockHeldSender(beta.id); err != nil || ok {
+				if ok {
+					unlock()
+				}
+				t.Fatalf("lock to send while rm tells = %v, %v; want it held by rm", ok, err)
+			}
 			if err := cmd.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}
@@ -120,5 +127,52 @@ func TestMachineRmDropsAMessageSentWhileItRuns(t *testing.T) {
 	}
 	if msgs := storedMessages(t, bed, "late"); len(msgs) != 1 || msgs[0].Envelope.Kind != envelope.KindUndeliverable {
 		t.Errorf("late mailbox = %+v, want one undeliverable notice", msgs)
+	}
+}
+
+func TestMachineRmStopsSendsFromDeliveringWhatItDrops(t *testing.T) {
+	alpha, beta, bed := heldForRm(t, "sender-a")
+	beta.pin(alpha)
+	betaBed := newListenerBed(t, beta)
+	betaBed.register("worker", os.Getpid())
+	startPeerListener(t, betaBed)
+	bed.register("early", deadPID)
+	bed.register("late", deadPID)
+	rm, release := startRmStoppedTelling(t, bed, nil, "sender-a")
+
+	// This send gives up waiting while rm is still at work.
+	_, out := mustNodeCLI(t, bed, "early", "send", "recado://beta/worker", "early")
+	if !strings.Contains(out, "held for machine") {
+		t.Errorf("early send = %q, want held", out)
+	}
+	// This one still waits when rm drops its message.
+	late := bed.command(bed.bin, "send", "recado://beta/worker", "late")
+	late.Env = envWith(bed.env, map[string]string{"RECADO_ADDR": "late"})
+	var lateOut strings.Builder
+	late.Stdout, late.Stderr = &lateOut, &lateOut
+	if err := late.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = late.Process.Kill() })
+	waitListenerFor(t, "the late message to be saved", func() bool {
+		held, err := bed.st.HeldForPeer(beta.id)
+		return err == nil && slices.ContainsFunc(held, func(m store.HeldMessage) bool {
+			return m.Envelope.Body == "late"
+		})
+	})
+	release()
+	if err := rm.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := late.Wait(); err == nil || !strings.Contains(lateOut.String(), "dropped") {
+		t.Errorf("late send = %v, %q; want it told of the drop", err, lateOut.String())
+	}
+	if msgs := storedMessages(t, betaBed, "worker"); len(msgs) != 0 {
+		t.Errorf("beta received %+v; want nothing that was dropped", msgs)
+	}
+	for _, sender := range []string{"sender-a", "early"} {
+		if msgs := storedMessages(t, bed, sender); len(msgs) != 1 || msgs[0].Envelope.Kind != envelope.KindUndeliverable {
+			t.Errorf("%s mailbox = %+v, want one undeliverable notice", sender, msgs)
+		}
 	}
 }

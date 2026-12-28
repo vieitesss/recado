@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	osExec "os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -739,5 +740,128 @@ func TestMachineRmKeepsTheMachineWhenAHeldMessageCannotBeDropped(t *testing.T) {
 	mustNodeCLI(t, bed, "", "machine", "rm", "beta")
 	if msgs := storedMessages(t, bed, "asker"); len(msgs) != 1 {
 		t.Errorf("asker mailbox = %+v, want one notice", msgs)
+	}
+}
+
+// sendOnItsWay starts a send whose message beta stores without answering until
+// answer is called, and returns once beta has it.
+func sendOnItsWay(t *testing.T) (bedA, bedB *listenerBed, send *osExec.Cmd, out *strings.Builder, answer func()) {
+	t.Helper()
+	alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
+	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
+	beta.pin(alpha)
+	bedB = newListenerBed(t, beta)
+	bedB.register("worker", os.Getpid())
+	address, stored, answer := startStoringThenBlockingPeer(t, beta)
+	beta.listen = address
+	alpha.pin(beta)
+	bedA = newListenerBed(t, alpha)
+	bedA.register("asker", deadPID)
+	send = bedA.command(bedA.bin, "send", "recado://beta/worker", "on its way")
+	send.Env = envWith(bedA.env, map[string]string{"RECADO_ADDR": "asker"})
+	out = &strings.Builder{}
+	send.Stdout, send.Stderr = out, out
+	if err := send.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = send.Process.Kill() })
+	select {
+	case <-stored:
+	case <-time.After(listenerWait):
+		t.Fatal("beta did not get the message")
+	}
+	return bedA, bedB, send, out, answer
+}
+
+func startMachineRm(t *testing.T, bed *listenerBed) (done <-chan error, errOut *strings.Builder) {
+	t.Helper()
+	cmd := bed.command(bed.bin, "machine", "rm", "beta")
+	errOut = &strings.Builder{}
+	cmd.Stderr = errOut
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	return ended, errOut
+}
+
+func TestMachineRmWaitsForAMessageOnItsWayThatIsStored(t *testing.T) {
+	bedA, bedB, send, out, answer := sendOnItsWay(t)
+	done, errOut := startMachineRm(t, bedA)
+	select {
+	case err := <-done:
+		t.Fatalf("rm ended with the message on its way: %v, %q", err, errOut.String())
+	case <-time.After(500 * time.Millisecond):
+	}
+	answer()
+	if err := <-done; err != nil {
+		t.Fatalf("rm: %v, %q", err, errOut.String())
+	}
+	if err := send.Wait(); err != nil || strings.Contains(out.String(), "held") {
+		t.Errorf("send = %v, %q; want it stored", err, out.String())
+	}
+	if strings.Contains(errOut.String(), "dropped") {
+		t.Errorf("rm stderr = %q, want nothing dropped", errOut.String())
+	}
+	if msgs := storedMessages(t, bedA, "asker"); len(msgs) != 0 {
+		t.Errorf("asker mailbox = %+v, want no notice", msgs)
+	}
+	if msgs := storedMessages(t, bedB, "worker"); len(msgs) != 1 {
+		t.Errorf("beta worker mailbox = %+v, want the message", msgs)
+	}
+}
+
+func TestMachineRmDropsAMessageOnItsWayThatIsNotAnswered(t *testing.T) {
+	bedA, _, send, out, _ := sendOnItsWay(t)
+	done, errOut := startMachineRm(t, bedA)
+	if err := <-done; err != nil {
+		t.Fatalf("rm: %v, %q", err, errOut.String())
+	}
+	if err := send.Wait(); err != nil || !strings.Contains(out.String(), "held for machine") {
+		t.Errorf("send = %v, %q; want held", err, out.String())
+	}
+	msgs := storedMessages(t, bedA, "asker")
+	if len(msgs) != 1 || msgs[0].Envelope.Kind != envelope.KindUndeliverable {
+		t.Errorf("asker mailbox = %+v, want one undeliverable notice", msgs)
+	}
+}
+
+func TestMachineRmGivesUpWhileMessagesAreBeingSent(t *testing.T) {
+	alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
+	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
+	alpha.pin(beta)
+	bed := newListenerBed(t, alpha)
+	bed.register("asker", deadPID)
+	mustNodeCLI(t, bed, "asker", "send", "recado://beta/worker", "one")
+	release, ok, err := bed.st.TryLockHeldSender(beta.id)
+	if err != nil || !ok {
+		t.Fatalf("hold drain lock: ok=%v err=%v", ok, err)
+	}
+	defer release()
+
+	start := time.Now()
+	_, errOut, err := runNodeCLIStreams(t, bed, "", "machine", "rm", "beta")
+	if took := time.Since(start); took < 5*time.Second {
+		t.Errorf("rm gave up after %v, want 5s", took)
+	}
+	var exit *osExec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Errorf("rm = %v, want exit 1", err)
+	}
+	for _, want := range []string{"was not removed", "messages are being sent to it", "run recado machine rm beta again"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("stderr = %q, want %q", errOut, want)
+		}
+	}
+	if _, err := alpha.reg.LookupPeer("beta"); err != nil {
+		t.Errorf("beta after rm gave up: %v", err)
+	}
+	if held, err := bed.st.HeldForPeer(beta.id); err != nil || len(held) != 1 {
+		t.Errorf("held = %+v, %v; want the message kept", held, err)
+	}
+	if msgs := storedMessages(t, bed, "asker"); len(msgs) != 0 {
+		t.Errorf("asker mailbox = %+v, want none", msgs)
 	}
 }
