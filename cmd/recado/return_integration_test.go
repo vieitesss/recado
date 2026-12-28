@@ -7,7 +7,6 @@ import (
 	osExec "os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -21,6 +20,7 @@ func TestRemoteSendStartsRelayAndReturnsReply(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
+	stopAtCleanup(t, bin)
 	localHome := filepath.Join(dir, "local")
 	remoteHome := filepath.Join(dir, "remote")
 	config := filepath.Join(dir, "config")
@@ -105,22 +105,6 @@ exec "$@"
 	if err = local.Register(store.Agent{ID: "manager"}); err != nil {
 		t.Fatal(err)
 	}
-	for {
-		f, err := os.OpenFile(filepath.Join(localHome, "recado", "relay", "rpi.lock"), os.O_RDWR, 0600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		}
-		f.Close()
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("detached relay did not exit")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	// Not the lock: an exiting Relay frees it, then still opens rpi.senders.
+	waitForExit(t, bin, filepath.Join(localHome, "recado", "relay", "rpi.log"))
 }

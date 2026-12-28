@@ -21,6 +21,7 @@ func TestSessionStartStartsRelayRepliesAndExits(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
+	stopAtCleanup(t, bin)
 	localHome := filepath.Join(dir, "local")
 	remoteHome := filepath.Join(dir, "remote")
 	config := filepath.Join(dir, "config")
@@ -110,13 +111,8 @@ exec "$@"
 	if err = local.Register(store.Agent{ID: "manager"}); err != nil {
 		t.Fatal(err)
 	}
-	for !relayLockFree(lockPath) {
-		if time.Now().After(deadline) {
-			log, _ := os.ReadFile(filepath.Join(localHome, "recado", "relay", "rpi.log"))
-			t.Fatalf("relay did not exit after the local agent died; log: %s", log)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	// Not the lock: an exiting Relay frees it, then still opens rpi.senders.
+	waitForExit(t, bin, filepath.Join(localHome, "recado", "relay", "rpi.log"))
 }
 
 func relayLockFree(path string) bool {

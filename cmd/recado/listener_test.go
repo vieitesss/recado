@@ -343,19 +343,6 @@ func (c *childProcess) stop() {
 	})
 }
 
-func (b *listenerBed) stopRecordedListener() {
-	b.t.Cleanup(func() {
-		pid := recordedPID(b.node.lockPath())
-		if pid <= 1 {
-			return
-		}
-		if strings.Contains(commandLine(pid), " peer-listener") {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-}
-
 func TestPeerListenerStoresAMessageSentWithPeerClient(t *testing.T) {
 	sender := newListenerNode(t, "sender", "sender1111", listenerLoopbackAddr(t))
 	receiver := newListenerNode(t, "receiver", "receiver1111", listenerLoopbackAddr(t))
@@ -682,9 +669,9 @@ func TestSetupReplacesIdlePeerListener(t *testing.T) {
 	sender.pin(receiver)
 	bed := newListenerBed(t, receiver)
 	bed.register("worker", os.Getpid())
-	bed.stopRecordedListener()
 	oldBin := bed.copyBinary("old")
 	newBin := bed.copyBinary("new")
+	stopAtCleanup(t, newBin) // the listener setup starts
 	old := bed.startListener(oldBin)
 	oldPid := bed.waitRunning(old)
 	bed.waitListening(receiver.listen)
@@ -727,9 +714,9 @@ func TestSetupReplacesPeerListenerAfterDelivery(t *testing.T) {
 	sender.pin(receiver)
 	bed := newListenerBed(t, receiver)
 	bed.register("worker", os.Getpid())
-	bed.stopRecordedListener()
 	oldBin := bed.copyBinary("old")
 	newBin := bed.copyBinary("new")
+	stopAtCleanup(t, newBin) // the listener setup starts
 	old := bed.startListener(oldBin)
 	oldPid := bed.waitRunning(old)
 	bed.waitListening(receiver.listen)
@@ -1042,9 +1029,9 @@ func TestSetupReplacesPeerListenerDuringStalledBody(t *testing.T) {
 	sender.pin(receiver)
 	bed := newListenerBed(t, receiver)
 	bed.register("worker", os.Getpid())
-	bed.stopRecordedListener()
 	oldBin := bed.copyBinary("old")
 	newBin := bed.copyBinary("new")
+	stopAtCleanup(t, newBin) // the listener setup starts
 	old := bed.startListener(oldBin)
 	oldPid := bed.waitRunning(old)
 	bed.waitListening(receiver.listen)
