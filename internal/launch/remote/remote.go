@@ -174,7 +174,20 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 	case "branch-exists":
 		return fmt.Errorf("remote branch already exists on %s: %s; refusing to overwrite", r.host, branch)
 	case "repo-missing":
-		if _, err := r.runScript(ctx, nil, []string{r.remoteRepo}, `mkdir -p "$(dirname "$1")" && git init -q "$1"`); err != nil {
+		const initScript = `repo="$1"; ` +
+			`if [ -d "$repo" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then exit 0; fi; ` +
+			`if [ ! -e "$repo" ] && [ ! -L "$repo" ]; then ` +
+			`mkdir -p "$(dirname "$repo")" || exit 1; ` +
+			`if mkdir "$repo" 2>/dev/null; then git init -q "$repo" >/dev/null 2>&1 || true; fi; ` +
+			`fi; ` +
+			`i=0; ` +
+			`while [ "$i" -lt 100 ]; do ` +
+			`if [ -d "$repo" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then exit 0; fi; ` +
+			`i=$((i + 1)); sleep 0.1; ` +
+			`done; ` +
+			`if [ -e "$repo" ] || [ -L "$repo" ]; then printf 'not a git repo; refusing to overwrite\n' >&2; fi; ` +
+			`exit 1`
+		if _, err := r.runScript(ctx, nil, []string{r.remoteRepo}, initScript); err != nil {
 			return fmt.Errorf("cannot initialize remote repo on %s: %s", r.host, r.remoteRepo)
 		}
 	case "repo-ready":
