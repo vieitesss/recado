@@ -6,6 +6,7 @@ package deliver
 import (
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
@@ -20,11 +21,15 @@ var ErrNonLocalSender = errors.New("sender must be local")
 
 // Service delivers messages through the store and the known harnesses.
 type Service struct {
-	Store     *store.Store
-	Harnesses harness.Set
-	Machines  *machine.Registry
-	SendPeer  PeerSender       // required for a Peer route; nil refuses to fall back
-	Now       func() time.Time // defaults to time.Now; tests inject a clock
+	Store           *store.Store
+	Harnesses       harness.Set
+	Machines        *machine.Registry
+	SendPeer        PeerSender        // required for a Peer route; nil refuses to fall back
+	SendPeerContext PeerSenderContext // when set, used in place of SendPeer
+	CheckPeer       PeerChecker       // refuses an unsendable message before it is held
+	Warn            io.Writer         // receives damaged held entry warnings
+	PeerSendWindow  time.Duration     // bounds a Peer send; zero uses 3 seconds
+	Now             func() time.Time  // defaults to time.Now; tests inject a clock
 }
 
 func (s *Service) nowTime() time.Time {
@@ -37,10 +42,13 @@ func (s *Service) nowTime() time.Time {
 // Result is what a delivery did with one envelope. The message carries the
 // state it has now and the short id the recipient sees.
 type Result struct {
-	Message  store.Message
-	Pushed   bool // handed to the live harness now, rather than left to drain
-	Gone     bool // the recipient is registered but has no live session
-	Repeated bool // the id was already in the recipient's Mailbox
+	Message     store.Message
+	Pushed      bool // handed to the live harness now, rather than left to drain
+	Gone        bool // the recipient is registered but has no live session
+	Repeated    bool // the id was already in the recipient's Mailbox
+	Held        bool // saved in the Peer's held queue, not yet taken
+	HeldMachine string
+	HeldReason  string
 }
 
 func (s *Service) deliverTo(env envelope.Envelope, id string) (Result, error) {

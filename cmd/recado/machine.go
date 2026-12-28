@@ -70,8 +70,12 @@ func (a *app) newMachineCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			peer, peerErr := r.LookupPeer(args[0])
 			if err := r.Remove(args[0]); err != nil {
 				return err
+			}
+			if peerErr == nil {
+				a.dropHeldForPeer(cmd, args[0], peer)
 			}
 			// The machine is removed whatever becomes of its relay state.
 			rl, err := a.relay()
@@ -133,4 +137,34 @@ func (a *app) newMachineCmd() *cobra.Command {
 	})
 	cmd.AddCommand(a.newMachineIdentifyCmd(), a.newMachinePinCmd())
 	return cmd
+}
+
+func (a *app) dropHeldForPeer(cmd *cobra.Command, name string, p machine.Peer) {
+	st, err := a.storeForLookup()
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s machine was removed, but its held messages could not be read: %v\n", name, err)
+		return
+	}
+	st.Warn = cmd.ErrOrStderr()
+	msgs, err := st.DropHeldForPeer(p.ID)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s machine was removed, but its held messages could not be dropped: %v\n", name, err)
+	}
+	if len(msgs) == 0 {
+		return
+	}
+	word := "messages"
+	if len(msgs) == 1 {
+		word = "message"
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "dropped %d held %s for machine %q\n", len(msgs), word, name)
+	svc, err := a.service()
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s machine was removed, but its senders could not be told: %v\n", name, err)
+		return
+	}
+	reason := fmt.Sprintf("machine %q was removed", name)
+	for _, m := range msgs {
+		svc.NotifyUndeliverable(m.Envelope, name, reason)
+	}
 }

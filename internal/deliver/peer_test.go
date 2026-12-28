@@ -129,7 +129,7 @@ func TestPeerRouteRefusedFailsInOneLineAndKeepsNothing(t *testing.T) {
 	assertNothingStored(t, f, env.ID)
 }
 
-func TestPeerRouteFaultsNameMachineAndKeepNothing(t *testing.T) {
+func TestPeerRouteFaultsAreHeldWithTheReason(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		result    PeerResult
@@ -138,12 +138,12 @@ func TestPeerRouteFaultsNameMachineAndKeepNothing(t *testing.T) {
 		{
 			name:      "not reached",
 			result:    PeerResult{Outcome: PeerNotSent, Err: errors.New("peer unreachable: connection refused")},
-			wantParts: []string{"message was not sent", `machine "beta"`, "connection refused"},
+			wantParts: []string{"connection refused"},
 		},
 		{
 			name:      "wrong key",
 			result:    PeerResult{Outcome: PeerNotSent, Err: errors.New("peer key handshake failed"), KeyFailure: true},
-			wantParts: []string{"message was not sent", `machine "beta"`, "recado machine add"},
+			wantParts: []string{"peer key handshake failed", "recado machine add"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,37 +152,52 @@ func TestPeerRouteFaultsNameMachineAndKeepNothing(t *testing.T) {
 			f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult { return tc.result }
 			env := peerEnvelope(t, "recado://beta/worker", false)
 			res, err := f.svc.Send(env, nil)
-			if err == nil {
-				t.Fatal("Send succeeded, want a failure")
+			if err != nil {
+				t.Fatalf("Send = %v, want a held message", err)
+			}
+			if !res.Held || res.HeldMachine != "beta" {
+				t.Errorf("result = %+v, want held for beta", res)
 			}
 			for _, want := range tc.wantParts {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("error = %q, want %q", err, want)
+				if !strings.Contains(res.HeldReason, want) {
+					t.Errorf("held reason = %q, want %q", res.HeldReason, want)
 				}
 			}
-			if res.Message.Envelope.ID != "" {
-				t.Errorf("result has message %s, want none", res.Message.Envelope.ID)
+			if res.Message.Envelope.ID != env.ID {
+				t.Errorf("result has message %s, want %s", res.Message.Envelope.ID, env.ID)
+			}
+			held, err := f.st.HeldForPeer("beta1111")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(held) != 1 || held[0].Envelope.ID != env.ID || held[0].LastError == "" || held[0].LastErrorAt.IsZero() {
+				t.Fatalf("held queue = %+v, want %s with time and last error", held, env.ID)
 			}
 			assertNothingStored(t, f, env.ID)
 		})
 	}
 }
 
-func TestPeerRouteUncertainNamesMessageID(t *testing.T) {
+func TestPeerRouteUncertainIsHeldWithMessageID(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
 	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
 		return PeerResult{Outcome: PeerUncertain, Err: errors.New("read answer: connection reset")}
 	}
 	env := peerEnvelope(t, "recado://beta/worker", false)
-	_, err := f.svc.Send(env, nil)
-	if err == nil {
-		t.Fatal("Send succeeded, want uncertainty")
+	res, err := f.svc.Send(env, nil)
+	if err != nil {
+		t.Fatalf("Send = %v, want a held message", err)
 	}
-	for _, want := range []string{"cannot tell whether", `machine "beta"`, "stored", env.ID} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error = %q, want %q", err, want)
-		}
+	if !res.Held || !strings.Contains(res.HeldReason, "connection reset") {
+		t.Errorf("result = %+v, want held with connection reset", res)
+	}
+	if strings.Contains(res.HeldReason, "cannot tell") {
+		t.Errorf("held reason = %q still says the outcome is uncertain", res.HeldReason)
+	}
+	held, err := f.st.HeldForPeer("beta1111")
+	if err != nil || len(held) != 1 || held[0].Envelope.ID != env.ID {
+		t.Fatalf("held queue = %+v, %v; want %s", held, err, env.ID)
 	}
 }
 
@@ -224,8 +239,9 @@ func TestPeerRouteFaultDoesNotFallBackToMachine(t *testing.T) {
 		return PeerResult{Outcome: PeerNotSent, Err: errors.New("peer unreachable")}
 	}
 	env := peerEnvelope(t, "recado://beta/worker", false)
-	if _, err := f.svc.Send(env, func(string, string) error { return nil }); err == nil {
-		t.Fatal("Send succeeded, want the Peer fault")
+	res, err := f.svc.Send(env, func(string, string) error { return nil })
+	if err != nil || !res.Held {
+		t.Fatalf("Send = %+v, %v; want a held message", res, err)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the command prefix ran after a Peer fault: %v", err)
@@ -290,6 +306,10 @@ func TestPeerRouteWithoutSenderDoesNotFallBack(t *testing.T) {
 	}
 	if want := fmt.Sprintf("machine %q", "beta"); !strings.Contains(err.Error(), want) {
 		t.Errorf("error = %q, want %q", err, want)
+	}
+	held, heldErr := f.st.HeldForPeer("beta1111")
+	if heldErr != nil || len(held) != 0 {
+		t.Errorf("held queue = %+v, %v; want nothing held", held, heldErr)
 	}
 	assertNothingStored(t, f, env.ID)
 }

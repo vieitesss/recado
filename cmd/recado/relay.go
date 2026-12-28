@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -77,6 +78,15 @@ func (a *app) relay() (relay.Relay, error) {
 	if err != nil {
 		return relay.Relay{}, err
 	}
+	return a.relayFor(svc), nil
+}
+
+func (a *app) relayWithWarn(w io.Writer) (relay.Relay, error) {
+	svc, err := a.service()
+	if err != nil {
+		return relay.Relay{}, err
+	}
+	svc.Warn = w
 	return a.relayFor(svc), nil
 }
 

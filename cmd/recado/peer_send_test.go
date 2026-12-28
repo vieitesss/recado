@@ -227,19 +227,26 @@ func TestPeerSendOffDoesNotFallBack(t *testing.T) {
 
 	start := time.Now()
 	out, err := runPeerCLI(t, bedA, "asker", "", "send", "recado://beta/worker", "hello")
-	if err == nil {
-		t.Fatalf("send to an off Peer succeeded: %s", out)
+	if err != nil {
+		t.Fatalf("send to an off Peer failed instead of holding: %v: %s", err, out)
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Errorf("send to an off Peer took %v, want at most 10s", elapsed)
 	}
-	for _, want := range []string{"message was not sent", `machine "beta"`, "unreachable"} {
+	for _, want := range []string{"held for machine", `machine "beta"`, "unreachable"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("error output %q, want %q", out, want)
+			t.Errorf("held output %q, want %q", out, want)
 		}
+	}
+	if strings.Contains(out, "message was not sent") || strings.Contains(out, "cannot tell") {
+		t.Errorf("held output %q looks like a refusal or uncertainty", out)
 	}
 	if msgs := storedMessages(t, bedB, "worker"); len(msgs) != 0 {
 		t.Errorf("off Peer stored messages: %+v", msgs)
+	}
+	held, herr := bedA.st.HeldForPeer("beta1111")
+	if herr != nil || len(held) != 1 || held[0].Envelope.Body != "hello" {
+		t.Errorf("alpha held queue = %+v, %v; want one message for beta", held, herr)
 	}
 	assertNoRelayFor(t, alpha)
 }
@@ -265,12 +272,12 @@ func TestPeerSendWrongKeyNamesMachineAdd(t *testing.T) {
 	bedB.waitListening(beta.listen)
 
 	out, err := runPeerCLI(t, bedA, "asker", "", "send", "recado://beta/worker", "hello")
-	if err == nil {
-		t.Fatalf("send with a wrong pinned key succeeded: %s", out)
+	if err != nil {
+		t.Fatalf("send with a wrong pinned key failed instead of holding: %v: %s", err, out)
 	}
-	for _, want := range []string{"message was not sent", `machine "beta"`, "recado machine add"} {
+	for _, want := range []string{"held for machine", `machine "beta"`, "recado machine add"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("error output %q, want %q", out, want)
+			t.Errorf("held output %q, want %q", out, want)
 		}
 	}
 	if msgs := storedMessages(t, bedB, "worker"); len(msgs) != 0 {
@@ -290,16 +297,16 @@ func TestPeerSendKeyRejectedByPeerIsNotSent(t *testing.T) {
 	pointPeerAt(t, alpha, "beta", srv.addr)
 
 	out, err := runPeerCLI(t, bedA, "asker", "", "send", "recado://beta/worker", "hello")
-	if err == nil {
-		t.Fatalf("send rejected on the key succeeded: %s", out)
+	if err != nil {
+		t.Fatalf("send rejected on the key failed instead of holding: %v: %s", err, out)
 	}
-	for _, want := range []string{"message was not sent", `machine "beta"`, "recado machine add"} {
+	for _, want := range []string{"held for machine", `machine "beta"`, "recado machine add"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("error output %q, want %q", out, want)
+			t.Errorf("held output %q, want %q", out, want)
 		}
 	}
-	if strings.Contains(out, "cannot tell") {
-		t.Errorf("error output %q says the outcome is uncertain", out)
+	if strings.Contains(out, "cannot tell") || strings.Contains(out, "message was not sent") {
+		t.Errorf("held output %q looks like uncertainty or refusal", out)
 	}
 	if got := srv.attempts.Load(); got != 1 {
 		t.Errorf("attempts = %d, want 1", got)
@@ -535,8 +542,8 @@ func TestPeerSend503AfterStoreRetriesAndCannotTell(t *testing.T) {
 	pointPeerAt(t, alpha, "beta", srv.addr)
 
 	out, err := runPeerCLI(t, bedA, "asker", "", "send", "recado://beta/worker", "hello")
-	if err == nil {
-		t.Fatalf("send after 503 succeeded: %s", out)
+	if err != nil {
+		t.Fatalf("send after 503 failed instead of holding: %v: %s", err, out)
 	}
 	msgs := storedMessages(t, bedB, "worker")
 	if len(msgs) != 1 {
@@ -545,10 +552,17 @@ func TestPeerSend503AfterStoreRetriesAndCannotTell(t *testing.T) {
 	if got := srv.attempts.Load(); got != 2 {
 		t.Errorf("attempts = %d, want 2", got)
 	}
-	for _, want := range []string{"cannot tell whether", `machine "beta"`, "stored", msgs[0].Envelope.ID} {
+	for _, want := range []string{"held for machine", `machine "beta"`, "503"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("error output %q, want %q", out, want)
+			t.Errorf("held output %q, want %q", out, want)
 		}
+	}
+	if strings.Contains(out, "cannot tell") {
+		t.Errorf("held output %q says the outcome is uncertain", out)
+	}
+	held, herr := bedA.st.HeldForPeer("beta1111")
+	if herr != nil || len(held) != 1 || held[0].Envelope.ID != msgs[0].Envelope.ID {
+		t.Errorf("alpha held queue = %+v, %v; want %s", held, herr, msgs[0].Envelope.ID)
 	}
 	assertNoRelayFor(t, alpha)
 }
@@ -624,15 +638,15 @@ func TestPeerSend200WithoutIDRetriesAndCannotTell(t *testing.T) {
 						t.Errorf("sent id = %q, want stored %q", sent.ID, msgs[0].Envelope.ID)
 					}
 				} else {
-					if err == nil {
-						t.Fatalf("send after two bad 200s succeeded: %s", out)
+					if err != nil {
+						t.Fatalf("send after two bad 200s failed instead of holding: %v: %s", err, out)
 					}
-					if strings.Contains(out, "message was not sent") {
-						t.Errorf("error output %q says message was not sent", out)
+					if strings.Contains(out, "message was not sent") || strings.Contains(out, "cannot tell") {
+						t.Errorf("held output %q looks like refusal or uncertainty", out)
 					}
-					for _, want := range []string{"cannot tell whether", `machine "beta"`, "stored", msgs[0].Envelope.ID} {
+					for _, want := range []string{"held for machine", `machine "beta"`, `"state": "held"`} {
 						if !strings.Contains(out, want) {
-							t.Errorf("error output %q, want %q", out, want)
+							t.Errorf("held output %q, want %q", out, want)
 						}
 					}
 				}
@@ -679,12 +693,15 @@ func TestPeerSendLostAnswerRetriesOnceAndStoresOnce(t *testing.T) {
 					t.Errorf("sent id = %q, want stored %q", sent.ID, msgs[0].Envelope.ID)
 				}
 			} else {
-				if err == nil {
-					t.Fatalf("send after two lost answers succeeded: %s", out)
+				if err != nil {
+					t.Fatalf("send after two lost answers failed instead of holding: %v: %s", err, out)
 				}
-				for _, want := range []string{"cannot tell whether", `machine "beta"`, "stored", msgs[0].Envelope.ID} {
+				if strings.Contains(out, "cannot tell") {
+					t.Errorf("held output %q says the outcome is uncertain", out)
+				}
+				for _, want := range []string{"held for machine", `machine "beta"`, `"state": "held"`} {
 					if !strings.Contains(out, want) {
-						t.Errorf("error output %q, want %q", out, want)
+						t.Errorf("held output %q, want %q", out, want)
 					}
 				}
 			}

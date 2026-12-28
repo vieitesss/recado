@@ -21,10 +21,13 @@ func (a *app) newOutboxCmd() *cobra.Command {
 	var after int64
 	var follow, attachments bool
 	cmd := &cobra.Command{
-		Use: "outbox", Short: "Read upstream messages for a machine's names", Args: cobra.NoArgs,
+		Use: "outbox", Short: "List held messages, or read upstream messages for a machine's names",
+		Long: `Without --host, list the messages held for Peers: id, sender, recipient, age and last error.
+With --host, read upstream messages for a machine's names.`,
+		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			if len(hosts) == 0 {
-				return usagef("--host is required")
+				return a.listHeldOutbox(cmd)
 			}
 			for _, host := range hosts {
 				if _, err := addr.Parse("recado+upstream://" + host + "/agent"); err != nil {
@@ -72,4 +75,56 @@ func (a *app) newOutboxCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&attachments, "attachments", false, "include attachment bytes in emitted envelopes")
 	_ = cmd.Flags().MarkHidden("attachments")
 	return cmd
+}
+
+type heldOutboxView struct {
+	ID        string `json:"id"`
+	Sender    string `json:"sender"`
+	Recipient string `json:"recipient"`
+	Age       string `json:"age"`
+	LastError string `json:"last_error"`
+}
+
+func heldAge(now, at time.Time) string {
+	age := now.Sub(at)
+	if age < 0 {
+		age = 0
+	}
+	return age.Truncate(time.Second).String()
+}
+
+func (a *app) listHeldOutbox(cmd *cobra.Command) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	st.Warn = cmd.ErrOrStderr()
+	msgs, err := st.ListHeld()
+	if err != nil {
+		return err
+	}
+	now := a.nowTime()
+	views := make([]heldOutboxView, 0, len(msgs))
+	for _, m := range msgs {
+		views = append(views, heldOutboxView{
+			ID:        m.Envelope.ID,
+			Sender:    m.Envelope.From.String(),
+			Recipient: m.Envelope.To.String(),
+			Age:       heldAge(now, m.HeldAt),
+			LastError: m.LastError,
+		})
+	}
+	if jsonFlag(cmd) {
+		return printJSON(cmd.OutOrStdout(), struct {
+			Held []heldOutboxView `json:"held"`
+		}{views})
+	}
+	if len(views) == 0 {
+		return nil
+	}
+	t := newTable(cmd.OutOrStdout(), "ID", "SENDER", "RECIPIENT", "AGE", "LAST ERROR")
+	for _, v := range views {
+		t.row(v.ID, v.Sender, v.Recipient, v.Age, v.LastError)
+	}
+	return t.Flush()
 }
