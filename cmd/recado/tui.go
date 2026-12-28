@@ -22,8 +22,10 @@ Agents are grouped by machine. Those waiting on the owner come first, with
 Subagents nested under the agent that launched them, marked @MACHINE when
 they run on another one. When a machine can't be reached, its heading says so
 and its last known agents stay, dimmed. Machines added while the view is open
-show the next time it starts. Up/down and j/k select, r refreshes and q, esc or
-ctrl+c quits. The view needs a terminal on stdin and stdout.`,
+show the next time it starts. Up/down and j/k select, Enter opens the selected
+agent's detail and esc goes back to the list, r refreshes, and q or ctrl+c
+quits from either; esc on the list quits. The view needs a terminal on stdin
+and stdout.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			in, inOK := cmd.InOrStdin().(*os.File)

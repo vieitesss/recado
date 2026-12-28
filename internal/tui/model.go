@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,7 +89,8 @@ const (
 	retryInterval   = time.Minute // while a remote Machine fails
 	remoteTimeout   = 10 * time.Second
 
-	keysLine = "↑↓/jk move  r refresh  q/esc/ctrl+c quit"
+	keysLine       = "↑↓/jk move  Enter detail  r refresh  q/esc/ctrl+c quit"
+	detailKeysLine = "esc back  q/ctrl+c quit"
 )
 
 type loadMsg struct {
@@ -155,6 +157,9 @@ type Model struct {
 	rows          []Row
 	selected      int // in rows
 	offset        int // in body
+
+	detail        bool
+	detailAddress string // the agent the detail view shows
 }
 
 // New makes a model that reads this Machine through local, and each of remotes.
@@ -212,12 +217,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clamp()
 	case tea.KeyPressMsg:
 		switch msg.String() {
-		case "q", "esc", "ctrl+c":
+		case "q", "ctrl+c":
 			return m, tea.Quit
+		case "esc":
+			if m.detail {
+				m.detail = false
+				m.detailAddress = ""
+				return m, nil
+			}
+			return m, tea.Quit
+		case "enter":
+			if !m.detail {
+				if address := m.selectedAddress(); address != "" {
+					m.detail = true
+					m.detailAddress = address
+				}
+			}
 		case "up", "k":
-			m.move(-1)
+			if !m.detail {
+				m.move(-1)
+			}
 		case "down", "j":
-			m.move(1)
+			if !m.detail {
+				m.move(1)
+			}
 		case "r":
 			return m, m.loadAll()
 		}
@@ -431,7 +454,84 @@ func (m *Model) clamp() {
 	m.offset = min(m.offset, at, max(0, len(lines)-h))
 }
 
+// detailAgent finds the agent the detail view shows in the latest listing.
+func (m *Model) detailAgent() (agents.Agent, string, bool) {
+	for _, v := range m.machines {
+		for _, a := range v.agents {
+			if a.Address == m.detailAddress {
+				return a, v.name, true
+			}
+		}
+	}
+	return agents.Agent{}, "", false
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// detailBody gives the lines of the detail view for the selected agent.
+func (m *Model) detailBody() []string {
+	a, machine, ok := m.detailAgent()
+	if !ok {
+		return []string{"agent no longer listed: " + printable(m.detailAddress)}
+	}
+	home := ""
+	if addr.IsLocalMachine(machine) {
+		home = m.home
+	}
+	unread := "-"
+	if a.Unread != nil {
+		unread = strconv.Itoa(*a.Unread)
+	}
+	lastFrom, lastAge, lastText := "-", "-", "-"
+	if last := a.LastMessage; last != nil {
+		lastFrom = dash(printable(last.From))
+		if ts, err := time.Parse(time.RFC3339Nano, last.Time); err == nil {
+			lastAge = formatAge(m.now(), ts, true)
+		}
+		lastText = dash(agents.ShortText(last.Text))
+	}
+	return []string{
+		"Name: " + dash(printable(a.Name)),
+		"Address: " + dash(printable(a.Address)),
+		"Directory: " + dash(displayDir(a.CWD, home)),
+		"Started: " + dash(printable(a.Started)),
+		"Unread: " + unread,
+		"Last message from: " + lastFrom,
+		"Last message age: " + lastAge,
+		"Last message text: " + lastText,
+	}
+}
+
+func (m *Model) detailView() tea.View {
+	width, height := m.viewWidth(), m.viewHeight()
+	body := m.detailBody()
+	room := height - 1
+	if room < 0 {
+		room = 0
+	}
+	lines := make([]string, 0, room+1)
+	for i := 0; i < room; i++ {
+		if i < len(body) {
+			lines = append(lines, clip(body[i], width))
+		} else {
+			lines = append(lines, "")
+		}
+	}
+	lines = append(lines, clip(detailKeysLine, width))
+	v := tea.NewView(strings.Join(lines, "\n"))
+	v.AltScreen = true
+	return v
+}
+
 func (m *Model) View() tea.View {
+	if m.detail {
+		return m.detailView()
+	}
 	width := m.viewWidth()
 	f := m.layout()
 	notes := m.notes()
