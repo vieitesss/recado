@@ -112,7 +112,7 @@ envelope.`,
 			if err != nil {
 				return err
 			}
-			r, err := a.relay()
+			r, err := a.relayWithWarn(cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -137,7 +137,7 @@ func (a *app) send(cmd *cobra.Command, toArg, kind, body string, meta map[string
 	if err != nil {
 		return err
 	}
-	r, err := a.relay()
+	r, err := a.relayWithWarn(cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -162,6 +162,9 @@ func printDelivered(cmd *cobra.Command, res deliver.Result, err error) error {
 		return err
 	case err != nil:
 		remark(cmd, "warning: message stored, but %v\n", err)
+	}
+	if res.Held {
+		remark(cmd, "message is held for machine %q: %s\n", res.HeldMachine, res.HeldReason)
 	}
 	return printSent(cmd, view(res))
 }

@@ -42,7 +42,11 @@ type Relay struct {
 
 // New returns a Relay delivering through a Service over st, harnesses and machines.
 func New(st *store.Store, harnesses harness.Set, machines *machine.Registry) Relay {
-	delivery := &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines, SendPeer: peer.Sender(machines)}
+	delivery := &deliver.Service{
+		Store: st, Harnesses: harnesses, Machines: machines,
+		SendPeer: peer.Sender(machines), SendPeerContext: peer.SenderContext(machines),
+		CheckPeer: peer.Check(machines),
+	}
 	return Relay{Delivery: delivery}
 }
 

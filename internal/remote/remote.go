@@ -114,6 +114,7 @@ type Delivered struct {
 	ID     string `json:"id"`
 	Short  string `json:"short"`
 	To     string `json:"to"`
+	State  string `json:"state,omitempty"`
 	Pushed bool   `json:"pushed"`
 	Gone   bool   `json:"gone,omitempty"`
 }

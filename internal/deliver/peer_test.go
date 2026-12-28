@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -129,7 +130,7 @@ func TestPeerRouteRefusedFailsInOneLineAndKeepsNothing(t *testing.T) {
 	assertNothingStored(t, f, env.ID)
 }
 
-func TestPeerRouteFaultsNameMachineAndKeepNothing(t *testing.T) {
+func TestPeerRouteFaultsAreHeldWithTheReason(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		result    PeerResult
@@ -138,12 +139,12 @@ func TestPeerRouteFaultsNameMachineAndKeepNothing(t *testing.T) {
 		{
 			name:      "not reached",
 			result:    PeerResult{Outcome: PeerNotSent, Err: errors.New("peer unreachable: connection refused")},
-			wantParts: []string{"message was not sent", `machine "beta"`, "connection refused"},
+			wantParts: []string{"connection refused"},
 		},
 		{
 			name:      "wrong key",
 			result:    PeerResult{Outcome: PeerNotSent, Err: errors.New("peer key handshake failed"), KeyFailure: true},
-			wantParts: []string{"message was not sent", `machine "beta"`, "recado machine add"},
+			wantParts: []string{"peer key handshake failed", "recado machine add"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,37 +153,52 @@ func TestPeerRouteFaultsNameMachineAndKeepNothing(t *testing.T) {
 			f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult { return tc.result }
 			env := peerEnvelope(t, "recado://beta/worker", false)
 			res, err := f.svc.Send(env, nil)
-			if err == nil {
-				t.Fatal("Send succeeded, want a failure")
+			if err != nil {
+				t.Fatalf("Send = %v, want a held message", err)
+			}
+			if !res.Held || res.HeldMachine != "beta" {
+				t.Errorf("result = %+v, want held for beta", res)
 			}
 			for _, want := range tc.wantParts {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("error = %q, want %q", err, want)
+				if !strings.Contains(res.HeldReason, want) {
+					t.Errorf("held reason = %q, want %q", res.HeldReason, want)
 				}
 			}
-			if res.Message.Envelope.ID != "" {
-				t.Errorf("result has message %s, want none", res.Message.Envelope.ID)
+			if res.Message.Envelope.ID != env.ID {
+				t.Errorf("result has message %s, want %s", res.Message.Envelope.ID, env.ID)
+			}
+			held, err := f.st.HeldForPeer("beta1111")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(held) != 1 || held[0].Envelope.ID != env.ID || held[0].LastError == "" || held[0].LastErrorAt.IsZero() {
+				t.Fatalf("held queue = %+v, want %s with time and last error", held, env.ID)
 			}
 			assertNothingStored(t, f, env.ID)
 		})
 	}
 }
 
-func TestPeerRouteUncertainNamesMessageID(t *testing.T) {
+func TestPeerRouteUncertainIsHeldWithMessageID(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
 	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
 		return PeerResult{Outcome: PeerUncertain, Err: errors.New("read answer: connection reset")}
 	}
 	env := peerEnvelope(t, "recado://beta/worker", false)
-	_, err := f.svc.Send(env, nil)
-	if err == nil {
-		t.Fatal("Send succeeded, want uncertainty")
+	res, err := f.svc.Send(env, nil)
+	if err != nil {
+		t.Fatalf("Send = %v, want a held message", err)
 	}
-	for _, want := range []string{"cannot tell whether", `machine "beta"`, "stored", env.ID} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error = %q, want %q", err, want)
-		}
+	if !res.Held || !strings.Contains(res.HeldReason, "connection reset") {
+		t.Errorf("result = %+v, want held with connection reset", res)
+	}
+	if strings.Contains(res.HeldReason, "cannot tell") {
+		t.Errorf("held reason = %q still says the outcome is uncertain", res.HeldReason)
+	}
+	held, err := f.st.HeldForPeer("beta1111")
+	if err != nil || len(held) != 1 || held[0].Envelope.ID != env.ID {
+		t.Fatalf("held queue = %+v, %v; want %s", held, err, env.ID)
 	}
 }
 
@@ -224,8 +240,9 @@ func TestPeerRouteFaultDoesNotFallBackToMachine(t *testing.T) {
 		return PeerResult{Outcome: PeerNotSent, Err: errors.New("peer unreachable")}
 	}
 	env := peerEnvelope(t, "recado://beta/worker", false)
-	if _, err := f.svc.Send(env, func(string, string) error { return nil }); err == nil {
-		t.Fatal("Send succeeded, want the Peer fault")
+	res, err := f.svc.Send(env, func(string, string) error { return nil })
+	if err != nil || !res.Held {
+		t.Fatalf("Send = %+v, %v; want a held message", res, err)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the command prefix ran after a Peer fault: %v", err)
@@ -291,5 +308,196 @@ func TestPeerRouteWithoutSenderDoesNotFallBack(t *testing.T) {
 	if want := fmt.Sprintf("machine %q", "beta"); !strings.Contains(err.Error(), want) {
 		t.Errorf("error = %q, want %q", err, want)
 	}
+	held, heldErr := f.st.HeldForPeer("beta1111")
+	if heldErr != nil || len(held) != 0 {
+		t.Errorf("held queue = %+v, %v; want nothing held", held, heldErr)
+	}
 	assertNothingStored(t, f, env.ID)
+}
+
+func waitForHeld(t *testing.T, f *fixture, peerID string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, err := f.st.HeldForPeer(peerID)
+		if err == nil && len(msgs) == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("held queue for %s never had %d messages", peerID, want)
+}
+
+func TestPeerHeldAfterSaveReportsHeldWhenLockIsUnreadable(t *testing.T) {
+	f := setup(t, false)
+	f.svc.Machines = peerRegistry(t, "beta")
+	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+		t.Fatal("sent although its queue could not be locked")
+		return PeerResult{}
+	}
+	lockPath := filepath.Join(f.st.Root(), "held", "beta1111", "drain.lock")
+	if err := os.MkdirAll(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := peerEnvelope(t, "recado://beta/worker", false)
+	res, err := f.svc.Send(env, nil)
+	if err != nil {
+		t.Fatalf("Send = %v, want a held result exit 0", err)
+	}
+	if !res.Held || res.HeldMachine != "beta" || res.HeldReason == "" {
+		t.Fatalf("result = %+v, want held with a reason", res)
+	}
+	msgs, herr := f.st.HeldForPeer("beta1111")
+	if herr != nil || len(msgs) != 1 || msgs[0].Envelope.ID != env.ID {
+		t.Fatalf("held queue = %+v, %v; want the saved message", msgs, herr)
+	}
+}
+
+func TestPeerHeldAfterSaveReportsHeldWhenOutcomeIsUnreadable(t *testing.T) {
+	f := setup(t, false)
+	f.svc.Machines = peerRegistry(t, "beta")
+	f.svc.PeerSendWindow = 2 * time.Second
+	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+		t.Fatal("sent although another process holds the drain lock")
+		return PeerResult{}
+	}
+	release, ok, err := f.st.TryLockHeldSender("beta1111")
+	if err != nil || !ok {
+		t.Fatalf("hold drain lock: ok=%v err=%v", ok, err)
+	}
+	defer release()
+	env := peerEnvelope(t, "recado://beta/worker", false)
+	type got struct {
+		res Result
+		err error
+	}
+	done := make(chan got, 1)
+	go func() {
+		res, err := f.svc.Send(env, nil)
+		done <- got{res, err}
+	}()
+	waitForHeld(t, f, "beta1111", 1)
+	resultPath := filepath.Join(f.st.Root(), "held", "beta1111", "result", env.ID)
+	if err := os.MkdirAll(filepath.Dir(resultPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resultPath, []byte("{not an outcome"), store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case g := <-done:
+		if g.err != nil {
+			t.Fatalf("Send = %v, want held exit 0", g.err)
+		}
+		if !g.res.Held || g.res.HeldReason == "" {
+			t.Fatalf("result = %+v, want held with a reason", g.res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Send did not return after an unreadable outcome")
+	}
+}
+
+func TestPeerDrainRefusalNotifiesOnePerProcessAndStopsOnRemoveFailure(t *testing.T) {
+	for _, outcome := range []string{"stored", "refused"} {
+		t.Run(outcome, func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("permission test needs a non-root user")
+			}
+			f := setup(t, false)
+			f.svc.Machines = peerRegistry(t, "beta")
+			f.svc.PeerSendWindow = 300 * time.Millisecond
+			f.register(t, "other-sender", deadPID, store.AgentIdle)
+			f.register(t, "manager", deadPID, store.AgentIdle)
+			attempts := 0
+			f.svc.SendPeer = func(_ machine.Peer, env envelope.Envelope) PeerResult {
+				attempts++
+				if outcome == "refused" {
+					return PeerResult{Outcome: PeerRefused, Reason: "unknown agent"}
+				}
+				return PeerResult{Outcome: PeerStored}
+			}
+			head := peerEnvelope(t, "recado://beta/worker", false)
+			head.From = addr.Local("other-sender")
+			trigger := peerEnvelope(t, "recado://beta/worker", false)
+			now := time.Now()
+			if err := f.st.EnqueueHeld("beta1111", head, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.st.EnqueueHeld("beta1111", trigger, now); err != nil {
+				t.Fatal(err)
+			}
+			queueDir := filepath.Join(f.st.Root(), "held", "beta1111", "queue")
+			if err := os.Chmod(queueDir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(queueDir, 0o700) })
+			res, err := f.svc.Send(trigger, nil)
+			if err != nil {
+				t.Fatalf("Send = %v, want a held result", err)
+			}
+			if !res.Held || attempts != 1 {
+				t.Errorf("result = %+v attempts=%d, want held after one try", res, attempts)
+			}
+			notices, merr := f.st.Messages("other-sender")
+			if merr != nil {
+				t.Fatal(merr)
+			}
+			if outcome == "refused" {
+				if len(notices) != 1 || notices[0].Envelope.Kind != envelope.KindUndeliverable {
+					t.Errorf("other-sender notices = %+v, want exactly one undeliverable notice", notices)
+				}
+			} else if len(notices) != 0 {
+				t.Errorf("other-sender notices = %+v, want none for a stored message", notices)
+			}
+		})
+	}
+}
+
+func TestPeerWaitingSenderReportsDroppedQueueAsError(t *testing.T) {
+	f := setup(t, false)
+	f.svc.Machines = peerRegistry(t, "beta")
+	f.svc.PeerSendWindow = 2 * time.Second
+	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+		t.Fatal("sent although another process holds the drain lock")
+		return PeerResult{}
+	}
+	release, ok, err := f.st.TryLockHeldSender("beta1111")
+	if err != nil || !ok {
+		t.Fatalf("hold drain lock: ok=%v err=%v", ok, err)
+	}
+	defer release()
+	env := peerEnvelope(t, "recado://beta/worker", false)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.svc.Send(env, nil)
+		done <- err
+	}()
+	waitForHeld(t, f, "beta1111", 1)
+	if _, err := f.st.DropHeldForPeer("beta1111", func(envelope.Envelope) {}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "dropped") {
+			t.Fatalf("Send error = %v, want it reported as dropped", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Send did not return after its queue was dropped")
+	}
+}
+
+func TestPeerDrainFaultAfterQueueDroppedReportsDropped(t *testing.T) {
+	f := setup(t, false)
+	f.svc.Machines = peerRegistry(t, "beta")
+	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+		if _, err := f.st.DropHeldForPeer("beta1111", func(envelope.Envelope) {}); err != nil {
+			t.Fatal(err)
+		}
+		return PeerResult{Outcome: PeerNotSent, Err: errors.New("unreachable")}
+	}
+	env := peerEnvelope(t, "recado://beta/worker", false)
+	_, err := f.svc.Send(env, nil)
+	if err == nil || !strings.Contains(err.Error(), "dropped") {
+		t.Fatalf("Send error = %v, want it reported as dropped", err)
+	}
 }

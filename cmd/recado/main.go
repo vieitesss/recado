@@ -387,7 +387,11 @@ func printJSON(w io.Writer, v any) error {
 }
 
 func view(res deliver.Result) remote.Delivered {
-	return remote.Delivered{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), Pushed: res.Pushed, Gone: res.Gone}
+	state := ""
+	if res.Held {
+		state = "held"
+	}
+	return remote.Delivered{ID: res.Message.Envelope.ID, Short: res.Message.Short, To: res.Message.Envelope.To.String(), State: state, Pushed: res.Pushed, Gone: res.Gone}
 }
 
 func printSent(cmd *cobra.Command, r remote.Delivered) error {
