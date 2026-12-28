@@ -19,10 +19,7 @@ import (
 	"github.com/vieitesss/recado/internal/store"
 )
 
-const (
-	whoamiErr      = "recado whoami cannot identify the caller; run recado skill setup and restart the session"
-	upstreamScheme = "recado+upstream://"
-)
+const whoamiErr = "recado whoami cannot identify the caller; run recado skill setup and restart the session"
 
 // Whoami returns the caller's recado address.
 func Whoami(r caller.Resolver) (addr.Address, error) {
@@ -161,9 +158,12 @@ func readMailbox(ctx context.Context, caller string) (msgs []store.Message, err 
 		return nil, err
 	}
 	st := store.At(root)
-	a, err := addr.Parse(inboxCaller(caller))
+	a, err := addr.Parse(caller)
 	if err != nil {
 		return nil, err
+	}
+	if a.Upstream {
+		a = addr.Local(a.Agent)
 	}
 	if !a.IsLocal() {
 		return nil, fmt.Errorf("%s: machines not supported yet", a)
@@ -205,19 +205,8 @@ func readMailbox(ctx context.Context, caller string) (msgs []store.Message, err 
 	}
 }
 
-func inboxCaller(caller string) string {
-	rest, ok := strings.CutPrefix(caller, upstreamScheme)
-	if !ok {
-		return caller
-	}
-	if _, id, ok := strings.Cut(rest, "/"); ok && id != "" {
-		return "recado://local/" + id
-	}
-	return caller
-}
-
-func listAgents(ctx context.Context, host string) ([]agents.Agent, error) {
-	list, _, err := agents.Lister{}.List(ctx, host, false)
+func listAgents(ctx context.Context, machine string) ([]agents.Agent, error) {
+	list, _, err := agents.Lister{}.List(ctx, machine, false)
 	if err != nil {
 		return nil, fmt.Errorf("recado agents failed: %w", err)
 	}
@@ -233,10 +222,10 @@ func findAgent(list []agents.Agent, name string) (agents.Agent, bool) {
 	return agents.Agent{}, false
 }
 
-// AgentStateChecked checks name's state in the agent listing for host and
+// AgentStateChecked checks name's state in the agent listing for machine and
 // reports query failures separately from a successful listing without name.
-func AgentStateChecked(ctx context.Context, name, host string) (string, bool, error) {
-	list, err := listAgents(ctx, host)
+func AgentStateChecked(ctx context.Context, name, machine string) (string, bool, error) {
+	list, err := listAgents(ctx, machine)
 	if err != nil {
 		return "", false, err
 	}
@@ -247,15 +236,15 @@ func AgentStateChecked(ctx context.Context, name, host string) (string, bool, er
 	return a.State, true, nil
 }
 
-// OpenReturnRoute enrolls callerAddr as a Sender for host so the local Relay
+// OpenReturnRoute enrolls callerAddr as a Sender for machine so the local Relay
 // carries the Subagent's reply back, starting the Relay when none runs.
-func OpenReturnRoute(host string, callerAddr addr.Address) error {
+func OpenReturnRoute(machine string, callerAddr addr.Address) error {
 	r, err := defaultRelay()
 	if err != nil {
 		return err
 	}
 	machines := r.Delivery.Machines
-	if _, err := machines.Lookup(host); err != nil {
+	if _, err := machines.Lookup(machine); err != nil {
 		return err
 	}
 	self, err := machines.SelfID()
@@ -265,7 +254,7 @@ func OpenReturnRoute(host string, callerAddr addr.Address) error {
 	if !callerAddr.Upstream || callerAddr.Machine != self {
 		return fmt.Errorf("%w for remote send: %s", deliver.ErrNonLocalSender, callerAddr)
 	}
-	return r.Enroll(host, callerAddr.Agent)
+	return r.Enroll(machine, callerAddr.Agent)
 }
 
 func defaultRelay() (relay.Relay, error) {
