@@ -48,8 +48,7 @@ type Listener struct {
 
 // New returns a Listener delivering through svc.
 func New(st *store.Store, harnesses harness.Set, machines *machine.Registry) Listener {
-	delivery := &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines, SendPeer: peer.Sender(machines)}
-	return Listener{Delivery: delivery}
+	return Listener{Delivery: &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines}}
 }
 
 func (l Listener) now() time.Time {
