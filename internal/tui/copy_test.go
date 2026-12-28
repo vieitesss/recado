@@ -17,12 +17,18 @@ type clipboardStub struct {
 	upstreams []string
 	startErr  error
 	wait      func() error
+	waits     []func() error
 }
 
 func (c *clipboardStub) copy(text string) (func() error, error) {
 	c.copied = append(c.copied, text)
 	if c.startErr != nil {
 		return nil, c.startErr
+	}
+	if len(c.waits) > 0 {
+		wait := c.waits[0]
+		c.waits = c.waits[1:]
+		return wait, nil
 	}
 	return c.wait, nil
 }
@@ -373,6 +379,54 @@ func TestUppercaseYReportsUpstreamLookupFailure(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if strings.Contains(viewText(m), "installation id") {
 		t.Errorf("upstream lookup failure survived the next key press:\n%s", viewText(m))
+	}
+}
+
+func TestLateCopyFailureDoesNotOverwriteLaterCopyNotice(t *testing.T) {
+	one := liveAgent("one", "/home/me/one", "idle", 2)
+	two := liveAgent("two", "/home/me/two", "idle", 1)
+	stub := &clipboardStub{waits: []func() error{
+		func() error { return errors.New("wl-copy: exit status 1") },
+		nil,
+	}}
+	m := clipboardModel(stub, fixedSource([]agents.Agent{one, two}, nil), nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	loadOnce(t, m)
+	_, first := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if first == nil {
+		t.Fatal("first y returned no wait command")
+	}
+	firstDone := first()
+	m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	if _, second := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"}); second != nil {
+		t.Fatalf("second y returned a command %T, want none", second())
+	}
+	m.Update(firstDone)
+	content := viewText(m)
+	if !strings.Contains(content, "Copied recado://local/two") {
+		t.Errorf("later copy line was overwritten:\n%s", content)
+	}
+	if strings.Contains(content, "wl-copy: exit status 1") {
+		t.Errorf("stale copy failure appeared:\n%s", content)
+	}
+}
+
+func TestLateCopyFailureDoesNotReappearAfterNextKey(t *testing.T) {
+	agent := liveAgent("one", "/home/me/one", "idle", 1)
+	stub := &clipboardStub{wait: func() error { return errors.New("wl-copy: exit status 1") }}
+	m := clipboardModel(stub, fixedSource([]agents.Agent{agent}, nil), nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	loadOnce(t, m)
+	_, wait := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if wait == nil {
+		t.Fatal("y returned no wait command")
+	}
+	done := wait()
+	m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m.Update(done)
+	content := viewText(m)
+	if strings.Contains(content, "wl-copy: exit status 1") || len(m.notes()) != 0 {
+		t.Errorf("stale copy failure appeared after the next key:\n%s", content)
 	}
 }
 
