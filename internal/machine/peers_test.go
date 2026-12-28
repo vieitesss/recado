@@ -99,15 +99,19 @@ func TestListenRoundTripAndValidation(t *testing.T) {
 	}
 
 	for name, value := range map[string]string{
-		"IPv4 wildcard":       `"0.0.0.0"`,
-		"IPv4 wildcard port":  `"0.0.0.0:17236"`,
-		"IPv6 wildcard":       `"::"`,
-		"IPv6 wildcard port":  `"[::]:17236"`,
-		"empty host":          `":17236"`,
-		"empty address":       `""`,
-		"hostname not an IP":  `"rpi.lan"`,
-		"address with spaces": `"100.64.0.1 17236"`,
-		"bad port":            `"100.64.0.1:99999"`,
+		"IPv4 wildcard":                  `"0.0.0.0"`,
+		"IPv4 wildcard port":             `"0.0.0.0:17236"`,
+		"IPv6 wildcard":                  `"::"`,
+		"IPv6 wildcard port":             `"[::]:17236"`,
+		"IPv4-mapped IPv6 wildcard":      `"::ffff:0.0.0.0"`,
+		"IPv4-mapped IPv6 wildcard port": `"[::ffff:0.0.0.0]:5"`,
+		"zoned IPv6 wildcard":            `"::%eth0"`,
+		"zoned IPv6 wildcard port":       `"[::%eth0]:5"`,
+		"empty host":                     `":17236"`,
+		"empty address":                  `""`,
+		"hostname not an IP":             `"rpi.lan"`,
+		"address with spaces":            `"100.64.0.1 17236"`,
+		"bad port":                       `"100.64.0.1:99999"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRegistry(t)
@@ -174,6 +178,9 @@ func TestPeerRefusalsNameTheFileAndLine(t *testing.T) {
 		"bad address": {
 			"[peers.rpi]\nid = \"id-rpi\"\naddress = \"rpi.lan:99999\"\nkey = \"" + testKey + "\"\n", 3,
 		},
+		"address host starts with dash": {
+			"[peers.rpi]\nid = \"id-rpi\"\naddress = \"-oProxyCommand=x\"\nkey = \"" + testKey + "\"\n", 3,
+		},
 		"bad key": {
 			"[peers.rpi]\nid = \"id-rpi\"\naddress = \"rpi.lan\"\nkey = \"sha256:" + strings.Repeat("A", 64) + "\"\n", 4,
 		},
@@ -233,13 +240,14 @@ id = "id-me"
 address = "me.lan"
 key = "` + testKey + `"
 `,
-		"machine name equals self id": `[self]
-id = "rpi"
-[machines.rpi]
-kind = "ssh"
-target = "rpi"
+		"peer id equals self id": `[self]
+id = "me"
+[peers.rpi]
+id = "me"
+address = "rpi.lan"
+key = "` + testKey + `"
 `,
-		"peer name equals another peer id": `[peers.rpi]
+		"peer id equals another peer name": `[peers.rpi]
 id = "id-rpi"
 address = "rpi.lan"
 key = "` + testKey + `"
@@ -248,9 +256,13 @@ id = "rpi"
 address = "nas.lan"
 key = "` + testKey + `"
 `,
-		"peer name equals its own id": `[peers.rpi]
-id = "rpi"
+		"peer name equals another peer id": `[peers.rpi]
+id = "id-rpi"
 address = "rpi.lan"
+key = "` + testKey + `"
+[peers.id-rpi]
+id = "id-nas"
+address = "nas.lan"
 key = "` + testKey + `"
 `,
 		"peer id equals a machine name": `[machines.rpi]
@@ -326,10 +338,11 @@ id = "me"
 	before := readFile(t, r)
 	bad := []Peer{
 		{Name: "me", ID: "id-new", Address: "x.lan", Key: testKey},
+		{Name: "new", ID: "me", Address: "x.lan", Key: testKey},
 		{Name: "id-nas", ID: "id-new", Address: "x.lan", Key: testKey},
 		{Name: "new", ID: "rpi", Address: "x.lan", Key: testKey},
+		{Name: "new", ID: "nas", Address: "x.lan", Key: testKey},
 		{Name: "new", ID: "id-nas", Address: "x.lan", Key: testKey},
-		{Name: "new", ID: "new", Address: "x.lan", Key: testKey},
 		{Name: "new", ID: "id-new", Address: "", Key: testKey},
 		{Name: "new", ID: "id-new", Address: "x.lan:bad", Key: testKey},
 		{Name: "new", ID: "id-new", Address: "x.lan", Key: "no"},
@@ -352,6 +365,118 @@ id = "me"
 	// A machine name is not a peer id, so a peer can still use it.
 	if err := r.SetPeer(Peer{Name: "new", ID: "id-new", Address: "x.lan", Key: testKey}); err != nil {
 		t.Fatalf("SetPeer valid: %v", err)
+	}
+}
+
+func TestPeerNameMayEqualItsOwnID(t *testing.T) {
+	for name, content := range map[string]string{
+		"peer only": `[peers.pi]
+id = "pi"
+address = "pi.lan"
+key = "` + testKey + `"
+`,
+		"with a machine of the same name": `[machines.pi]
+kind = "ssh"
+target = "pi"
+[peers.pi]
+id = "pi"
+address = "pi.lan"
+key = "` + testKey + `"
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRegistry(t)
+			writeFile(t, r, content)
+			peers, err := r.ListPeers()
+			if err != nil || len(peers) != 1 || peers[0].Name != "pi" || peers[0].ID != "pi" {
+				t.Fatalf("ListPeers() = %+v, %v; want peer pi with id pi", peers, err)
+			}
+			if _, err := r.List(); err != nil {
+				t.Fatalf("List() = %v, want the file to load", err)
+			}
+		})
+	}
+
+	t.Run("SetPeer", func(t *testing.T) {
+		r := newRegistry(t)
+		if err := r.Add("pi", "ssh", "pi"); err != nil {
+			t.Fatal(err)
+		}
+		p := Peer{Name: "pi", ID: "pi", Address: "pi.lan", Key: testKey}
+		if err := r.SetPeer(p); err != nil {
+			t.Fatalf("SetPeer(name=id) = %v, want accepted", err)
+		}
+		p.Address = "pi.lan:17236"
+		if got, err := r.LookupPeer("pi"); err != nil || got != p {
+			t.Fatalf("LookupPeer(pi) = %+v, %v; want %+v", got, err, p)
+		}
+	})
+
+	t.Run("Add a machine with a peer's own id as name", func(t *testing.T) {
+		r := newRegistry(t)
+		if err := r.SetPeer(Peer{Name: "pi", ID: "pi", Address: "pi.lan", Key: testKey}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Add("pi", "ssh", "pi"); err != nil {
+			t.Fatalf("Add(pi) = %v, want accepted", err)
+		}
+		if _, err := r.Lookup("pi"); err != nil {
+			t.Fatalf("Lookup(pi) = %v, want the machine", err)
+		}
+	})
+}
+
+func TestMachineNameMayEqualSelfID(t *testing.T) {
+	r := newRegistry(t)
+	writeFile(t, r, `[self]
+id = "far"
+
+[machines.far]
+kind = "ssh"
+target = "far"
+`)
+	got, err := r.List()
+	if err != nil || len(got) != 1 || got[0].Name != "far" {
+		t.Fatalf("List() = %+v, %v; want machine far", got, err)
+	}
+	if m, err := r.Lookup("far"); err != nil || m.Target != "far" {
+		t.Fatalf("Lookup(far) = %+v, %v; want the machine", m, err)
+	}
+	if err := r.Remove("far"); err != nil {
+		t.Fatalf("Remove(far) = %v, want accepted", err)
+	}
+}
+
+func TestSetPeerRefusesANameTooLongForItsRelayStateFiles(t *testing.T) {
+	r := newRegistry(t)
+	fit := strings.Repeat("p", maxNameLen)
+	if err := r.SetPeer(Peer{Name: fit, ID: "id-fit", Address: "fit.lan", Key: testKey}); err != nil {
+		t.Fatalf("SetPeer(%d-byte name) = %v, want accepted", len(fit), err)
+	}
+	tooLong := strings.Repeat("p", maxNameLen+1)
+	err := r.SetPeer(Peer{Name: tooLong, ID: "id-long", Address: "long.lan", Key: testKey})
+	if !errors.Is(err, ErrInvalidPeer) || !strings.Contains(err.Error(), "235") {
+		t.Fatalf("SetPeer(%d-byte name) = %v, want ErrInvalidPeer stating limit 235", len(tooLong), err)
+	}
+	if got, err := r.ListPeers(); err != nil || len(got) != 1 || got[0].Name != fit {
+		t.Fatalf("ListPeers() = %+v, %v; want only the 235-byte peer", got, err)
+	}
+}
+
+func TestSetPeerQuotesADottedName(t *testing.T) {
+	r := newRegistry(t)
+	p := Peer{Name: "a.b", ID: "id-ab", Address: "ab.lan", Key: testKey}
+	if err := r.SetPeer(p); err != nil {
+		t.Fatalf("SetPeer(dotted name) = %v", err)
+	}
+	want := p
+	want.Address = "ab.lan:17236"
+	got, err := r.LookupPeer("a.b")
+	if err != nil || got != want {
+		t.Fatalf("LookupPeer(a.b) = %+v, %v; want %+v", got, err, want)
+	}
+	if raw := readFile(t, r); !strings.Contains(raw, `[peers."a.b"]`) {
+		t.Errorf("SetPeer did not quote the dotted name as one key:\n%s", raw)
 	}
 }
 
