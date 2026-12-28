@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -65,6 +66,68 @@ func TestFocusShowsAgentInRexApp(t *testing.T) {
 	}
 	if !reflect.DeepEqual(calls, wantCalls) {
 		t.Errorf("rex calls:\n got %q\nwant %q", calls, wantCalls)
+	}
+}
+
+func TestFocusFindsABlockInAnotherRexSession(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	writeAgent(t, a, "worker", liveAgent("worker", "build", "block-1"))
+	t.Setenv("REX_BLOCK", "block-other")
+	t.Setenv("REX_CLIENT", "")
+
+	dir := t.TempDir()
+	body := `#!/bin/sh
+set -eu
+if [ "${1:-}" = "--autostart=false" ]; then shift; fi
+cmd=${1:-}
+sub=${2:-}
+case "$cmd $sub" in
+"block inspect"|"block focus")
+	shift 2
+	scope=
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		-s) scope=${2:-}; shift 2 ;;
+		--) shift; break ;;
+		*) shift ;;
+		esac
+	done
+	block=${1:-}
+	if [ -n "$scope" ]; then
+		if [ "$scope" != "block-1" ]; then
+			printf 'Error: block target "%s" not found: session scope: no open block has ID "%s"\n' "$block" "$block" >&2
+			exit 3
+		fi
+	elif [ -n "${REX_BLOCK:-}" ] && [ "$block" != "$REX_BLOCK" ]; then
+		printf 'Error: block target "%s" not found\n' "$block" >&2
+		exit 3
+	fi
+	if [ "$cmd" = "block" ] && [ "$sub" = "inspect" ]; then
+		printf '{"session_id":"session:abc","block":{"window_id":"win-1"}}\n'
+	fi
+	;;
+"client ls")
+	printf '{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"studio"},"session_ids":["session:abc"]}]}\n'
+	;;
+"-C app-1")
+	;;
+*)
+	printf 'unexpected rex call: %s\n' "$*" >&2
+	exit 1
+	;;
+esac
+`
+	if err := writeExecutable(filepath.Join(dir, "rex"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	out, err := exec(t, a, "", "focus", "worker")
+	if err != nil {
+		t.Fatalf("focus with REX_BLOCK of another session: %v", err)
+	}
+	if got, want := out, "focused build (worker)\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
 }
 
