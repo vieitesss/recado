@@ -179,8 +179,12 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		if isKeyFailure(err) {
+			// A certificate rejection happens before the Peer reads the HTTP
+			// request, even when TLS 1.3 already let the client write it.
 			err = fmt.Errorf("%w: %w", ErrKey, err)
-		} else if !errors.Is(err, ErrUnreachable) {
+			return Result{Outcome: TryAgain, Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
+		}
+		if !errors.Is(err, ErrUnreachable) {
 			err = fmt.Errorf("%w: %w", ErrUnreachable, err)
 		}
 		return Result{Outcome: TryAgain, Ambiguous: wrote.Load(), Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
