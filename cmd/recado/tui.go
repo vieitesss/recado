@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"sync"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/agents"
+	"github.com/vieitesss/recado/internal/clipboard"
 	"github.com/vieitesss/recado/internal/launch/state"
 	"github.com/vieitesss/recado/internal/tui"
 )
@@ -19,7 +21,8 @@ func (a *app) newTuiCmd() *cobra.Command {
 		Use:   "tui",
 		Short: "Watch the live agents on every machine",
 		Long: `Watch the live agents on this machine and on every configured one, in a
-terminal view. It changes nothing except what the Rex app shows.
+terminal view. It changes nothing except what the Rex app shows and the
+clipboard.
 
 Agents are grouped by machine. Those waiting on the owner come first, with
 Subagents nested under the agent that launched them, marked @MACHINE when
@@ -30,8 +33,10 @@ heading says so and its last known agents stay, dimmed. Machines added while
 the view is open show the next time it starts. Up/down and j/k select, Enter
 jumps to the selected agent in the Rex app (the agent shown in detail),
 d opens the selected agent's detail and esc goes back to the list, r
-refreshes, and q or ctrl+c quits from either; esc on the list quits. The view
-needs a terminal on stdin and stdout.`,
+refreshes, y copies the selected agent's address (the agent shown in
+detail), Y copies its upstream address (only for this machine's agents),
+and q or ctrl+c quits from either; esc on the list quits. The view needs a
+terminal on stdin and stdout.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			in, inOK := cmd.InOrStdin().(*os.File)
@@ -46,7 +51,9 @@ needs a terminal on stdin and stdout.`,
 			tuiCtx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
 			var running jumpRun
-			err = tui.Run(in, out, local, records, running.track(tuiCtx, a.tuiJump(tuiCtx)), remotes...)
+			m := tui.New(local, records, running.track(tuiCtx, a.tuiJump(tuiCtx)), remotes...).
+				WithClipboard(a.tuiCopy(out), a.tuiUpstream())
+			err = tui.RunWith(in, out, m)
 			cancel()
 			running.stop()
 			return err
@@ -63,6 +70,26 @@ func (a *app) tuiSources(ctx context.Context) (tui.Source, tui.RecordSource, []t
 		return nil, nil, nil, err
 	}
 	return tui.LocalSource(lister), tuiRecords, remotes, nil
+}
+
+// tuiCopy copies text with the system clipboard, or OSC 52 to the view's
+// terminal when it is reached over SSH or no clipboard tool is available.
+func (a *app) tuiCopy(out io.Writer) tui.Copy {
+	return func(text string) (func() error, error) {
+		return clipboard.System{Out: out}.Copy(text)
+	}
+}
+
+// tuiUpstream returns the upstream address agent id has on this installation,
+// creating the installation id when it does not exist yet.
+func (a *app) tuiUpstream() tui.Upstream {
+	return func(id string) (string, error) {
+		up, err := a.caller().Upstream(addr.Local(id))
+		if err != nil {
+			return "", err
+		}
+		return up.String(), nil
+	}
 }
 
 // tuiRecords reads this Machine's launch records for the view's rows and detail pane.

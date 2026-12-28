@@ -43,6 +43,13 @@ type RecordSource func() ([]LaunchRecord, error)
 // Jump shows the agent at address in the owner's Rex app, as recado focus does.
 type Jump func(address string) error
 
+// Copy starts copying text to the system clipboard. wait, when non-nil,
+// reports a failure after the copy started.
+type Copy func(text string) (wait func() error, err error)
+
+// Upstream returns the upstream address of the agent with id on this Machine.
+type Upstream func(id string) (string, error)
+
 // Read lists the local agents, gone ones only when withGone is set, without
 // running rex, which the view never shows.
 func Read(lister agents.Lister, withGone bool) ([]agents.Agent, []error, error) {
@@ -113,8 +120,8 @@ const (
 	retryInterval   = time.Minute // while a remote Machine fails
 	remoteTimeout   = 10 * time.Second
 
-	keysLine       = "↑↓/jk move  Enter jump  d detail  r refresh  q/esc/ctrl+c quit"
-	detailKeysLine = "Enter jump  esc back  q/ctrl+c quit"
+	keysLine       = "↑↓ move  Enter jump  d detail  y copy  Y upstream  r refresh  q/esc/ctrl+c quit"
+	detailKeysLine = "Enter jump  y copy  Y upstream  esc back  q/ctrl+c quit"
 )
 
 type loadMsg struct {
@@ -131,6 +138,10 @@ type recordsMsg struct {
 }
 
 type jumpDoneMsg struct {
+	err error
+}
+
+type copyDoneMsg struct {
 	err error
 }
 
@@ -197,7 +208,9 @@ type Model struct {
 	tick           func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
 	jump           Jump
 	jumpRunning    bool
-	jumpErr        string
+	copy           Copy
+	upstream       Upstream
+	notice         string
 
 	width, height int
 	machines      []*machineView // this Machine first
@@ -214,6 +227,13 @@ type Model struct {
 // field. It does not create the id.
 func (m *Model) WithSelfID(id string) *Model {
 	m.selfID = id
+	return m
+}
+
+// WithClipboard sets how the view copies addresses and finds upstream ones.
+func (m *Model) WithClipboard(copy Copy, upstream Upstream) *Model {
+	m.copy = copy
+	m.upstream = upstream
 	return m
 }
 
@@ -238,7 +258,12 @@ func New(local Source, records RecordSource, jump Jump, remotes ...Remote) *Mode
 
 // Run starts the view on in and out.
 func Run(in io.Reader, out io.Writer, local Source, records RecordSource, jump Jump, remotes ...Remote) error {
-	p := tea.NewProgram(New(local, records, jump, remotes...), tea.WithInput(in), tea.WithOutput(out))
+	return RunWith(in, out, New(local, records, jump, remotes...))
+}
+
+// RunWith starts an already built model on in and out.
+func RunWith(in io.Reader, out io.Writer, m *Model) error {
+	p := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out))
 	_, err := p.Run()
 	return err
 }
@@ -342,8 +367,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.clamp()
 	case tea.KeyPressMsg:
-		if m.jumpErr != "" {
-			m.jumpErr = ""
+		if m.notice != "" {
+			m.notice = ""
 			m.clamp()
 		}
 		switch msg.String() {
@@ -362,8 +387,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			address, why := m.jumpTarget()
 			if why != "" {
-				m.jumpErr = why
-				m.clamp()
+				m.setNotice(why)
 				return m, nil
 			}
 			if address == "" || m.jump == nil {
@@ -372,6 +396,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.jumpRunning = true
 			jump := m.jump
 			return m, func() tea.Msg { return jumpDoneMsg{err: jump(address)} }
+		case "y":
+			return m.copyKey(false)
+		case "Y", "shift+y":
+			return m.copyKey(true)
 		case "d":
 			if !m.detail {
 				if address := m.selectedAddress(); address != "" {
@@ -393,8 +421,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case jumpDoneMsg:
 		m.jumpRunning = false
 		if msg.err != nil {
-			m.jumpErr = printable(msg.err.Error())
-			m.clamp()
+			m.setNotice(printable(msg.err.Error()))
+		}
+		return m, nil
+	case copyDoneMsg:
+		if msg.err != nil {
+			m.setNotice(printable(msg.err.Error()))
 		}
 		return m, nil
 	case tickMsg:
@@ -556,6 +588,67 @@ func (m *Model) move(delta int) {
 	m.clamp()
 }
 
+func (m *Model) setNotice(text string) {
+	m.notice = text
+	m.clamp()
+}
+
+// copyTarget is the address the current selection names, or the one the
+// detail view shows.
+func (m *Model) copyTarget() string {
+	if m.detail {
+		return m.detailAddress
+	}
+	return m.selectedAddress()
+}
+
+func (m *Model) upstreamAddress(id string) (string, error) {
+	if m.upstream != nil {
+		return m.upstream(id)
+	}
+	if m.selfID != "" {
+		return addr.Address{Machine: m.selfID, Agent: id, Upstream: true}.String(), nil
+	}
+	return "", errors.New("installation id unavailable")
+}
+
+func (m *Model) copyKey(upstream bool) (tea.Model, tea.Cmd) {
+	address := m.copyTarget()
+	if address == "" {
+		return m, nil
+	}
+	if upstream {
+		to, err := addr.Parse(address)
+		if err != nil {
+			m.setNotice(printable(err.Error()))
+			return m, nil
+		}
+		if !to.IsLocal() {
+			m.setNotice("upstream addresses are only for this machine's agents")
+			return m, nil
+		}
+		up, err := m.upstreamAddress(to.Agent)
+		if err != nil {
+			m.setNotice(printable(err.Error()))
+			return m, nil
+		}
+		address = up
+	}
+	if m.copy == nil {
+		return m, nil
+	}
+	wait, err := m.copy(address)
+	if err != nil {
+		m.setNotice(printable(err.Error()))
+		return m, nil
+	}
+	m.setNotice("Copied " + address)
+	if wait == nil {
+		return m, nil
+	}
+	return m, func() tea.Msg { return copyDoneMsg{err: wait()} }
+}
+
 func (m *Model) jumpTarget() (string, string) {
 	address := m.selectedAddress()
 	if m.detail {
@@ -624,8 +717,8 @@ func (m *Model) notes() []string {
 	if note := damageNote(local.damaged); note != "" {
 		notes = append(notes, note)
 	}
-	if m.jumpErr != "" {
-		notes = append(notes, printable(m.jumpErr))
+	if m.notice != "" {
+		notes = append(notes, printable(m.notice))
 	}
 	return notes
 }
@@ -688,7 +781,7 @@ func (m *Model) layout() frame {
 		return n
 	}
 	drops := []*bool{&f.blank, &f.notes, &f.heading, &f.header}
-	if m.jumpErr != "" {
+	if m.notice != "" {
 		drops = []*bool{&f.blank, &f.heading, &f.header, &f.keys, &f.notes}
 	}
 	for _, drop := range drops {
@@ -918,8 +1011,8 @@ func (m *Model) detailView() tea.View {
 	body := m.detailBody()
 	room := height - 1
 	note := ""
-	if m.jumpErr != "" && room > 0 {
-		note = clip(printable(m.jumpErr), width)
+	if m.notice != "" && room > 0 {
+		note = clip(printable(m.notice), width)
 		room--
 	}
 	if room < 0 {

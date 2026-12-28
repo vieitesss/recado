@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -40,6 +41,68 @@ func TestTuiHelpNamesTheDetailKeys(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("tui help missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestTuiHelpNamesCopyKeys(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	out, err := exec(t, a, "", "tui", "--help")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"y copies", "Y copies", "upstream", "clipboard"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("tui help missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestTuiUpstreamCreatesTheInstallationID(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	if _, err := os.Stat(a.Machines.Path); !os.IsNotExist(err) {
+		t.Fatalf("config exists before Y: %v", err)
+	}
+	got, err := a.tuiUpstream()("worker")
+	if err != nil {
+		t.Fatalf("tuiUpstream: %v", err)
+	}
+	id, err := a.Machines.SelfID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "recado+upstream://" + id + "/worker"
+	if got != want {
+		t.Errorf("tuiUpstream = %q, want %q", got, want)
+	}
+}
+
+func TestTuiCopyUsesClipboardStandIn(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "clip")
+	stub := "#!/bin/sh\n/bin/cat > " + out + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "wl-copy"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for _, key := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		t.Setenv(key, "")
+	}
+	wait, err := a.tuiCopy(&bytes.Buffer{})("recado://local/worker")
+	if err != nil {
+		t.Fatalf("tuiCopy: %v", err)
+	}
+	if wait != nil {
+		if err := wait(); err != nil {
+			t.Fatalf("tuiCopy wait: %v", err)
+		}
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "recado://local/worker" {
+		t.Errorf("clipboard = %q, want the exact address", got)
 	}
 }
 
@@ -295,6 +358,132 @@ func waitForPidFile(t *testing.T, path string) int {
 
 func processAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
+}
+
+func TestTuiCopyKeepsClipboardAndLeavesNoTerminalBehind(t *testing.T) {
+	bin := builtRecado(t)
+	dir := t.TempDir()
+	root := filepath.Join(dir, "state")
+	if err := os.MkdirAll(filepath.Join(root, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := fmt.Sprintf(`{"harness":"fake","pid":%d,"name":"worker","cwd":"/work/worker"}`, os.Getpid())
+	if err := os.WriteFile(filepath.Join(root, "agents", "worker.json"), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(dir, "bin")
+	if err := os.Mkdir(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clip := filepath.Join(dir, "clip")
+	clipPID := filepath.Join(dir, "clip.pid")
+	stub := fmt.Sprintf("#!/bin/sh\n/bin/cat > %q\necho $$ > %q\nexec sleep 30\n", clip, clipPID)
+	if err := os.WriteFile(filepath.Join(binDir, "wl-copy"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	master, slave := openTestPTY(t)
+	defer master.Close()
+
+	cmd := osExec.Command(bin, "tui")
+	cmd.Env = envWith(hermeticEnv(), map[string]string{
+		"RECADO_STATE_DIR": root,
+		"XDG_STATE_HOME":   filepath.Join(dir, "xdg"),
+		"XDG_CONFIG_HOME":  filepath.Join(dir, "config"),
+		"HOME":             filepath.Join(dir, "home"),
+		"PATH":             binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"TERM":             "xterm-256color",
+		"RECADO_HARNESS":   "",
+		"RECADO_ADDR":      "",
+		"SSH_CONNECTION":   "",
+		"SSH_CLIENT":       "",
+		"SSH_TTY":          "",
+	})
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	cmd.Stderr = slave
+	if err := cmd.Start(); err != nil {
+		slave.Close()
+		t.Fatal(err)
+	}
+	slave.Close()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	waited := false
+	defer func() {
+		if !waited {
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+	}()
+
+	chunks := make(chan string, 64)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := master.Read(buf)
+			if n > 0 {
+				chunks <- string(buf[:n])
+			}
+			if err != nil {
+				close(chunks)
+				return
+			}
+		}
+	}()
+	var seen strings.Builder
+	waitForTuiText(t, chunks, &seen, "work/worker")
+	if _, err := master.WriteString("y"); err != nil {
+		t.Fatalf("send y: %v", err)
+	}
+	waitForTuiText(t, chunks, &seen, "Copied recado://local/worker")
+	if _, err := master.WriteString("q"); err != nil {
+		t.Fatalf("send q: %v", err)
+	}
+	select {
+	case err := <-exited:
+		waited = true
+		if err != nil {
+			t.Fatalf("tui exited with %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("tui did not exit after q right after copying")
+	}
+
+	pid := waitForPidFile(t, clipPID)
+	defer func() {
+		if processAlive(pid) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		data, err := os.ReadFile(clip)
+		if err == nil && len(data) > 0 {
+			if string(data) != "recado://local/worker" {
+				t.Errorf("clipboard = %q, want the exact address", data)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("clipboard did not keep the address after quitting: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !processAlive(pid) {
+		t.Errorf("clipboard process %d stopped when the TUI quit", pid)
+	}
+
+	closed := time.After(2 * time.Second)
+	for {
+		select {
+		case _, ok := <-chunks:
+			if !ok {
+				return
+			}
+		case <-closed:
+			t.Fatalf("clipboard process %d kept the TUI terminal open", pid)
+		}
+	}
 }
 
 func TestTuiQuitStopsJumpBeforeTheCommandExits(t *testing.T) {
