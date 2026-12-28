@@ -33,11 +33,24 @@ func finishRecords(t *testing.T, m *Model, cmd tea.Cmd) tea.Cmd {
 		t.Fatal("load did not schedule a records read")
 	}
 	msg := cmd()
+	var timer tea.Cmd
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		if len(batch) != 2 {
+			t.Fatalf("load returned %d commands, want timer and records read", len(batch))
+		}
+		timer, msg = batch[0], batch[1]()
+	}
 	if _, ok := msg.(recordsMsg); !ok {
 		t.Fatalf("load returned %T, want recordsMsg", msg)
 	}
+	if timer == nil {
+		t.Fatal("listing did not schedule the next refresh")
+	}
 	_, next := m.Update(msg)
-	return next
+	if next != nil {
+		t.Errorf("finishing a records read returned %T, want no command", next)
+	}
+	return timer
 }
 
 func detailTextAfterLoad(t *testing.T, m *Model) string {

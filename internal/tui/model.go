@@ -175,9 +175,10 @@ func (v *machineView) heading(now time.Time) string {
 
 // Model is the Bubble Tea model of the agent view.
 type Model struct {
-	now     func() time.Time
-	home    string
-	records RecordSource
+	now            func() time.Time
+	home           string
+	records        RecordSource
+	recordsReading bool
 
 	width, height int
 	machines      []*machineView // this Machine first
@@ -232,6 +233,10 @@ func (m *Model) load(machine int) tea.Cmd {
 }
 
 func (m *Model) loadRecords() tea.Cmd {
+	if m.records == nil || m.recordsReading {
+		return nil
+	}
+	m.recordsReading = true
 	records := m.records
 	return func() tea.Msg {
 		recs, err := records()
@@ -295,16 +300,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			v.damaged = msg.damaged
 		}
 		m.rebuild()
-		if msg.machine == 0 && msg.err == nil && m.records != nil {
-			return m, m.loadRecords()
+		var recordsCmd tea.Cmd
+		if msg.machine == 0 && msg.err == nil {
+			recordsCmd = m.loadRecords()
 		}
-		return m, m.scheduleTick(msg.machine)
+		return m, tea.Batch(m.scheduleTick(msg.machine), recordsCmd)
 	case recordsMsg:
+		m.recordsReading = false
 		v := m.machines[0]
 		v.records = msg.records
 		v.recordsErr = msg.err
 		m.rebuild()
-		return m, m.scheduleTick(0)
+		return m, nil
 	}
 	return m, nil
 }
