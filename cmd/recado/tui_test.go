@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -94,12 +93,15 @@ func TestTuiCopyUsesClipboardStandIn(t *testing.T) {
 	for _, key := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
 		t.Setenv(key, "")
 	}
-	wait, err := a.tuiCopy(&bytes.Buffer{})("recado://local/worker")
+	result, err := a.tuiCopy()("recado://local/worker")
 	if err != nil {
 		t.Fatalf("tuiCopy: %v", err)
 	}
-	if wait != nil {
-		if err := wait(); err != nil {
+	if result.OSC52 {
+		t.Error("tuiCopy chose OSC 52 under Wayland")
+	}
+	if result.Wait != nil {
+		if err := result.Wait(); err != nil {
 			t.Fatalf("tuiCopy wait: %v", err)
 		}
 	}

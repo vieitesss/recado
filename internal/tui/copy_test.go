@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -18,19 +19,20 @@ type clipboardStub struct {
 	startErr  error
 	wait      func() error
 	waits     []func() error
+	osc52     bool
 }
 
-func (c *clipboardStub) copy(text string) (func() error, error) {
+func (c *clipboardStub) copy(text string) (CopyResult, error) {
 	c.copied = append(c.copied, text)
 	if c.startErr != nil {
-		return nil, c.startErr
+		return CopyResult{}, c.startErr
 	}
 	if len(c.waits) > 0 {
 		wait := c.waits[0]
 		c.waits = c.waits[1:]
-		return wait, nil
+		return CopyResult{Wait: wait}, nil
 	}
-	return c.wait, nil
+	return CopyResult{OSC52: c.osc52, Wait: c.wait}, nil
 }
 
 func (c *clipboardStub) upstream(id string) (string, error) {
@@ -427,6 +429,26 @@ func TestLateCopyFailureDoesNotReappearAfterNextKey(t *testing.T) {
 	content := viewText(m)
 	if strings.Contains(content, "wl-copy: exit status 1") || len(m.notes()) != 0 {
 		t.Errorf("stale copy failure appeared after the next key:\n%s", content)
+	}
+}
+
+func TestYOverSSHHandsOSC52ToBubbleTeaClipboard(t *testing.T) {
+	agent := liveAgent("one", "/home/me/one", "idle", 1)
+	stub := &clipboardStub{osc52: true}
+	m := clipboardModel(stub, fixedSource([]agents.Agent{agent}, nil), nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	loadOnce(t, m)
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if cmd == nil {
+		t.Fatal("y over SSH returned no Bubble Tea clipboard command")
+	}
+	got := cmd()
+	want := tea.SetClipboard("recado://local/one")()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("copy command returned %T %v, want %T %v", got, got, want, want)
+	}
+	if !strings.Contains(viewText(m), "Copied recado://local/one") {
+		t.Errorf("copy line missing:\n%s", viewText(m))
 	}
 }
 

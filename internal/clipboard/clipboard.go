@@ -2,8 +2,6 @@
 package clipboard
 
 import (
-	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,13 +10,20 @@ import (
 	"syscall"
 )
 
+// Delivery says how a copy reaches the clipboard: through OSC 52 for the
+// caller to write to its terminal, or through a native command already started
+// whose exit Wait reports.
+type Delivery struct {
+	OSC52 bool
+	Wait  func() error
+}
+
 // System says how to reach the clipboard. Zero fields use this process's
 // platform and environment.
 type System struct {
 	GOOS     string
 	Getenv   func(string) string
 	LookPath func(string) (string, error)
-	Out      io.Writer // the terminal, for OSC 52
 }
 
 func (s System) goos() string {
@@ -42,23 +47,25 @@ func (s System) lookPath(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
-// Copy starts copying text to the system clipboard. It returns a wait function
-// that reports a failure of a clipboard command after it started, or nil when
-// there is nothing left to wait for. OSC 52 carries no acknowledgement, so
-// once the escape sequence is written Copy reports no failure.
-func (s System) Copy(text string) (wait func() error, err error) {
+// Copy starts copying text to the system clipboard, or says the caller must
+// send it through OSC 52. OSC 52 carries no acknowledgement.
+func (s System) Copy(text string) (Delivery, error) {
 	if overSSH(s.getenv) {
-		return nil, s.osc52(text)
+		return Delivery{OSC52: true}, nil
 	}
 	name := nativeCommand(s.goos(), s.getenv)
 	if name == "" {
-		return nil, s.osc52(text)
+		return Delivery{OSC52: true}, nil
 	}
 	path, err := s.lookPath(name)
 	if err != nil {
-		return nil, s.osc52(text)
+		return Delivery{OSC52: true}, nil
 	}
-	return s.run(name, path, text)
+	wait, err := s.run(name, path, text)
+	if err != nil {
+		return Delivery{}, err
+	}
+	return Delivery{Wait: wait}, nil
 }
 
 func overSSH(getenv func(string) string) bool {
@@ -111,15 +118,4 @@ func (s System) run(name, path, text string) (func() error, error) {
 		}
 		return nil
 	}, nil
-}
-
-func (s System) osc52(text string) error {
-	if s.Out == nil {
-		return errors.New("OSC 52: no terminal")
-	}
-	seq := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x1b\\"
-	if _, err := io.WriteString(s.Out, seq); err != nil {
-		return fmt.Errorf("OSC 52: %w", err)
-	}
-	return nil
 }

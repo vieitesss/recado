@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"sync"
 
@@ -52,7 +51,7 @@ terminal on stdin and stdout.`,
 			defer cancel()
 			var running jumpRun
 			m := tui.New(local, records, running.track(tuiCtx, a.tuiJump(tuiCtx)), remotes...).
-				WithClipboard(a.tuiCopy(out), a.tuiUpstream())
+				WithClipboard(a.tuiCopy(), a.tuiUpstream())
 			err = tui.RunWith(in, out, m)
 			cancel()
 			running.stop()
@@ -72,11 +71,16 @@ func (a *app) tuiSources(ctx context.Context) (tui.Source, tui.RecordSource, []t
 	return tui.LocalSource(lister), tuiRecords, remotes, nil
 }
 
-// tuiCopy copies text with the system clipboard, or OSC 52 to the view's
-// terminal when it is reached over SSH or no clipboard tool is available.
-func (a *app) tuiCopy(out io.Writer) tui.Copy {
-	return func(text string) (func() error, error) {
-		return clipboard.System{Out: out}.Copy(text)
+// tuiCopy copies text with the system clipboard, or asks the view to send
+// OSC 52 through Bubble Tea when it is reached over SSH or no native clipboard
+// tool is available.
+func (a *app) tuiCopy() tui.Copy {
+	return func(text string) (tui.CopyResult, error) {
+		delivery, err := clipboard.System{}.Copy(text)
+		if err != nil {
+			return tui.CopyResult{}, err
+		}
+		return tui.CopyResult{OSC52: delivery.OSC52, Wait: delivery.Wait}, nil
 	}
 }
 

@@ -43,9 +43,16 @@ type RecordSource func() ([]LaunchRecord, error)
 // Jump shows the agent at address in the owner's Rex app, as recado focus does.
 type Jump func(address string) error
 
-// Copy starts copying text to the system clipboard. wait, when non-nil,
-// reports a failure after the copy started.
-type Copy func(text string) (wait func() error, err error)
+// CopyResult says how a copy reaches the clipboard: OSC52 asks the view to send
+// it through Bubble Tea's clipboard command, while Wait, when non-nil, reports
+// a failure of a native clipboard command after it started.
+type CopyResult struct {
+	OSC52 bool
+	Wait  func() error
+}
+
+// Copy starts copying text to the system clipboard.
+type Copy func(text string) (CopyResult, error)
 
 // Upstream returns the upstream address of the agent with id on this Machine.
 type Upstream func(id string) (string, error)
@@ -659,17 +666,21 @@ func (m *Model) copyKey(upstream bool) (tea.Model, tea.Cmd) {
 	if m.copy == nil {
 		return m, nil
 	}
-	wait, err := m.copy(address)
+	m.copyGen++
+	result, err := m.copy(address)
 	if err != nil {
 		m.setNotice(printable(err.Error()))
 		return m, nil
 	}
 	m.setNotice("Copied " + address)
-	m.copyGen++
-	if wait == nil {
+	if result.OSC52 {
+		return m, tea.SetClipboard(address)
+	}
+	if result.Wait == nil {
 		return m, nil
 	}
 	gen := m.copyGen
+	wait := result.Wait
 	return m, func() tea.Msg { return copyDoneMsg{gen: gen, err: wait()} }
 }
 
