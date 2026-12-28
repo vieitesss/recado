@@ -245,13 +245,19 @@ func Watch(ctx context.Context, m *Model, in io.Reader, out, errOut io.Writer, o
 		writeMu    sync.Mutex
 		pending    []byte
 		hasPending bool
+		writing    bool
+		startCh    chan struct{}
 		writeWake  = make(chan struct{}, 1)
 		writeErrCh = make(chan struct{}, 1)
+		writerDone = make(chan struct{})
 	)
 	// One goroutine owns out so a blocked write cannot stall the select loop.
-	// Snapshots wait in a single slot: a newer one replaces the pending one, and
-	// the latest follows as soon as the blocked write goes through.
+	// When no write is under way, write waits until the writer has started one,
+	// so the start snapshot leads and a later one cannot replace it before it
+	// is written. Once out.Write is in progress, newer snapshots replace the
+	// single pending slot and the latest follows when the write goes through.
 	go func() {
+		defer close(writerDone)
 		for {
 			select {
 			case <-runCtx.Done():
@@ -272,9 +278,22 @@ func Watch(ctx context.Context, m *Model, in io.Reader, out, errOut io.Writer, o
 				data := pending
 				pending = nil
 				hasPending = false
+				writing = true
+				start := startCh
+				startCh = nil
+				if start != nil {
+					close(start)
+				}
 				writeMu.Unlock()
-				if _, err := out.Write(data); err != nil {
-					writeErrCh <- struct{}{}
+				_, err := out.Write(data)
+				writeMu.Lock()
+				writing = false
+				writeMu.Unlock()
+				if err != nil {
+					select {
+					case writeErrCh <- struct{}{}:
+					case <-runCtx.Done():
+					}
 					return
 				}
 			}
@@ -289,12 +308,29 @@ func Watch(ctx context.Context, m *Model, in io.Reader, out, errOut io.Writer, o
 		writeMu.Lock()
 		pending = data
 		hasPending = true
+		if writing {
+			writeMu.Unlock()
+			select {
+			case writeWake <- struct{}{}:
+			default:
+			}
+			return true
+		}
+		start := make(chan struct{})
+		startCh = start
 		writeMu.Unlock()
 		select {
 		case writeWake <- struct{}{}:
 		default:
 		}
-		return true
+		select {
+		case <-start:
+			return true
+		case <-runCtx.Done():
+			return false
+		case <-writerDone:
+			return false
+		}
 	}
 
 	last := m.snapshot()
