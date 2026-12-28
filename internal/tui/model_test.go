@@ -14,7 +14,11 @@ import (
 )
 
 func testModel(source Source, remotes ...Remote) *Model {
-	m := New(source, remotes...)
+	return testModelWithRecords(source, nil, remotes...)
+}
+
+func testModelWithRecords(source Source, records RecordSource, remotes ...Remote) *Model {
+	m := New(source, records, remotes...)
 	m.now = func() time.Time { return testNow }
 	m.home = "/home/me"
 	return m
