@@ -1788,6 +1788,7 @@ func TestLaunchPlacement(t *testing.T) {
 
 	t.Run("placement chooses remote host and launches on it", func(t *testing.T) {
 		pf := newPlaceFixture(t)
+		holdRelayInstanceLock(t, pf.fixture, "rpi") // start no real Relay
 		pf.setEnv("SYSCTL_LOAD1", "12.00")
 		workRepo := filepath.Join(pf.home, "work")
 		initGitRepo(t, workRepo)

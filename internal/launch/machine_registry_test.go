@@ -71,6 +71,9 @@ func TestRemoteLaunchLooksUpDottedAndBOMHosts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rf := newRemoteFixture(t)
 			rf.writeMachinesTOML(tc.content)
+			if tc.host != "rpi" { // newRemoteFixture holds rpi's already
+				holdRelayInstanceLock(t, rf.fixture, tc.host) // start no real Relay
+			}
 
 			_, stderr, code := rf.runInDir(rf.workRepo, "Do work.\n",
 				"launch", "--host", tc.host, "--stage", "build", "--item", "widget")
