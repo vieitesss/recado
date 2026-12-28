@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -167,10 +168,14 @@ func mailboxSummary(st *store.Store, id string) (*int, *LastMessage) {
 // characters removed, cut to at most 120 characters. It comes from other
 // agents and lands in a terminal.
 func ShortText(s string) string {
-	s = stripEscapes(s)
+	const max = 120
+	// A bounded first line is all ShortText can use; a huge body must not be
+	// converted to runes in full.
+	s = cutPrefix(s, max*32)
 	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
 		s = s[:i]
 	}
+	s = stripEscapes(s)
 	var b strings.Builder
 	space := false
 	for _, r := range s {
@@ -190,7 +195,6 @@ func ShortText(s string) string {
 		b.WriteRune(r)
 	}
 	out := []rune(b.String())
-	const max = 120
 	if len(out) <= max {
 		return string(out)
 	}
@@ -199,6 +203,23 @@ func ShortText(s string) string {
 		out = out[:len(out)-1]
 	}
 	return string(out) + "…"
+}
+
+// cutPrefix returns the longest prefix of s that fits in limit bytes and ends
+// on a rune boundary.
+func cutPrefix(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	end := 0
+	for end < len(s) {
+		_, size := utf8.DecodeRuneInString(s[end:])
+		if end+size > limit {
+			break
+		}
+		end += size
+	}
+	return s[:end]
 }
 
 func stripEscapes(s string) string {
