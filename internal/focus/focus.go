@@ -130,7 +130,11 @@ func Jump(ctx context.Context, target Target, rexClient string, run Runner) (Res
 
 	out, stderr, err = run("--autostart=false", "block", "focus", "--", target.Block)
 	if err != nil {
-		return Result{}, inspectError(target, out, stderr, err)
+		err = inspectError(target, out, stderr, err)
+		if errors.Is(err, ErrRexMissing) {
+			return Result{}, err
+		}
+		return Result{}, fmt.Errorf("%s; the Rex app now shows the agent's session", err)
 	}
 	return Result{
 		Agent:   Clean(target.ID),
