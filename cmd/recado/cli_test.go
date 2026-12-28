@@ -1316,6 +1316,51 @@ func TestInboxPeekOwnMissingMailboxCreatesNothing(t *testing.T) {
 	}
 }
 
+func TestInboxPeekWithOnlyDeliveryLockCreatesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"text", []string{"inbox", "--peek", "--all", "--as", "manager"}},
+		{"json", []string{"inbox", "--peek", "--all", "--as", "manager", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(t, false)
+			st, err := a.store()
+			if err != nil {
+				t.Fatal(err)
+			}
+			release, err := st.LockDelivery("manager")
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			t.Setenv("RECADO_ADDR", "manager")
+			before := tree(t, a.Root)
+
+			out, err := exec(t, a, "", tc.args...)
+			if err != nil {
+				t.Fatalf("inbox peek: %v", err)
+			}
+			if tc.name == "text" {
+				if strings.TrimSpace(out) != "" {
+					t.Errorf("inbox --peek = %q, want empty", out)
+				}
+			} else {
+				inbox := decode[struct {
+					Messages []message `json:"messages"`
+				}](t, out)
+				if len(inbox.Messages) != 0 {
+					t.Errorf("inbox --peek --json = %+v, want no messages", inbox.Messages)
+				}
+			}
+			if after := tree(t, a.Root); !slices.Equal(before, after) {
+				t.Errorf("peeking created state: %v, want unchanged from %v", after, before)
+			}
+		})
+	}
+}
+
 func TestInboxAsAmbiguousNameFails(t *testing.T) {
 	for _, tc := range []struct {
 		name, query, agentName string
