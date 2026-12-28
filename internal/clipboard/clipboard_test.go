@@ -52,6 +52,28 @@ func TestCopyUsesWLCopyOnLinuxWayland(t *testing.T) {
 	}
 }
 
+func TestCopyLinuxWithoutWaylandFallsBackToOSC52(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "wl-copy-ran")
+	writeStub(t, dir, "wl-copy", "#!/bin/sh\ntouch "+marker+"\n")
+	t.Setenv("PATH", dir)
+	var out bytes.Buffer
+	wait, err := System{GOOS: "linux", Getenv: envMap(nil), Out: &out}.Copy("recado://local/worker")
+	if err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	if wait != nil {
+		t.Error("OSC 52 copy returned a wait function")
+	}
+	want := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte("recado://local/worker")) + "\x1b\\"
+	if out.String() != want {
+		t.Errorf("terminal output = %q, want %q", out.String(), want)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("Linux without WAYLAND_DISPLAY ran wl-copy: %v", err)
+	}
+}
+
 func TestCopyUsesPbcopyOnMacOS(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "clip")
