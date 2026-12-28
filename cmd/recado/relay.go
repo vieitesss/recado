@@ -22,7 +22,7 @@ func (a *app) newRelayCmd() *cobra.Command {
 
 func (a *app) relayFor(svc *deliver.Service) relay.Relay {
 	r := relay.New(svc.Store, svc.Harnesses, svc.Machines)
-	r.Delivery.Now = svc.Now
+	r.Delivery.Now, r.Delivery.OnHeld = svc.Now, svc.OnHeld
 	r.Start, r.Now, r.StopWait, r.Hostname = a.startRelay, a.now, a.stopWait, a.hostname
 	return r
 }

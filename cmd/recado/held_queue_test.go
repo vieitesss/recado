@@ -21,6 +21,7 @@ import (
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
+	"github.com/vieitesss/recado/internal/lifecycle"
 	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/peer"
 	"github.com/vieitesss/recado/internal/store"
@@ -55,11 +56,26 @@ func startPeerListener(t *testing.T, bed *listenerBed) *runningListener {
 	return p
 }
 
+// noSender keeps a held send from starting the process that sends held
+// messages, for a test of what sends do by themselves: the test holds that
+// process's instance lock.
+func (b *listenerBed) noSender() {
+	b.t.Helper()
+	if err := os.MkdirAll(b.node.listenerDir(), store.DirMode); err != nil {
+		b.t.Fatal(err)
+	}
+	lock, err := lifecycle.Lock(b.node.lockPath())
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Cleanup(func() { store.Unlock(lock) })
+}
+
 type blockingResponseWriter struct {
 	http.ResponseWriter
 	stored  chan struct{}
 	release <-chan struct{}
-	once    sync.Once
+	once    *sync.Once // shared by the requests: only the first closes stored
 }
 
 func (w *blockingResponseWriter) WriteHeader(int) {}
@@ -91,10 +107,10 @@ func startStoringThenBlockingPeer(t *testing.T, node *listenerNode) (address str
 	real := &peer.Server{Service: service, Machines: node.reg, Key: node.key}
 	storedCh := make(chan struct{})
 	releaseCh := make(chan struct{})
-	var releaseOnce sync.Once
+	var releaseOnce, storedOnce sync.Once
 	unblock = func() { releaseOnce.Do(func() { close(releaseCh) }) }
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		real.ServeHTTP(&blockingResponseWriter{ResponseWriter: w, stored: storedCh, release: releaseCh}, r)
+		real.ServeHTTP(&blockingResponseWriter{ResponseWriter: w, stored: storedCh, release: releaseCh, once: &storedOnce}, r)
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -121,6 +137,7 @@ func TestHeldQueueDeliversInOrderOncePeerIsBack(t *testing.T) {
 	alpha.pin(beta)
 	beta.pin(alpha)
 	bedA := newListenerBed(t, alpha)
+	bedA.noSender()
 	bedB := newListenerBed(t, beta)
 	bedB.register("worker", os.Getpid())
 
@@ -318,6 +335,7 @@ func TestHeldLostAnswerStaysAndNextSendDeliversOnce(t *testing.T) {
 	alpha.pin(beta)
 	beta.pin(alpha)
 	bedA := newListenerBed(t, alpha)
+	bedA.noSender()
 	bedB := newListenerBed(t, beta)
 	bedB.register("worker", os.Getpid())
 	drop := startDroppingPeer(t, beta, 2)
@@ -353,6 +371,7 @@ func TestHeldRefusalInMiddleOfQueueNotifiesOtherSender(t *testing.T) {
 	alpha.pin(beta)
 	beta.pin(alpha)
 	bedA := newListenerBed(t, alpha)
+	bedA.noSender()
 	bedB := newListenerBed(t, beta)
 	bedA.register("first-sender", deadPID)
 	bedA.register("second-sender", deadPID)
@@ -399,6 +418,7 @@ func TestHeldOwnRefusalFailsImmediatelyWithoutNotice(t *testing.T) {
 	alpha.pin(beta)
 	beta.pin(alpha)
 	bedA := newListenerBed(t, alpha)
+	bedA.noSender()
 	bedB := newListenerBed(t, beta)
 	bedA.register("own-sender", deadPID)
 	bedB.register("worker", os.Getpid())
@@ -437,6 +457,7 @@ func TestHeldWrongKeyPutRight(t *testing.T) {
 	alpha.pin(beta)
 	beta.pin(alpha)
 	bedA := newListenerBed(t, alpha)
+	bedA.noSender()
 	bedB := newListenerBed(t, beta)
 	bedB.register("worker", os.Getpid())
 	p, err := alpha.reg.LookupPeer("beta")
@@ -474,6 +495,7 @@ func TestHeldDamagedEntryIsSetAsideAndReported(t *testing.T) {
 	alpha.pin(beta)
 	beta.pin(alpha)
 	bedA := newListenerBed(t, alpha)
+	bedA.noSender()
 	bedB := newListenerBed(t, beta)
 	bedB.register("worker", os.Getpid())
 	mustNodeCLI(t, bedA, "asker", "send", "recado://beta/worker", "one", "--json")

@@ -1,5 +1,5 @@
-// Package listener runs the one background process that accepts Peer
-// deliveries for a state directory.
+// Package listener runs the one background process of a state directory that
+// accepts Peer deliveries and sends the messages held for Peers.
 package listener
 
 import (
@@ -14,10 +14,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/lifecycle"
@@ -34,6 +36,7 @@ const (
 	baseName            = "listener"
 	defaultPollInterval = 500 * time.Millisecond
 	shutdownWait        = 30 * time.Second
+	defaultHeldFor      = 24 * time.Hour
 )
 
 // Listener owns Peer listener lifecycle for a state directory. Start launches
@@ -44,11 +47,19 @@ type Listener struct {
 	StopWait  time.Duration
 	now       func() time.Time // tests inject a clock; nil uses time.Now
 	pollEvery time.Duration    // zero uses the default
+	// heldFor is how long held messages keep the process running after the last
+	// local agent ended. retryFirst and retryMax bound the delay between tries.
+	// Zero uses the default.
+	heldFor, retryFirst, retryMax time.Duration
 }
 
 // New returns a Listener delivering through svc.
 func New(st *store.Store, harnesses harness.Set, machines *machine.Registry) Listener {
-	return Listener{delivery: &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines}}
+	svc := &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines}
+	if machines != nil {
+		svc.SendPeerContext = peer.SenderContext(machines)
+	}
+	return Listener{delivery: svc}
 }
 
 func (l Listener) clock() time.Time {
@@ -92,7 +103,7 @@ type readError struct {
 func (e readError) Error() string { return e.what + ": " + e.err.Error() }
 func (e readError) Unwrap() error { return e.err }
 
-// wanted reports whether the listener should run now, and the listen address
+// wanted reports whether the port should be open now, and the listen address
 // it must use.
 func wanted(st *store.Store, machines *machine.Registry) (string, bool, error) {
 	if st == nil || machines == nil {
@@ -119,16 +130,101 @@ func wanted(st *store.Store, machines *machine.Registry) (string, bool, error) {
 	return listen, live, nil
 }
 
-// needed reports whether the listener belongs running now: wanted, or its
-// configuration or registry unreadable while a local agent lives. It returns
-// the configured listen address and any read error so the caller can log it.
-func (l Listener) needed() (listen string, run bool, readErr error) {
+// need is why the process belongs running now.
+type need struct {
+	listen string // the configured listen address, when it could be read
+	serve  bool   // the port belongs open
+	send   bool   // there are held messages to send
+}
+
+func (n need) run() bool { return n.serve || n.send }
+
+// needed reports why the process belongs running now: the port is wanted, or
+// its configuration or registry is unreadable while a local agent lives, or
+// messages are held and the last local agent ended within the limit. It also
+// returns any read error so the caller can log it.
+func (l Listener) needed() (need, error) {
 	listen, ok, err := wanted(l.delivery.Store, l.delivery.Machines)
-	if err == nil {
-		return listen, ok, nil
+	n := need{listen: listen, serve: ok}
+	if err != nil {
+		live, liveErr := liveAgent(l.delivery.Store)
+		n.serve = liveErr != nil || live
 	}
-	live, liveErr := liveAgent(l.delivery.Store)
-	return listen, liveErr != nil || live, err
+	_, queued, sendErr := l.sendable()
+	if err == nil && sendErr != nil {
+		err = readError{readMachines, sendErr}
+	}
+	n.send = (sendErr != nil || len(queued) > 0) && l.withinLimit()
+	return n, err
+}
+
+// sendable returns the pinned Peers and, for those with held messages, the
+// newest one. Messages for a machine that is no longer pinned under that id are
+// not sent. On a read error queued names every queue there is.
+func (l Listener) sendable() (peers []machine.Peer, queued map[string]string, err error) {
+	if l.delivery.Store == nil || l.delivery.Machines == nil {
+		return nil, nil, nil
+	}
+	all, err := l.delivery.Store.HeldQueued()
+	if err != nil {
+		return nil, nil, err
+	}
+	peers, err = l.delivery.Machines.ListPeers()
+	if err != nil && len(all) > 0 {
+		return nil, all, err
+	}
+	queued = map[string]string{}
+	for _, p := range peers {
+		if newest := all[p.ID]; newest != "" {
+			queued[p.ID] = newest
+		}
+	}
+	return peers, queued, nil
+}
+
+func (l Listener) lastAgentPath() string { return filepath.Join(l.dir(), "last-agent") }
+func (l Listener) retryPath() string     { return filepath.Join(l.dir(), "retry") }
+
+func (l Listener) limit() time.Duration {
+	if l.heldFor > 0 {
+		return l.heldFor
+	}
+	return defaultHeldFor
+}
+
+// noteAgent records that a local agent is alive now, or has just ended.
+func (l Listener) noteAgent() {
+	if err := os.MkdirAll(l.dir(), store.DirMode); err != nil {
+		return
+	}
+	_ = atomicfile.Write(l.lastAgentPath(), []byte(l.clock().UTC().Format(time.RFC3339Nano)), store.FileMode)
+}
+
+// withinLimit reports whether a local agent lives or the last one ended less
+// than the limit ago. The time is kept on disk, so that it counts from the
+// agent's end also across a restart or an update.
+func (l Listener) withinLimit() bool {
+	if live, err := liveAgent(l.delivery.Store); err != nil || live {
+		return true
+	}
+	data, err := os.ReadFile(l.lastAgentPath())
+	at, parseErr := time.Parse(time.RFC3339Nano, string(data))
+	if err != nil || parseErr != nil {
+		l.noteAgent() // none seen yet: count from now
+		return true
+	}
+	return l.clock().Sub(at) < l.limit()
+}
+
+// Wake is for a session start and for a send that left its message held: the
+// time limit counts again from now, a Peer left alone for its key is tried, and
+// the process is started if it is not running.
+func (l Listener) Wake() error {
+	if _, queued, err := l.sendable(); err == nil && len(queued) > 0 {
+		l.noteAgent()
+		_ = atomicfile.Write(l.retryPath(), []byte(strconv.FormatInt(time.Now().UnixNano(), 10)), store.FileMode)
+	}
+	return l.EnsureRunning()
 }
 
 func liveAgent(st *store.Store) (bool, error) {
@@ -154,12 +250,11 @@ func (l Listener) start() error {
 	return lifecycle.StartDetached([]string{Command}, "RECADO_STATE_DIR="+l.delivery.Store.Root())
 }
 
-// EnsureRunning starts the listener when it is wanted, or when the machines
-// cannot be read but a local agent is live, and no listener already holds the
+// EnsureRunning starts the process when it is needed and none already holds the
 // instance lock. A listener left paused by an interrupted replacement is
 // resumed first.
 func (l Listener) EnsureRunning() error {
-	if _, run, _ := l.needed(); !run {
+	if n, _ := l.needed(); !n.run() {
 		return nil
 	}
 	l.instanceFor().ThawFromRecord()
@@ -183,10 +278,11 @@ func (l Listener) lockHeld() (bool, error) {
 }
 
 // Run holds the instance lock, opens the configured listen address while the
-// [self] listen is set, a Peer is pinned and a local agent is live, and ends
-// when that stops being true. SIGTERM finishes the request being stored first.
+// [self] listen is set, a Peer is pinned and a local agent is live, sends held
+// messages until the limit after the last local agent, and ends when neither is
+// wanted. SIGTERM finishes the request being stored first.
 func (l Listener) Run(ctx context.Context) (err error) {
-	if _, run, _ := l.needed(); !run {
+	if n, _ := l.needed(); !n.run() {
 		return nil
 	}
 	if err := os.MkdirAll(l.dir(), store.DirMode); err != nil {
@@ -224,27 +320,35 @@ func (l Listener) Run(ctx context.Context) (err error) {
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stopSignals()
 
+	send := l.newSender(log, busy.acquire)
+	defer func() { send.stop(l.clock()) }()
+	var noted time.Time
+	var hadAgent bool
 	var current *serving
 	for {
 		if ctx.Err() != nil || sigCtx.Err() != nil {
 			stopServing(current, shutdownWait)
 			return nil
 		}
-		listen, run, readErr := l.needed()
-		if readErr == nil && run && server.Key == nil {
+		n, readErr := l.needed()
+		if readErr == nil && n.serve && server.Key == nil {
 			readErr = l.loadKey(server)
 		}
 		if readErr != nil {
 			log.readFailure(readErr)
-			if !run {
+			if !n.run() {
 				stopServing(current, shutdownWait)
 				return nil
 			}
 		} else {
 			log.readable()
-			if !run {
+			if !n.run() {
 				stopServing(current, shutdownWait)
 				current = nil
+				send.stop(l.clock())
+				if peers, queued, err := l.sendable(); err == nil && len(queued) == 0 {
+					send.tick(peers, queued, l.clock()) // log a Peer reached meanwhile
+				}
 				keep, lookErr := l.releaseAndLookAgain(&lock, log)
 				if lookErr != nil {
 					return lookErr
@@ -254,7 +358,30 @@ func (l Listener) Run(ctx context.Context) (err error) {
 				}
 				continue
 			}
-			current = ensureServing(server, current, listen, log)
+			if n.serve {
+				current = ensureServing(server, current, n.listen, log)
+			} else {
+				stopServing(current, shutdownWait)
+				current = nil
+			}
+		}
+		if peers, queued, err := l.sendable(); err == nil {
+			// The agent's end is noted while there is something it keeps alive.
+			if len(queued) == 0 {
+				hadAgent = false
+			} else if live, err := liveAgent(l.delivery.Store); err == nil {
+				// While it lives, noted again now and then in case this process is killed.
+				stale := live && time.Since(noted) >= min(time.Minute, l.limit()/10)
+				if live != hadAgent || stale {
+					l.noteAgent()
+					noted, hadAgent = time.Now(), live
+				}
+			}
+			if n.send || len(queued) == 0 {
+				send.tick(peers, queued, l.clock())
+			} else {
+				send.stop(l.clock()) // the limit passed
+			}
 		}
 		var done <-chan struct{}
 		if current != nil {
@@ -278,6 +405,9 @@ func (l Listener) Run(ctx context.Context) (err error) {
 				}
 				current = nil
 			}
+		case d := <-send.done:
+			timer.Stop()
+			send.finish(d, l.clock())
 		case <-timer.C:
 		}
 	}
@@ -300,13 +430,11 @@ func (l Listener) loadKey(server *peer.Server) error {
 func (l Listener) releaseAndLookAgain(lock **os.File, log *logFile) (bool, error) {
 	store.Unlock(*lock)
 	*lock = nil
-	_, run, readErr := l.needed()
+	n, readErr := l.needed()
 	if readErr != nil {
 		log.readFailure(readErr)
-		if !run {
-			return false, nil
-		}
-	} else if !run {
+	}
+	if !n.run() {
 		return false, nil
 	}
 	f, err := lifecycle.TryLock(l.lockPath())
@@ -438,9 +566,9 @@ func (l Listener) Replace() (bool, error) {
 	case lifecycle.EndingSuperseded:
 		return true, nil
 	}
-	if _, ok, err := wanted(l.delivery.Store, l.delivery.Machines); err != nil {
+	if n, err := l.needed(); err != nil {
 		return false, stillOld(err)
-	} else if !ok {
+	} else if !n.run() {
 		return false, nil
 	}
 	if err := instance.StartAfter(pid); err != nil {

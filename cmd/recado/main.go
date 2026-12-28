@@ -262,6 +262,7 @@ func (a *app) service() (*deliver.Service, error) {
 	}
 	svc := relay.New(st, a.Harnesses, r).Delivery
 	svc.Now = a.now
+	svc.OnHeld = func() { a.wakePeerListener(st, r) }
 	return svc, nil
 }
 
