@@ -440,6 +440,9 @@ func (s *Store) readHeldLocked(peerID, dir string) ([]HeldMessage, error) {
 			}
 			continue
 		}
+		if s.HeldRead != nil {
+			s.HeldRead(entryPath)
+		}
 		data, err := os.ReadFile(entryPath)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
