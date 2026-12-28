@@ -95,11 +95,14 @@ type app struct {
 	hostname   func() (string, error) // defaults to os.Hostname; tests inject one
 	// stdinTerminal decides whether to ask before pinning; nil checks stdin.
 	stdinTerminal func(io.Reader) bool
-	execCmd       func(*osexec.Cmd) error
-	executable    func() (string, error)
-	rex           agents.Rex
-	stopWait      time.Duration        // relay.Relay.StopWait
-	fsync         func(*os.File) error // tests inject Store.Fsync
+	// peerTimeout bounds asking another recado for its identity; zero uses the
+	// default. Tests shorten it.
+	peerTimeout time.Duration
+	execCmd     func(*osexec.Cmd) error
+	executable  func() (string, error)
+	rex         agents.Rex
+	stopWait    time.Duration        // relay.Relay.StopWait
+	fsync       func(*os.File) error // tests inject Store.Fsync
 }
 
 func newApp() *app { return &app{Harnesses: harness.Default()} }
