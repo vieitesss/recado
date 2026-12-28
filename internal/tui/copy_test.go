@@ -353,6 +353,29 @@ func TestCopyLineSurvivesSmallWindows(t *testing.T) {
 	}
 }
 
+func TestUppercaseYReportsUpstreamLookupFailure(t *testing.T) {
+	agent := liveAgent("one", "/home/me/one", "idle", 1)
+	stub := &clipboardStub{}
+	m := clipboardModel(stub, fixedSource([]agents.Agent{agent}, nil), nil)
+	m.WithClipboard(stub.copy, func(string) (string, error) {
+		return "", errors.New("installation id: unreadable\nconfig")
+	})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+	loadOnce(t, m)
+	m.Update(tea.KeyPressMsg{Code: 'Y', Text: "Y"})
+	if len(stub.copied) != 0 {
+		t.Errorf("Y copied %q after upstream lookup failed", stub.copied)
+	}
+	content := viewText(m)
+	if !strings.Contains(content, "installation id: unreadable config") || strings.Count(content, "installation id") != 1 {
+		t.Errorf("upstream lookup failure missing or not on one line:\n%s", content)
+	}
+	m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if strings.Contains(viewText(m), "installation id") {
+		t.Errorf("upstream lookup failure survived the next key press:\n%s", viewText(m))
+	}
+}
+
 func TestKeyLinesNameCopyAndFitEightyColumns(t *testing.T) {
 	for name, line := range map[string]string{"list": keysLine, "detail": detailKeysLine} {
 		if lipgloss.Width(line) > 80 {

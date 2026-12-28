@@ -59,6 +59,7 @@ func TestTuiHelpNamesCopyKeys(t *testing.T) {
 
 func TestTuiUpstreamCreatesTheInstallationID(t *testing.T) {
 	a, _ := newTestApp(t, false)
+	t.Setenv("RECADO_ADDR", "worker")
 	if _, err := os.Stat(a.Machines.Path); !os.IsNotExist(err) {
 		t.Fatalf("config exists before Y: %v", err)
 	}
@@ -73,6 +74,9 @@ func TestTuiUpstreamCreatesTheInstallationID(t *testing.T) {
 	want := "recado+upstream://" + id + "/worker"
 	if got != want {
 		t.Errorf("tuiUpstream = %q, want %q", got, want)
+	}
+	if who := strings.TrimSpace(mustExec(t, a, "", "whoami", "--upstream")); got != who {
+		t.Errorf("tuiUpstream = %q, want whoami --upstream %q", got, who)
 	}
 }
 
