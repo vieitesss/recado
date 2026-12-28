@@ -390,6 +390,12 @@ func (s *Store) List(archived func(id string) bool) (agents []Agent, damaged []e
 	return agents, damaged, nil
 }
 
+// maxDirReads bounds how many times readDirStable reads a changing directory.
+const maxDirReads = 8
+
+// readDir is os.ReadDir; tests replace it to make a change during a read.
+var readDir = os.ReadDir
+
 // readDirStable returns path's entries, read across no change to the
 // directory. Rewriting an entry renames over it under the shared registry
 // lock, so it can run beside a directory read; a read racing with that rename
@@ -400,7 +406,7 @@ func readDirStable(path string) ([]os.DirEntry, error) {
 		if err != nil {
 			return nil, err
 		}
-		entries, err := os.ReadDir(path)
+		entries, err := readDir(path)
 		if err != nil {
 			return nil, err
 		}

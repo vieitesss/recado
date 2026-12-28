@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -371,6 +372,141 @@ func TestListWhileAnEntryIsRewritten(t *testing.T) {
 	}
 	close(done)
 	wg.Wait()
+}
+
+// A registry whose directory changes on every read still ends the listing
+// within the fixed number of reads and keeps every entry. The change is made
+// through the readDir hook, never by timing.
+func TestListWhenTheDirectoryChangesOnEveryRead(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "sub-1", deadPID)
+	register(t, s, "sub-2", deadPID)
+	active := filepath.Join(root, "agents")
+
+	old := readDir
+	var changing atomic.Bool
+	changing.Store(true)
+	reads := 0
+	var hookErr error
+	readDir = func(path string) ([]os.DirEntry, error) {
+		entries, err := old(path)
+		if err == nil && path == active && changing.Load() {
+			reads++
+			probe := filepath.Join(active, fmt.Sprintf(".probe-%d", reads))
+			if werr := os.WriteFile(probe, nil, FileMode); werr != nil && hookErr == nil {
+				hookErr = werr
+			}
+		}
+		return entries, err
+	}
+	defer func() { readDir = old }()
+
+	type result struct {
+		agents  []Agent
+		damaged []error
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		agents, damaged, err := s.List(Every)
+		done <- result{agents, damaged, err}
+	}()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(5 * time.Second):
+		changing.Store(false)
+		<-done
+		t.Fatalf("List did not end; read the directory %d times", reads)
+	}
+	if hookErr != nil {
+		t.Fatal(hookErr)
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if gotIDs := ids(got.agents); !slices.Equal(gotIDs, []string{"sub-1", "sub-2"}) {
+		t.Errorf("List = %v, want sub-1 and sub-2", gotIDs)
+	}
+	if reads > maxDirReads {
+		t.Errorf("directory read %d times, want at most %d", reads, maxDirReads)
+	}
+	if reads < 2 {
+		t.Errorf("directory read %d times, want a retry", reads)
+	}
+}
+
+// An entry missed by one read is kept from a later read that sees it.
+func TestListKeepsAnEntryMissedByOneRead(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "sub-1", deadPID)
+	register(t, s, "sub-2", deadPID)
+	active := filepath.Join(root, "agents")
+
+	old := readDir
+	reads := 0
+	readDir = func(path string) ([]os.DirEntry, error) {
+		entries, err := old(path)
+		if err == nil && path == active {
+			reads++
+			if reads == 1 {
+				entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool {
+					return e.Name() == "sub-2.json"
+				})
+			}
+		}
+		return entries, err
+	}
+	defer func() { readDir = old }()
+
+	agents, _, err := s.List(Every)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotIDs := ids(agents); !slices.Equal(gotIDs, []string{"sub-1", "sub-2"}) {
+		t.Errorf("List = %v, want sub-1 and sub-2", gotIDs)
+	}
+	if reads < 2 {
+		t.Errorf("directory read %d times, want at least 2", reads)
+	}
+}
+
+// An entry removed between two reads is not listed, though an earlier read
+// saw its name.
+func TestListSkipsAnEntryRemovedBetweenReads(t *testing.T) {
+	s, root := open(t)
+	register(t, s, "sub-1", deadPID)
+	register(t, s, "sub-2", deadPID)
+	active := filepath.Join(root, "agents")
+
+	old := readDir
+	reads := 0
+	var removeErr error
+	readDir = func(path string) ([]os.DirEntry, error) {
+		entries, err := old(path)
+		if err == nil && path == active {
+			reads++
+			if reads == 1 {
+				removeErr = os.Remove(filepath.Join(active, "sub-2.json"))
+			}
+		}
+		return entries, err
+	}
+	defer func() { readDir = old }()
+
+	agents, _, err := s.List(Every)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		t.Fatal(removeErr)
+	}
+	if gotIDs := ids(agents); !slices.Equal(gotIDs, []string{"sub-1"}) {
+		t.Errorf("List = %v, want only sub-1", gotIDs)
+	}
+	if reads < 2 {
+		t.Errorf("directory read %d times, want at least 2", reads)
+	}
 }
 
 // stuckEntries writes n gone entries that sort before "zzzz" and cannot move.
