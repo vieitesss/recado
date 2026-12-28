@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -273,6 +274,25 @@ func TestWatchSnapshotFieldsAndAsking(t *testing.T) {
 	}
 	if rawAgent(t, raw, "ask")["waiting"] != true {
 		t.Errorf("asking agent raw = %v, want waiting true", rawAgent(t, raw, "ask"))
+	}
+}
+
+func TestWatchStartSnapshotIsPrintedBeforeLaterUpdates(t *testing.T) {
+	prev := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(prev)
+	m := watchModel(fixedSource([]agents.Agent{
+		liveAgent("one", "/home/me/one", "busy", 1),
+	}, nil), nil)
+	r := startWatch(t, m, strings.NewReader(""), WatchOptions{
+		LocalInterval: time.Second, Heartbeat: 5 * time.Second,
+	})
+	first, _ := r.waitFor(time.Second, "initial snapshot", func(s snapshot) bool { return s.V == 1 })
+	if first.Machines[0].Status != "connecting" {
+		t.Fatalf("first snapshot machine status = %q, want connecting", first.Machines[0].Status)
+	}
+	second, _ := r.waitFor(time.Second, "loaded snapshot", func(s snapshot) bool { return s.Machines[0].Status == "ok" })
+	if len(second.Machines[0].Agents) != 1 || second.Machines[0].Agents[0].ID != "one" {
+		t.Fatalf("loaded snapshot machine = %+v, want agent one", second.Machines[0])
 	}
 }
 
