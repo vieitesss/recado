@@ -55,8 +55,8 @@ func (l *logFile) listening(addr string) {
 	l.append(l.timestamp() + ": listening on " + addr + "\n")
 }
 
-// readFailure logs a failed read of machines.toml or the registry once until
-// a later read succeeds.
+// readFailure logs a failed read of machines.toml, the registry or the key once
+// until a later read succeeds.
 func (l *logFile) readFailure(err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -64,7 +64,7 @@ func (l *logFile) readFailure(err error) {
 	if key == l.readKey {
 		return
 	}
-	if l.append(l.timestamp() + ": cannot read machines: " + key + "\n") {
+	if l.append(l.timestamp() + ": cannot read " + key + "\n") {
 		l.readKey = key
 	}
 }
