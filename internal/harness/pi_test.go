@@ -171,6 +171,7 @@ func TestPiShims(t *testing.T) {
 		"recado-shim:",
 		"session_start",
 		"session_shutdown",
+		"message_start",
 		`deliverAs: "steer"`,
 		"RECADO_ADDR",
 		"RECADO_HARNESS",

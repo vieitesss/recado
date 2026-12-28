@@ -45,10 +45,11 @@ function hookFailure(err: ExecFileException, stderr: string): string {
 
 type pending = { id?: string; text: string };
 
-function hook(event: string, sock?: string, model?: string): Promise<pending[]> {
+function hook(event: string, sock?: string, model?: string, message?: string): Promise<pending[]> {
 	const args = ["hook", "pi", event, "--json"];
 	if (sock) args.push("--endpoint", sock);
 	if (model) args.push("--model", model);
+	if (message) args.push("--message", message);
 	if (launcherAddr !== undefined) args.push("--launched");
 	// The child may push a backlog to this very socket while draining. Keep
 	// the event loop free to acknowledge it before the child can exit.
@@ -66,6 +67,7 @@ function hook(event: string, sock?: string, model?: string): Promise<pending[]> 
 
 type reply = (ok: boolean, err?: string) => void;
 type waiting = { id?: string; text: string; handedOver: boolean; replies: reply[] };
+type submittedMessage = { text: string; taken: boolean };
 
 export default function (pi: ExtensionAPI) {
 	let sock = "";
@@ -73,11 +75,14 @@ export default function (pi: ExtensionAPI) {
 	let running = false;
 	let openPrompts = 0;
 	const queued: waiting[] = [];
-	const submitted = new Set<string>();
+	const submitted = new Map<string, submittedMessage>();
+	const pendingRead = new Set<string>();
 
 	// recado sends a message again when it gives up on the acknowledgement, in
 	// another push or in a hook's pending list. A repeat joins the copy still
-	// waiting and shares its outcome; one Pi already took is only acknowledged.
+	// waiting and shares its outcome; one already handed to Pi is only
+	// acknowledged. Each id keeps its text so message_start can tell which
+	// recado message Pi took into the run.
 	function enqueue({ id, text }: pending, answer?: reply) {
 		if (id && submitted.has(id)) return answer?.(true);
 		let msg = id ? queued.find((msg) => msg.id === id) : undefined;
@@ -109,9 +114,40 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			queued.shift();
-			if (msg.id) submitted.add(msg.id);
-			if (submitted.size > rememberedIDs) submitted.delete(submitted.values().next().value!);
+			if (msg.id) {
+				submitted.set(msg.id, { text: msg.text, taken: false });
+				if (submitted.size > rememberedIDs) submitted.delete(submitted.keys().next().value!);
+			}
 			for (const answer of msg.replies) answer(true);
+		}
+	}
+
+	function messageText(content: unknown): string {
+		if (typeof content === "string") return content;
+		if (!Array.isArray(content)) return "";
+		return content
+			.filter((part) => part && typeof part === "object" && part.type === "text" && typeof part.text === "string")
+			.map((part) => part.text)
+			.join("");
+	}
+
+	function tookMessage(message: { role?: string; content?: unknown } | undefined): string | undefined {
+		if (message?.role !== "user") return;
+		const text = messageText(message.content);
+		for (const [id, sent] of submitted) {
+			if (!sent.taken && sent.text === text) {
+				sent.taken = true;
+				return id;
+			}
+		}
+	}
+
+	async function reportRead(id: string) {
+		try {
+			await hook("message-read", sock, undefined, id);
+		} catch {
+			// An older recado does not know this event. The message stays queued and
+			// is delivered again rather than lost.
 		}
 	}
 
@@ -127,6 +163,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		openPrompts = 0;
+		pendingRead.clear();
 		process.env.RECADO_ADDR = agentID(ctx);
 		process.env.RECADO_HARNESS = "pi";
 		const dir = path.join(stateDir(), "run");
@@ -192,7 +229,21 @@ export default function (pi: ExtensionAPI) {
 		} finally {
 			running = false;
 			openPrompts = 0;
+			pendingRead.clear();
 		}
+	});
+	pi.on("message_start", (event) => {
+		const id = tookMessage(event.message);
+		if (!id) return;
+		pendingRead.add(id);
+	});
+	pi.on("message_end", async (event) => {
+		const message = event.message as { role?: string; stopReason?: string } | undefined;
+		if (message?.role !== "assistant") return;
+		const ids = [...pendingRead];
+		pendingRead.clear();
+		if (message.stopReason === "aborted" || message.stopReason === "error") return;
+		await Promise.all(ids.map(reportRead));
 	});
 	pi.on("ui_prompt_start", (_event, ctx) => {
 		if (!running) return;
@@ -208,6 +259,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", () => {
 		openPrompts = 0;
+		pendingRead.clear();
 		if (launcherAddr === undefined) delete process.env.RECADO_ADDR;
 		else process.env.RECADO_ADDR = launcherAddr;
 		if (startHarness === undefined) delete process.env.RECADO_HARNESS;

@@ -78,7 +78,7 @@ func (c *Claude) IgnoreFailure(event string) bool { return promptObservation(eve
 // DefaultHook is the ordinary shim protocol. The installed Claude flags also
 // retain their historical meaning for callers without a custom hook dialect.
 func DefaultHook(req HookRequest) HookPlan {
-	plan := HookPlan{Event: req.Event, KeepStored: req.Event == "session-start" && req.Store}
+	plan := HookPlan{Event: req.Event, MessageID: req.MessageID, KeepStored: req.Event == "session-start" && req.Store}
 	if req.Event == "turn-end" && req.Hold {
 		plan.TurnEnd = TurnEndHold
 		plan.Response = blockHandover

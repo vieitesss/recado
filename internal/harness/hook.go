@@ -9,15 +9,16 @@ import (
 // HookRequest is one shim invocation. Store and Hold retain the installed
 // Claude hook flags; adapters decide what they mean for their hook dialect.
 type HookRequest struct {
-	Event    string
-	Input    io.Reader
-	Env      []string
-	Store    bool
-	Hold     bool
-	Model    string // the model the harness is running, when its shim reports it
-	Launched bool   // the harness session was started by a launcher (shims that overwrite the launcher pair)
-	CWD      string // the session's directory (session-start)
-	Moved    bool   // the session moved and goes on in another directory (session-start)
+	Event     string
+	Input     io.Reader
+	Env       []string
+	Store     bool
+	Hold      bool
+	Model     string // the model the harness is running, when its shim reports it
+	MessageID string // the queued message a message-read event names
+	Launched  bool   // the harness session was started by a launcher (shims that overwrite the launcher pair)
+	CWD       string // the session's directory (session-start)
+	Moved     bool   // the session moved and goes on in another directory (session-start)
 }
 
 // HookResponse is the stdout dialect a harness expects from a hook. The
@@ -55,7 +56,8 @@ const (
 // HookPlan describes how to handle an invocation without giving adapters
 // access to the store. A zero Response uses the standard shim report.
 type HookPlan struct {
-	Event      string // session-start, turn-start, turn-end, session-end, asking or resumed
+	Event      string // session-start, turn-start, turn-end, message-read, session-end, asking or resumed
+	MessageID  string // the queued message a message-read event names
 	AgentID    string // fallback when neither RECADO_ADDR nor the harness's own session signal names it
 	ThreadID   string // full session id a hook names, when the adapter records one to match a revived thread
 	Configure  func(*store.Agent) error

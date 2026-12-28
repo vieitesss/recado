@@ -47,7 +47,7 @@ func TestHookRejectsUnknownEvent(t *testing.T) {
 	f := setup(t, false)
 	err := f.svc.Hook(store.Agent{ID: "worker"}, harness.HookPlan{Event: "unexpected"}, io.Discard, false, writeStored)
 	var unknown UnknownHookEvent
-	if !errors.As(err, &unknown) || unknown != "unexpected" || err.Error() != `unknown hook event "unexpected": want session-start, turn-start, turn-end, asking or resumed` {
+	if !errors.As(err, &unknown) || unknown != "unexpected" || err.Error() != `unknown hook event "unexpected": want session-start, turn-start, turn-end, message-read, asking or resumed` {
 		t.Fatalf("unknown event error = %v", err)
 	}
 	if _, err := f.st.Lookup("worker"); !errors.Is(err, store.ErrUnknownAgent) {
