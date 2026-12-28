@@ -14,10 +14,10 @@ import (
 	"unicode"
 )
 
-const (
-	rexTimeout   = 10 * time.Second
-	rexWaitDelay = 100 * time.Millisecond
-)
+const rexWaitDelay = 100 * time.Millisecond
+
+// rexTimeout bounds each rex call; tests shorten it.
+var rexTimeout = 10 * time.Second
 
 // ErrRexMissing reports that rex is not installed.
 var ErrRexMissing = errors.New("rex is not installed")
