@@ -549,6 +549,49 @@ func TestFocusBlockFocusFailureSaysTheSessionWasShown(t *testing.T) {
 	}
 }
 
+func TestFocusAppRefusalWithNoOutputIsPlain(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	writeAgent(t, a, "worker", liveAgent("worker", "build", "block-1"))
+	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
+		switch {
+		case reflect.DeepEqual(args, []string{"--autostart=false", "block", "inspect", "--json", "--", "block-1"}):
+			return []byte(`{"session_id":"session:abc","block":{}}`), nil, nil
+		case reflect.DeepEqual(args, []string{"--autostart=false", "client", "ls", "--json"}):
+			return []byte(`{"clients":[{"client_id":"app-1","info":{"kind":"app","name":"studio"}}]}`), nil, nil
+		case reflect.DeepEqual(args, []string{"--autostart=false", "-C", "app-1", "do", "session.select", "session_id=session:abc"}):
+			return nil, nil, fmt.Errorf("exit status 1")
+		}
+		return nil, nil, fmt.Errorf("unexpected rex call %q", args)
+	}}
+	a.focusRex = f.runner()
+	_, err := exec(t, a, "", "focus", "worker")
+	if exitCode(err) != 1 {
+		t.Fatalf("focus without refusal output: exit %d, want 1 (err %v)", exitCode(err), err)
+	}
+	if got, want := err.Error(), "rex app refused the action"; got != want {
+		t.Errorf("err = %q, want %q", got, want)
+	}
+	if len(f.calls) != 3 {
+		t.Errorf("rex calls = %q, want no block focus after the app refused", f.calls)
+	}
+}
+
+func TestFocusStripsRexErrorPrefix(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	writeAgent(t, a, "worker", liveAgent("worker", "build", "block-1"))
+	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
+		return nil, []byte("Error: no Rex server is running\n"), fmt.Errorf("exit status 1")
+	}}
+	a.focusRex = f.runner()
+	_, err := exec(t, a, "", "focus", "worker")
+	if exitCode(err) != 1 {
+		t.Fatalf("focus server down: exit %d, want 1 (err %v)", exitCode(err), err)
+	}
+	if got, want := err.Error(), "rex server does not answer: no Rex server is running"; got != want {
+		t.Errorf("err = %q, want %q", got, want)
+	}
+}
+
 func TestFocusSanitizesRexAndRegistryText(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	writeAgent(t, a, "worker", fmt.Sprintf(`{"harness":"fake","pid":%d,"name":"\u001b[31mbuild\u001b[0m\u0007","rex_block":"block-1"}`, os.Getpid()))
