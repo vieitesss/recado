@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	osExec "os/exec"
@@ -489,6 +490,99 @@ func TestTuiCopyKeepsClipboardAndLeavesNoTerminalBehind(t *testing.T) {
 		case <-closed:
 			t.Fatalf("clipboard process %d kept the TUI terminal open", pid)
 		}
+	}
+}
+
+func TestTuiCopyOverSSHUsesBubbleTeaOSC52(t *testing.T) {
+	bin := builtRecado(t)
+	dir := t.TempDir()
+	root := filepath.Join(dir, "state")
+	if err := os.MkdirAll(filepath.Join(root, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := fmt.Sprintf(`{"harness":"fake","pid":%d,"name":"worker","cwd":"/work/worker"}`, os.Getpid())
+	if err := os.WriteFile(filepath.Join(root, "agents", "worker.json"), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(dir, "bin")
+	if err := os.Mkdir(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "wl-copy-ran")
+	if err := os.WriteFile(filepath.Join(binDir, "wl-copy"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	master, slave := openTestPTY(t)
+	defer master.Close()
+
+	cmd := osExec.Command(bin, "tui")
+	cmd.Env = envWith(hermeticEnv(), map[string]string{
+		"RECADO_STATE_DIR": root,
+		"XDG_STATE_HOME":   filepath.Join(dir, "xdg"),
+		"XDG_CONFIG_HOME":  filepath.Join(dir, "config"),
+		"HOME":             filepath.Join(dir, "home"),
+		"PATH":             binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"TERM":             "xterm-256color",
+		"RECADO_HARNESS":   "",
+		"RECADO_ADDR":      "",
+		"WAYLAND_DISPLAY":  "",
+		"SSH_CONNECTION":   "127.0.0.1 1234 127.0.0.1 22",
+		"SSH_CLIENT":       "",
+		"SSH_TTY":          "",
+	})
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	cmd.Stderr = slave
+	if err := cmd.Start(); err != nil {
+		slave.Close()
+		t.Fatal(err)
+	}
+	slave.Close()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	waited := false
+	defer func() {
+		if !waited {
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+	}()
+
+	chunks := make(chan string, 64)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := master.Read(buf)
+			if n > 0 {
+				chunks <- string(buf[:n])
+			}
+			if err != nil {
+				close(chunks)
+				return
+			}
+		}
+	}()
+	var seen strings.Builder
+	waitForTuiText(t, chunks, &seen, "work/worker")
+	if _, err := master.WriteString("y"); err != nil {
+		t.Fatalf("send y: %v", err)
+	}
+	b64 := base64.StdEncoding.EncodeToString([]byte("recado://local/worker"))
+	waitForTuiText(t, chunks, &seen, "\x1b]52;c;"+b64+"\x07")
+	if _, err := master.WriteString("q"); err != nil {
+		t.Fatalf("send q: %v", err)
+	}
+	select {
+	case err := <-exited:
+		waited = true
+		if err != nil {
+			t.Fatalf("tui exited with %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("tui did not exit after q")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("SSH copy ran wl-copy: %v", err)
 	}
 }
 
