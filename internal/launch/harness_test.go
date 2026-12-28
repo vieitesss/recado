@@ -1035,14 +1035,94 @@ const systemdRunStub = `#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$FIXTURE_DIR/systemd-run.log"
 if [ -f "$FIXTURE_DIR/systemd-run-fail" ]; then exit 1; fi
+old=0
+if [ -f "$FIXTURE_DIR/systemd-run-no-expand-option" ]; then old=1; fi
+for arg in "$@"; do
+    if [ "$arg" = "--help" ]; then
+        printf '%s\n' "systemd-run [OPTIONS...] COMMAND [ARGS...]"
+        if [ "$old" = 0 ]; then
+            printf '%s\n' "     --expand-environment=BOOL    Control expansion of environment variables"
+        fi
+        exit 0
+    fi
+done
+expand=1
+if [ "$old" = 1 ]; then expand=0; fi
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --user|--scope|--quiet|--collect|--slice=*|--property=OOMPolicy=continue) shift ;;
+        --expand-environment=no)
+            if [ "$old" = 1 ]; then
+                printf '%s\n' "systemd-run: unrecognized option '$1'" >&2
+                exit 1
+            fi
+            expand=0
+            shift ;;
         --) shift; break ;;
         *) printf '%s\n' "systemd-run: unrecognized option '$1'" >&2; exit 1 ;;
     esac
 done
 [ "$#" -gt 0 ] || exit 2
+if [ "$expand" = 0 ]; then
+    exec "$@"
+fi
+expand_arg() {
+    _s=$1
+    REPLY=
+    while [ -n "$_s" ]; do
+        case "$_s" in
+            '$$'*)
+                REPLY="${REPLY}\$"
+                _s=${_s#'$$'}
+                ;;
+            '${'*'}'*)
+                _rest=${_s#'${'}
+                _name=${_rest%%'}'*}
+                _tail=${_rest#*'}'}
+                case "$_name" in
+                    ''|[0-9]*|*[!A-Za-z0-9_]*)
+                        REPLY="${REPLY}\${${_name}}"
+                        ;;
+                    *)
+                        eval "_val=\${$_name-}"
+                        REPLY="${REPLY}${_val}"
+                        ;;
+                esac
+                _s=$_tail
+                ;;
+            *)
+                _c=${_s%"${_s#?}"}
+                REPLY="${REPLY}${_c}"
+                _s=${_s#?}
+                ;;
+        esac
+    done
+}
+quote_arg() {
+    _s=$1
+    _q="'"
+    while [ -n "$_s" ]; do
+        _c=${_s%"${_s#?}"}
+        if [ "$_c" = "'" ]; then
+            _q="${_q}'\\''"
+        else
+            _q="${_q}${_c}"
+        fi
+        _s=${_s#?}
+    done
+    QUOTED="${_q}'"
+}
+cmd=
+n=$#
+i=1
+while [ "$i" -le "$n" ]; do
+    eval "_arg=\${$i}"
+    expand_arg "$_arg"
+    quote_arg "$REPLY"
+    cmd="$cmd $QUOTED"
+    i=$((i + 1))
+done
+eval "set -- $cmd"
 exec "$@"
 `
 

@@ -90,14 +90,14 @@ func newChildScriptCase(t *testing.T, systemdRun, systemctl string) childScriptC
 	return c
 }
 
-func (c childScriptCase) run(t *testing.T, shellPath, name, outName string) (string, string, string, string, string) {
+func (c childScriptCase) run(t *testing.T, shellPath, name, outName, brief string) (string, string, string, string, string) {
 	t.Helper()
 	out := filepath.Join(c.root, outName)
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", out, err)
 	}
 	prompt := filepath.Join(c.root, name+fmt.Sprintf("-%s-prompt", outName))
-	if err := os.WriteFile(prompt, []byte("brief\n"), 0o600); err != nil {
+	if err := os.WriteFile(prompt, []byte(brief), 0o600); err != nil {
 		t.Fatalf("write prompt: %v", err)
 	}
 	cmd := exec.Command(shellPath, "-lc", launch.ChildScript, name, prompt, "recado://local/manager", c.agent)
@@ -149,7 +149,7 @@ func TestChildScriptRunsInSharedMemorySlice(t *testing.T) {
 				{"subagent-adhoc-def456", "out-two"},
 			}
 			for _, run := range runs {
-				stderr, prompt, keep, addr, tmpdir := c.run(t, sh.path, run.name, run.out)
+				stderr, prompt, keep, addr, tmpdir := c.run(t, sh.path, run.name, run.out, "brief\n")
 				if stderr != "" {
 					t.Fatalf("%s: unexpected stderr:\n%s", run.name, stderr)
 				}
@@ -209,6 +209,61 @@ func TestChildScriptRunsInSharedMemorySlice(t *testing.T) {
 	}
 }
 
+func TestChildScriptPreservesBrief(t *testing.T) {
+	const (
+		name  = "subagent-build-br0001"
+		brief = "line one: ${HOME} $HOME $$ `id`\nline two"
+	)
+	tests := []struct {
+		name  string
+		flags []string
+		old   bool
+	}{
+		{"expanding systemd-run", nil, false},
+		{"systemd without expand option", []string{"systemd-run-no-expand-option"}, true},
+	}
+	for _, sh := range childScriptShells(t) {
+		t.Run(sh.name, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					c := newChildScriptCase(t, systemdRunStub, systemctlStub)
+					for _, flag := range tc.flags {
+						writeAttachment(t, c.root, flag, "")
+					}
+					stderr, prompt, keep, addr, _ := c.run(t, sh.path, name, "out", brief)
+					if stderr != "" {
+						t.Fatalf("unexpected stderr:\n%s", stderr)
+					}
+					if prompt != brief {
+						t.Fatalf("brief changed:\n got %q\nwant %q", prompt, brief)
+					}
+					if keep != "kept" || addr != name {
+						t.Fatalf("keep=%q addr=%q", keep, addr)
+					}
+					runLog := readFileString(t, filepath.Join(c.root, "systemd-run.log"))
+					scopeLine := ""
+					for _, line := range nonEmptyLines(runLog) {
+						if strings.Contains(line, "--property=OOMPolicy=continue") && strings.Contains(line, c.agent) {
+							scopeLine = line
+							break
+						}
+					}
+					if scopeLine == "" {
+						t.Fatalf("agent did not run in a capped scope; log:\n%s", runLog)
+					}
+					has := strings.Contains(scopeLine, "--expand-environment=no")
+					if tc.old && has {
+						t.Fatalf("passed --expand-environment=no to systemd-run without it: %s", scopeLine)
+					}
+					if !tc.old && !has {
+						t.Fatalf("scope missing --expand-environment=no: %s", scopeLine)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestChildScriptDoesNotNameScope(t *testing.T) {
 	const name = "subagent-build-abc123"
 	existingScope := `#!/bin/sh
@@ -222,7 +277,8 @@ for arg in "$@"; do
 done
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --user|--scope|--quiet|--collect|--slice=*|--property=OOMPolicy=continue) shift ;;
+        --user|--scope|--quiet|--collect|--slice=*|--property=OOMPolicy=continue|--expand-environment=no) shift ;;
+        --help) printf '%s\n' "--expand-environment=BOOL"; exit 0 ;;
         --) shift; break ;;
         *) printf '%s\n' "systemd-run: unrecognized option '$1'" >&2; exit 1 ;;
     esac
@@ -233,7 +289,7 @@ exec "$@"
 	for _, sh := range childScriptShells(t) {
 		t.Run(sh.name, func(t *testing.T) {
 			c := newChildScriptCase(t, existingScope, systemctlStub)
-			stderr, prompt, keep, addr, _ := c.run(t, sh.path, name, "out")
+			stderr, prompt, keep, addr, _ := c.run(t, sh.path, name, "out", "brief\n")
 			if stderr != "" {
 				t.Fatalf("unexpected stderr:\n%s", stderr)
 			}
@@ -302,7 +358,7 @@ exec "$@"
 					t.Parallel()
 					c := newChildScriptCase(t, tc.systemdRun, tc.systemctl)
 					start := time.Now()
-					stderr, prompt, keep, addr, _ := c.run(t, sh.path, name, "out")
+					stderr, prompt, keep, addr, _ := c.run(t, sh.path, name, "out", "brief\n")
 					elapsed := time.Since(start)
 					if elapsed >= 12*time.Second {
 						t.Fatalf("childScript took %s with a manager that never answers, want under 12s", elapsed)
@@ -351,7 +407,7 @@ func TestChildScriptFallsBackWithoutWorkingSystemd(t *testing.T) {
 						}
 					}
 					const name = "subagent-build-fallback"
-					stderr, prompt, keep, addr, tmpdir := c.run(t, sh.path, name, "out")
+					stderr, prompt, keep, addr, tmpdir := c.run(t, sh.path, name, "out", "brief\n")
 					if prompt != "brief" || keep != "kept" || addr != name {
 						t.Fatalf("fallback agent did not run as today: prompt=%q keep=%q addr=%q", prompt, keep, addr)
 					}
