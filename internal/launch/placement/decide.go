@@ -11,7 +11,8 @@ import (
 const (
 	maxLoadPerCore     = 0.75
 	memoryReserveRatio = 0.15
-	subagentBudgetKB   = 1048576
+	kbPerGB            = 1048576
+	subagentBudgetKB   = 3 * kbPerGB
 	maxTempMilliC      = 75000
 	recentLaunchWindow = 2 * time.Minute
 )
@@ -118,11 +119,11 @@ func decide(now time.Time, hosts []hostMeasurement, records []state.Record, open
 			why = append(why, fmt.Sprintf("load %.3f > %.2f", loadPerCore, maxLoadPerCore))
 		}
 		if !memoryOK {
-			leftGB := leftAfterReserveKB / float64(subagentBudgetKB)
+			leftGB := leftAfterReserveKB / float64(kbPerGB)
 			if leftGB < 0 {
 				leftGB = 0
 			}
-			needGB := float64(chargeKB) / float64(subagentBudgetKB)
+			needGB := float64(chargeKB) / float64(kbPerGB)
 			why = append(why, fmt.Sprintf("memory %.1f GB left < %.1f GB needed", leftGB, needGB))
 		}
 		if !tempOK {

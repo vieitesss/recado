@@ -60,6 +60,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 		if err := state.RemoveFile(statePath); err != nil {
 			return err
 		}
+		removeRemoteTemp(ctx, errOut, conn, rec)
 		if info.Tip != "" {
 			fmt.Fprintf(errOut, "[subagent] remote worktree %s on %s is already gone; removed remote branch %s\n", rec.CWD, rec.Host, rec.Name)
 		} else {
@@ -138,6 +139,7 @@ func closeRemote(ctx context.Context, errOut io.Writer, rec state.Record, stateP
 	if err := state.RemoveFile(statePath); err != nil {
 		return err
 	}
+	removeRemoteTemp(ctx, errOut, conn, rec)
 	if deleteBranch {
 		fmt.Fprintf(errOut, "[subagent] removed remote worktree %s and branch %s on %s\n", rec.CWD, rec.Name, rec.Host)
 	} else {
@@ -155,6 +157,15 @@ func removeRemoteFiles(ctx context.Context, errOut io.Writer, conn remote.Conn, 
 	}
 	fmt.Fprintf(errOut, "[subagent] removed copied files %s on %s\n", rec.RemoteFiles, rec.Host)
 	return nil
+}
+
+func removeRemoteTemp(ctx context.Context, errOut io.Writer, conn remote.Conn, rec state.Record) {
+	if rec.Name == "" {
+		return
+	}
+	if err := conn.DeleteTempDir(ctx, rec.Name); err != nil {
+		fmt.Fprintf(errOut, "[subagent] warning: could not delete temp directory on %s: %v\n", rec.Host, err)
+	}
 }
 
 func closeRetryHint(name string, err error) string {

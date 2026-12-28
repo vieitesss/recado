@@ -6,9 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 
+	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -66,19 +66,11 @@ func isOutboxFollow(pid int, root string) bool {
 	if !ok {
 		return false
 	}
-	dir, err := store.DefaultRootFromEnv(func(name string) string { return envValue(env, name) })
+	dir, err := store.DefaultRootFromEnv(func(name string) string {
+		v, _ := harness.LookupEnv(env, name)
+		return v
+	})
 	return err == nil && sameDir(dir, root)
-}
-
-// envValue reads a variable as os.Getenv does: the first occurrence wins.
-func envValue(env []string, name string) string {
-	prefix := name + "="
-	for _, kv := range env {
-		if after, ok := strings.CutPrefix(kv, prefix); ok {
-			return after
-		}
-	}
-	return ""
 }
 
 // sameDir reports whether processDir, from another process's environment,

@@ -30,7 +30,7 @@ type Identity struct {
 func (i Identity) Whoami() (addr.Address, error) {
 	marker := EnvHarness(i.Env)
 	if marker == "" {
-		if _, hasAddr := lookupEnv(i.Env, "RECADO_ADDR"); hasAddr {
+		if _, hasAddr := LookupEnv(i.Env, "RECADO_ADDR"); hasAddr {
 			if id, ok := i.knownCodexThread(); ok {
 				return addr.Local(id), nil
 			}
@@ -144,11 +144,11 @@ func (i Identity) HookAgent(h Harness, fallback string) (string, error) {
 // their own hooks pass launched; every other harness can tell from the pair
 // ADR 0006 says a launcher leaves: RECADO_ADDR with no RECADO_HARNESS.
 func (i Identity) LaunchedBy(launched bool) string {
-	manager, ok := lookupEnv(i.Env, "RECADO_MANAGER")
+	manager, ok := LookupEnv(i.Env, "RECADO_MANAGER")
 	if !ok {
 		return ""
 	}
-	if _, ok := lookupEnv(i.Env, "RECADO_ADDR"); !ok {
+	if _, ok := LookupEnv(i.Env, "RECADO_ADDR"); !ok {
 		return ""
 	}
 	marker := EnvHarness(i.Env)
@@ -188,7 +188,7 @@ func (i Identity) settingsMarker(marker string) bool {
 }
 
 func (i Identity) launcherAddr() (addr.Address, bool, error) {
-	raw, ok := lookupEnv(i.Env, "RECADO_ADDR")
+	raw, ok := LookupEnv(i.Env, "RECADO_ADDR")
 	if !ok {
 		return addr.Address{}, false, nil
 	}
@@ -289,7 +289,7 @@ func (i Identity) knownCodexThread() (string, bool) {
 	if i.KnownAgent == nil {
 		return "", false
 	}
-	thread, ok := lookupEnv(i.Env, codexThreadIDVar)
+	thread, ok := LookupEnv(i.Env, codexThreadIDVar)
 	if !ok {
 		return "", false
 	}
@@ -307,7 +307,7 @@ func (i Identity) knownCodexThread() (string, bool) {
 // it; any non-blank value counts as set even when it names no valid id.
 func (i Identity) hasCodexSessionEnv() bool {
 	for _, name := range (&Codex{}).SessionVars() {
-		if value, ok := lookupEnv(i.Env, name); ok && strings.TrimSpace(value) != "" {
+		if value, ok := LookupEnv(i.Env, name); ok && strings.TrimSpace(value) != "" {
 			return true
 		}
 	}

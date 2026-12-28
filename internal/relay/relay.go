@@ -20,6 +20,8 @@ import (
 	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/harness"
+	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -34,6 +36,28 @@ type Relay struct {
 	StopWait            time.Duration          // limit of Replace's waits; zero means the default
 	SenderCheckInterval time.Duration          // zero means the default
 	saveCursor          func(base string, n int64) error
+}
+
+// New returns a Relay delivering through a Service over st, harnesses and machines.
+func New(st *store.Store, harnesses harness.Set, machines *machine.Registry) Relay {
+	return Relay{Delivery: &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines}}
+}
+
+// Default returns New with the default store, harnesses and machines.
+func Default() (Relay, error) {
+	root, err := store.DefaultRoot()
+	if err != nil {
+		return Relay{}, err
+	}
+	st, err := store.Open(root)
+	if err != nil {
+		return Relay{}, err
+	}
+	machines, err := machine.Default()
+	if err != nil {
+		return Relay{}, err
+	}
+	return New(st, harness.Default(), machines), nil
 }
 
 func (r Relay) now() time.Time {
@@ -62,8 +86,12 @@ func paths(root, machine string) (string, error) {
 
 // Enroll records id as a Sender for machine and starts its Relay if the
 // instance lock is free. The senders lock serializes this with the Relay's
-// final exit check.
+// final exit check; enroll with wait zero blocks until the lock is free.
 func (r Relay) Enroll(machine, id string) error {
+	return r.enroll(machine, id, sendersLockWait)
+}
+
+func (r Relay) enroll(machine, id string, wait time.Duration) error {
 	if !addr.ValidID(id) {
 		return fmt.Errorf("invalid sender %q", id)
 	}
@@ -72,7 +100,7 @@ func (r Relay) Enroll(machine, id string) error {
 		return err
 	}
 	r.thawRelayForEnroll(machine, base)
-	f, err := lockSenders(base + ".senders")
+	f, err := lockSendersWait(base+".senders", wait)
 	if err != nil {
 		return err
 	}
@@ -125,7 +153,7 @@ func (r Relay) EnrollConfigured(id string) {
 		return
 	}
 	for _, m := range machines {
-		_ = r.Enroll(m.Name, id)
+		_ = r.enroll(m.Name, id, 0)
 	}
 }
 
@@ -138,7 +166,7 @@ func (r Relay) EnrollLive(machine string, self addr.Address) {
 	if err != nil || !agent.Live() {
 		return
 	}
-	_ = r.Enroll(machine, agent.ID)
+	_ = r.enroll(machine, agent.ID, 0)
 }
 
 func (r Relay) startRelay(machine string) error {
