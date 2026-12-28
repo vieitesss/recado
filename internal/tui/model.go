@@ -142,6 +142,7 @@ type jumpDoneMsg struct {
 }
 
 type copyDoneMsg struct {
+	gen uint64
 	err error
 }
 
@@ -210,6 +211,7 @@ type Model struct {
 	jumpRunning    bool
 	copy           Copy
 	upstream       Upstream
+	copyGen        uint64
 	notice         string
 
 	width, height int
@@ -371,6 +373,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = ""
 			m.clamp()
 		}
+		m.copyGen++
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
@@ -425,7 +428,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case copyDoneMsg:
-		if msg.err != nil {
+		if msg.err != nil && msg.gen == m.copyGen {
 			m.setNotice(printable(msg.err.Error()))
 		}
 		return m, nil
@@ -643,10 +646,12 @@ func (m *Model) copyKey(upstream bool) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.setNotice("Copied " + address)
+	m.copyGen++
 	if wait == nil {
 		return m, nil
 	}
-	return m, func() tea.Msg { return copyDoneMsg{err: wait()} }
+	gen := m.copyGen
+	return m, func() tea.Msg { return copyDoneMsg{gen: gen, err: wait()} }
 }
 
 func (m *Model) jumpTarget() (string, string) {
