@@ -73,6 +73,7 @@ tm() { env -u TMUX tmux -L "$(basename "$RV")" -f /dev/null "$@"; }
 cleanenv() { # SIDE: sets e to the clean environment every recado and Pi runs in
 	e=(env -i "HOME=$RV/$1" "PATH=$RV/bin:/usr/bin:/bin" SHELL=/bin/sh LANG=C.UTF-8 \
 		TERM=xterm-256color PI_OFFLINE=1)
+	if [ -n "${WAYLAND_DISPLAY:-}" ]; then e+=("WAYLAND_DISPLAY=$WAYLAND_DISPLAY"); fi
 }
 owned() { # processes running this run's own binary, by its unique path
 	ps -axo pid=,args= | awk -v b="$RV/bin/recado" '$2 == b {print $1}'
