@@ -97,16 +97,27 @@ func Wanted(st *store.Store, machines *machine.Registry) (string, bool, error) {
 	if len(peers) == 0 {
 		return "", false, nil
 	}
-	agents, _, err := st.List(nil)
+	live, err := liveAgent(st)
 	if err != nil {
 		return "", false, err
 	}
+	return listen, live, nil
+}
+
+func liveAgent(st *store.Store) (bool, error) {
+	if st == nil {
+		return false, nil
+	}
+	agents, _, err := st.List(nil)
+	if err != nil {
+		return false, err
+	}
 	for _, agent := range agents {
 		if agent.Live() {
-			return listen, true, nil
+			return true, nil
 		}
 	}
-	return listen, false, nil
+	return false, nil
 }
 
 // Start launches the hidden listener command detached from this process.
@@ -121,18 +132,61 @@ func (l Listener) start() error {
 	return Start(l.Delivery.Store.Root())
 }
 
+// EnsureRunning starts the listener when it is wanted, or when the machines
+// cannot be read but a local agent is live, and no listener already holds the
+// instance lock. A listener left paused by an interrupted replacement is
+// resumed first.
+func (l Listener) EnsureRunning() error {
+	_, ok, err := Wanted(l.Delivery.Store, l.Delivery.Machines)
+	if err == nil && !ok {
+		return nil
+	}
+	if err != nil {
+		live, liveErr := liveAgent(l.Delivery.Store)
+		if liveErr == nil && !live {
+			return nil
+		}
+	}
+	l.instanceFor().ThawFromRecord()
+	held, err := l.lockHeld()
+	if err != nil {
+		return err
+	}
+	if held {
+		return nil
+	}
+	return l.start()
+}
+
+func (l Listener) lockHeld() (bool, error) {
+	if _, err := os.Stat(l.dir()); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return lifecycle.LockHeld(l.lockPath())
+}
+
 // Run holds the instance lock, opens the configured listen address while the
 // [self] listen is set, a Peer is pinned and a local agent is live, and ends
 // when that stops being true. SIGTERM finishes the request being stored first.
-func (l Listener) Run(ctx context.Context) error {
-	if _, ok, err := Wanted(l.Delivery.Store, l.Delivery.Machines); err != nil {
-		return err
-	} else if !ok {
+func (l Listener) Run(ctx context.Context) (err error) {
+	if _, ok, wantErr := Wanted(l.Delivery.Store, l.Delivery.Machines); wantErr == nil && !ok {
 		return nil
+	} else if wantErr != nil {
+		if live, liveErr := liveAgent(l.Delivery.Store); liveErr == nil && !live {
+			return nil
+		}
 	}
 	if err := os.MkdirAll(l.dir(), store.DirMode); err != nil {
 		return err
 	}
+	log := openLog(l.logPath(), l.now)
+	defer func() {
+		if err != nil {
+			log.line("error: %v", err)
+		}
+	}()
 	lock, err := lifecycle.Lock(l.lockPath())
 	if err != nil {
 		return err
@@ -145,18 +199,13 @@ func (l Listener) Run(ctx context.Context) error {
 	if err := lifecycle.WriteRecord(lock); err != nil {
 		return err
 	}
-	log := openLog(l.logPath(), l.now)
-	key, err := peer.Load(l.Delivery.Machines.Path)
-	if err != nil {
-		return err
-	}
 	server := &peer.Server{
 		Service:  l.Delivery,
 		Machines: l.Delivery.Machines,
-		Key:      key,
 		Log:      log,
 	}
-	busy := &busyHandler{next: server, path: l.busyPath()}
+	busy := &busyTracker{path: l.busyPath()}
+	server.BeforeStore = busy.acquire
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stopSignals()
 
@@ -166,56 +215,69 @@ func (l Listener) Run(ctx context.Context) error {
 			stopServing(current, shutdownWait)
 			return nil
 		}
-		listen, ok, err := Wanted(l.Delivery.Store, l.Delivery.Machines)
-		if err != nil {
-			stopServing(current, shutdownWait)
-			return err
+		listen, ok, readErr := Wanted(l.Delivery.Store, l.Delivery.Machines)
+		if readErr == nil && ok && server.Key == nil {
+			key, keyErr := peer.Load(l.Delivery.Machines.Path)
+			if keyErr != nil {
+				readErr = keyErr
+			} else {
+				server.Key = key
+			}
 		}
-		if !ok {
-			stopServing(current, shutdownWait)
-			current = nil
-			// Let go of the lock before looking again: an agent that starts
-			// while this process exits sees a free lock and starts a new one,
-			// or is seen here and this process keeps running.
-			store.Unlock(lock)
-			lock = nil
-			if _, still, err := Wanted(l.Delivery.Store, l.Delivery.Machines); err != nil {
-				return err
-			} else if !still {
+		if readErr != nil {
+			log.readFailure(readErr)
+			if live, liveErr := liveAgent(l.Delivery.Store); liveErr == nil && !live {
+				stopServing(current, shutdownWait)
 				return nil
 			}
-			f, err := lifecycle.TryLock(l.lockPath())
-			if err != nil {
-				return err
+		} else {
+			log.readable()
+			if !ok {
+				stopServing(current, shutdownWait)
+				current = nil
+				// Let go of the lock before looking again: an agent that starts
+				// while this process exits sees a free lock and starts a new one,
+				// or is seen here and this process keeps running.
+				store.Unlock(lock)
+				lock = nil
+				_, still, reErr := Wanted(l.Delivery.Store, l.Delivery.Machines)
+				if reErr != nil {
+					log.readFailure(reErr)
+				} else if !still {
+					return nil
+				}
+				f, lockErr := lifecycle.TryLock(l.lockPath())
+				if lockErr != nil {
+					return lockErr
+				}
+				if f == nil {
+					return nil // another listener took its place
+				}
+				lock = f
+				if err := lifecycle.WriteRecord(lock); err != nil {
+					return err
+				}
+				continue
 			}
-			if f == nil {
-				return nil // another listener took its place
+			if current != nil && current.addr != listen {
+				stopServing(current, shutdownWait)
+				current = nil
 			}
-			lock = f
-			if err := lifecycle.WriteRecord(lock); err != nil {
-				return err
-			}
-			continue
-		}
-		if current != nil && current.addr != listen {
-			stopServing(current, shutdownWait)
-			current = nil
-		}
-		if current == nil {
-			ln, err := net.Listen("tcp", listen)
-			if err != nil {
-				log.bindFailure(listen, err)
-			} else {
-				srv := server.HTTPServer()
-				srv.Handler = busy
-				srv.ErrorLog = stdlog.New(io.Discard, "", 0)
-				s := &serving{addr: listen, srv: srv, done: make(chan struct{})}
-				go func() {
-					s.err = srv.ServeTLS(ln, "", "")
-					close(s.done)
-				}()
-				log.listening(listen)
-				current = s
+			if current == nil {
+				ln, listenErr := net.Listen("tcp", listen)
+				if listenErr != nil {
+					log.bindFailure(listen, listenErr)
+				} else {
+					srv := server.HTTPServer()
+					srv.ErrorLog = stdlog.New(io.Discard, "", 0)
+					s := &serving{addr: listen, srv: srv, done: make(chan struct{})}
+					go func() {
+						s.err = srv.ServeTLS(ln, "", "")
+						close(s.done)
+					}()
+					log.listening(listen)
+					current = s
+				}
 			}
 		}
 		var done <-chan struct{}
@@ -265,26 +327,39 @@ func stopServing(s *serving, wait time.Duration) {
 	<-s.done
 }
 
-// busyHandler serializes storing requests and holds the busy lock while one
-// runs, so replacement can tell an in-progress request from an idle process.
-type busyHandler struct {
-	next http.Handler
-	path string
-	mu   sync.Mutex
+// busyTracker holds the busy lock while any request is storing or delivering,
+// so replacement can tell an in-progress request from an idle process. Several
+// requests share one lock through a count, so they proceed side by side.
+type busyTracker struct {
+	path  string
+	mu    sync.Mutex
+	count int
+	lock  *os.File
 }
 
-func (h *busyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	f, err := store.LockFile(h.path, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
-	if err != nil {
-		http.Error(w, "peer listener busy", http.StatusServiceUnavailable)
-		return
+func (b *busyTracker) acquire() (func(), error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.count == 0 {
+		f, err := store.LockFile(b.path, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+		if err != nil {
+			return nil, err
+		}
+		b.lock = f
 	}
-	defer store.Unlock(f)
-	h.next.ServeHTTP(w, r)
-	// Flush the stored answer before letting replacement kill this process.
-	_ = http.NewResponseController(w).Flush()
+	b.count++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.count--
+			if b.count == 0 {
+				store.Unlock(b.lock)
+				b.lock = nil
+			}
+		})
+	}, nil
 }
 
 // Replace stops a running listener in this state directory and starts one from

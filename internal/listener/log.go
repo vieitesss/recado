@@ -26,6 +26,7 @@ type logFile struct {
 
 	mu      sync.Mutex
 	failKey string
+	readKey string
 }
 
 // openLog creates the log at path, or brings one already there within the
@@ -64,6 +65,33 @@ func (l *logFile) listening(addr string) {
 	defer l.mu.Unlock()
 	l.failKey = ""
 	l.append(l.timestamp() + ": listening on " + addr + "\n")
+}
+
+// readFailure logs a failed read of machines.toml or the registry once until
+// a later read succeeds.
+func (l *logFile) readFailure(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := err.Error()
+	if key == l.readKey {
+		return
+	}
+	if l.append(l.timestamp() + ": cannot read machines: " + key + "\n") {
+		l.readKey = key
+	}
+}
+
+// readable logs that machines.toml and the registry can be read again, once
+// per failure streak.
+func (l *logFile) readable() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.readKey == "" {
+		return
+	}
+	if l.append(l.timestamp() + ": can read machines again\n") {
+		l.readKey = ""
+	}
 }
 
 // Write logs a line from the Peer server. It never writes a message body or a
