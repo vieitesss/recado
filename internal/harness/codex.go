@@ -48,9 +48,9 @@ func (c *Codex) Name() string { return "codex" }
 // sees one belongs to a Codex started from another Codex command, whose
 // variable names the outer Codex.
 func (c *Codex) SessionID(env []string) (string, bool) {
-	threadID, ok := lookupEnv(env, codexThreadIDVar)
+	threadID, ok := LookupEnv(env, codexThreadIDVar)
 	if !ok {
-		threadID, ok = lookupEnv(env, codexSessionIDVar)
+		threadID, ok = LookupEnv(env, codexSessionIDVar)
 	}
 	if !ok {
 		return "", false
@@ -264,7 +264,7 @@ func (c *Codex) homeDir() (string, error) {
 	if c.Home != "" {
 		return c.Home, nil
 	}
-	if dir, ok := lookupEnv(os.Environ(), "CODEX_HOME"); ok {
+	if dir, ok := LookupEnv(os.Environ(), "CODEX_HOME"); ok {
 		return dir, nil
 	}
 	home, err := os.UserHomeDir()

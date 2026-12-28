@@ -20,7 +20,9 @@ func (a *app) newRelayCmd() *cobra.Command {
 }
 
 func (a *app) relayFor(svc *deliver.Service) relay.Relay {
-	return relay.Relay{Delivery: svc, Start: a.startRelay, Now: a.now, StopWait: a.stopWait, Hostname: a.hostname}
+	r := relay.New(svc.Store, svc.Harnesses, svc.Machines)
+	r.Start, r.Now, r.StopWait, r.Hostname = a.startRelay, a.now, a.stopWait, a.hostname
+	return r
 }
 
 // replaceRelays moves every running Relay to this binary. It only warns: a

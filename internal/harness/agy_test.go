@@ -253,6 +253,36 @@ func TestAgyStartRecordsCWDAndPIDAndIgnoresInheritedEndpoint(t *testing.T) {
 	}
 }
 
+func TestAgyStartRecordsModelName(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		model string
+		want  string
+	}{
+		{"auto is kept", `,"modelName":"auto"`, "auto"},
+		{"no model keeps it empty", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := `{"conversationId":"1208f8ee-309e-4f0b-bf0c-6a0aa1262060","cwd":"/tmp/my-project"` + tc.model + `}`
+			plan, err := (&Agy{}).PrepareHook(HookRequest{
+				Event: "session-start",
+				Input: strings.NewReader(input),
+				Store: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			agent := store.Agent{ID: "1208f8ee", Harness: "agy"}
+			if err := plan.Configure(&agent); err != nil {
+				t.Fatal(err)
+			}
+			if agent.Model != tc.want {
+				t.Errorf("model = %q, want %q", agent.Model, tc.want)
+			}
+		})
+	}
+}
+
 func TestAgyPushInvokesAgentAPIWithRecipientEnv(t *testing.T) {
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "call.log")

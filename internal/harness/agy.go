@@ -32,7 +32,8 @@ type Agy struct {
 	// Home is where the user's .gemini lives; empty means the real home.
 	Home string
 	// AgentAPI overrides the agentapi executable (tests).
-	AgentAPI string
+	AgentAPI  string
+	hookModel string
 }
 
 func (a *Agy) Name() string { return "agy" }
@@ -40,7 +41,7 @@ func (a *Agy) Name() string { return "agy" }
 // SessionID reports the agent id from the conversation id Antigravity exports
 // to every shell command and hook it spawns, so no session env file is needed.
 func (a *Agy) SessionID(env []string) (string, bool) {
-	convID, ok := lookupEnv(env, "ANTIGRAVITY_CONVERSATION_ID")
+	convID, ok := LookupEnv(env, "ANTIGRAVITY_CONVERSATION_ID")
 	if !ok {
 		return "", false
 	}
@@ -63,7 +64,7 @@ func (a *Agy) SessionVars() []string {
 // Both ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are required: without
 // a token, agentapi always fails with "missing CSRF token".
 func (a *Agy) SessionEndpoint(env []string) (endpoint, token string, ok bool) {
-	lsAddr, ok := lookupEnv(env, "ANTIGRAVITY_LS_ADDRESS")
+	lsAddr, ok := LookupEnv(env, "ANTIGRAVITY_LS_ADDRESS")
 	if !ok {
 		return "", "", false
 	}
@@ -71,7 +72,7 @@ func (a *Agy) SessionEndpoint(env []string) (endpoint, token string, ok bool) {
 	if lsAddr == "" {
 		return "", "", false
 	}
-	token, ok = lookupEnv(env, "ANTIGRAVITY_CSRF_TOKEN")
+	token, ok = LookupEnv(env, "ANTIGRAVITY_CSRF_TOKEN")
 	if !ok {
 		return "", "", false
 	}
@@ -79,7 +80,7 @@ func (a *Agy) SessionEndpoint(env []string) (endpoint, token string, ok bool) {
 	if token == "" {
 		return "", "", false
 	}
-	convID, ok := lookupEnv(env, "ANTIGRAVITY_CONVERSATION_ID")
+	convID, ok := LookupEnv(env, "ANTIGRAVITY_CONVERSATION_ID")
 	if !ok {
 		return "", "", false
 	}
@@ -143,7 +144,12 @@ type agyHookInput struct {
 	ConversationID    string `json:"conversationId"`
 	CWD               string `json:"cwd"`
 	TerminationReason string `json:"terminationReason"`
+	ModelName         string `json:"modelName"`
 }
+
+// HookModel returns the modelName from the last PrepareHook input so runHook
+// can record a switch on the turn hooks Antigravity sends next.
+func (a *Agy) HookModel() string { return a.hookModel }
 
 // PrepareHook owns Antigravity's camelCase hook input, session configuration,
 // delivery policy and JSON stdout contract (every Antigravity hook must print a
@@ -155,6 +161,7 @@ func (a *Agy) PrepareHook(req HookRequest) (HookPlan, error) {
 	}
 	var in agyHookInput
 	_ = json.Unmarshal(input, &in)
+	a.hookModel = strings.TrimSpace(in.ModelName)
 
 	pid := agyPID()
 	plan := HookPlan{
@@ -192,6 +199,9 @@ func (a *Agy) start(agent *store.Agent, in agyHookInput, pid int) error {
 	if in.CWD != "" {
 		agent.CWD = in.CWD
 		agent.Name = store.DeriveName(in.CWD)
+	}
+	if in.ModelName != "" {
+		agent.Model = in.ModelName
 	}
 	if pid > 0 {
 		agent.PID = pid

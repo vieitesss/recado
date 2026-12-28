@@ -583,7 +583,8 @@ func (s *Store) moveQueued(id string, state MessageState) error {
 }
 
 // MarkRead records read for the named queued messages: a Stop response handed
-// them to the continuation turn. Other queued messages are left alone.
+// them to the continuation turn, or the harness reported taking them into a
+// run. Other queued messages are left alone.
 func (s *Store) MarkRead(id string, msgIDs []string) error {
 	if len(msgIDs) == 0 {
 		return nil

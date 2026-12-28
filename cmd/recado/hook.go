@@ -23,6 +23,8 @@ func (a *app) newHookCmd() *cobra.Command {
 session-start registers the agent and drains its mailbox, recording the
 --endpoint the harness accepts pushed messages on; turn-start records busy and
 marks messages delivered this turn read; turn-end records idle and drains.
+message-read records one queued message read when the harness reports taking
+it into a run, naming it with --message.
 Drain output is what recado could not hand over itself: the shim delivers
 those messages as user turns.
 
@@ -55,6 +57,7 @@ turn, because a turn-end hook runs inside the turn it would push into.`,
 	cmd.Flags().BoolVar(&options.Store, "store", false, "keep what this event cannot hand over for the next turn end (session-start)")
 	cmd.Flags().BoolVar(&options.Hold, "hold", false, "return the waiting messages as the stop decision instead of pushing (turn-end)")
 	cmd.Flags().StringVar(&options.Model, "model", "", "model the harness is running (shims that report it)")
+	cmd.Flags().StringVar(&options.MessageID, "message", "", "the queued message this event read (message-read)")
 	cmd.Flags().BoolVar(&options.Launched, "launched", false, "this session was started by a launcher (shims that overwrite the launcher pair)")
 	cmd.Flags().StringVar(&options.CWD, "cwd", "", "the session's directory (session-start)")
 	cmd.Flags().BoolVar(&options.Moved, "moved", false, "the session moved and goes on in another directory (session-start)")
@@ -108,6 +111,11 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 	}
 	if err != nil {
 		return err
+	}
+	if plan.Event != "session-start" && plan.Event != "session-end" {
+		if err := recordHookModel(svc, h, id, hookModel(h, req), plan.Process); err != nil {
+			return err
+		}
 	}
 	if plan.Event == "session-start" {
 		a.relayFor(svc).EnrollConfigured(id)

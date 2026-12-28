@@ -149,3 +149,13 @@ is yours, start one background guard and end your turn:
 ```sh
 until recado subagent place >/dev/null; do sleep 30; done
 ```
+
+Placement budgets 3 GB per Subagent: a new launch needs 3 GB, and each open
+Subagent charges 3 GB minus its measured block RSS, after a 15% memory reserve.
+On a Linux Machine with a working systemd user manager, all Subagents run in
+one shared user slice capped at 60% of RAM and 2 GB of swap
+(`OOMPolicy=continue`); when `systemd-run`, its user manager, or `timeout` is
+absent or fails, or a manager step takes over 5 seconds, the launch still runs
+without the cap and prints one warning on stderr. Each Subagent gets `TMPDIR`
+at `~/.cache/recado/tmp/<suffix>` on its Machine, where `<suffix>` is the 6
+characters ending its name; `recado subagent close` deletes it.

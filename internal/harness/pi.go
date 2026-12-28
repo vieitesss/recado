@@ -101,7 +101,7 @@ func (p *Pi) shim() (skill.File, error) {
 //go:embed pi-extension.ts
 var piExtension string
 
-const shimVersion = "9"
+const shimVersion = "11"
 
 // Extension is the file `recado skill setup` installs into Pi, version-stamped
 // on its first line.

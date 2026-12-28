@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -80,6 +81,114 @@ func wrapSSH(t *testing.T, rf *remoteFixture, body string) {
 		t.Fatalf("rename ssh stub: %v", err)
 	}
 	writeExe(t, path, "#!/bin/sh\nset -eu\n"+body+"\nexec \""+orig+"\" \"$@\"\n")
+}
+
+func (rf *remoteFixture) startLaunchProcess(t *testing.T, stdin string) (*exec.Cmd, <-chan runResult) {
+	t.Helper()
+	done := make(chan runResult, 1)
+	cmd := exec.Command(binaryPath, "subagent", "launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	cmd.Dir = rf.workRepo
+	cmd.Env = rf.buildEnv()
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start launch: %v", err)
+	}
+	go func() {
+		err := cmd.Wait()
+		code := 0
+		if err != nil {
+			if exitErr, ok := err.(*exec.ExitError); ok {
+				code = exitErr.ExitCode()
+			} else {
+				code = -1
+			}
+		}
+		done <- runResult{stdout: outBuf.String(), stderr: errBuf.String(), code: code}
+	}()
+	return cmd, done
+}
+
+func (rf *remoteFixture) startLaunch(t *testing.T, stdin string) <-chan runResult {
+	t.Helper()
+	_, done := rf.startLaunchProcess(t, stdin)
+	return done
+}
+
+// killLaunchDuringInit starts a launch whose remote git init blocks just after
+// entering, then kills the launch process group so it leaves the same state as
+// a launch interrupted during initialization. It restores the remote git stub.
+func (rf *remoteFixture) killLaunchDuringInit(t *testing.T) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("lookpath git: %v", err)
+	}
+	started := filepath.Join(rf.root, "init-started")
+	gate := filepath.Join(rf.root, "init-gate")
+	releaseGate := newFIFOGate(t, gate)
+	t.Cleanup(releaseGate)
+	sshPIDFile := filepath.Join(rf.root, "init-ssh.pid")
+	sshPath := filepath.Join(rf.binDir, "ssh")
+	sshOrig := sshPath + ".kill-orig"
+	if err := os.Rename(sshPath, sshOrig); err != nil {
+		t.Fatalf("rename ssh stub: %v", err)
+	}
+	writeExe(t, sshPath, fmt.Sprintf("#!/bin/sh\nset -eu\nprintf '%%s\\n' $$ > %q\nexec %q \"$@\"\n", sshPIDFile, sshOrig))
+	defer func() {
+		_ = os.Remove(sshPath)
+		_ = os.Rename(sshOrig, sshPath)
+	}()
+	gitPath := filepath.Join(rf.remoteBinDir, "git")
+	writeExe(t, gitPath, fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "${1:-}" = "init" ]; then
+    : > %q
+    read _ < %q || true
+fi
+exec %q "$@"
+`, started, gate, realGit))
+	defer func() { _ = os.Remove(gitPath) }()
+
+	cmd, done := rf.startLaunchProcess(t, "Killed launch.\n")
+	waitForFile(t, started)
+	sshPID, err := strconv.Atoi(strings.TrimSpace(readFileString(t, sshPIDFile)))
+	if err != nil {
+		t.Fatalf("parse ssh pid: %v", err)
+	}
+	for _, pid := range []int{cmd.Process.Pid, sshPID} {
+		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
+			t.Fatalf("kill process group %d: %v", pid, err)
+		}
+	}
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("killed launch did not exit")
+	}
+}
+
+func assertNoInitMarkers(t *testing.T, root string) {
+	t.Helper()
+	var found []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if strings.HasSuffix(d.Name(), ".recado-init") {
+			found = append(found, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	if len(found) > 0 {
+		t.Fatalf("init markers created: %v", found)
+	}
 }
 
 func (rf *remoteFixture) assertNoBranchesOrWorktrees(t *testing.T) {
@@ -380,6 +489,7 @@ func TestRemoteLaunchInitPushWorktreePromptAndRecord(t *testing.T) {
 	assertContains(t, sshLog, "worktree add")
 	assertContains(t, sshLog, "mise trust")
 	assertContains(t, rf.readLog("mise.log"), "trust")
+	assertNoInitMarkers(t, rf.remoteHome)
 	assertReturnRouteEnrolled(t, rf, "manager")
 	assertNotContains(t, rf.readLog("recado.log"), "Return route open")
 
@@ -531,6 +641,36 @@ func TestRemoteLaunchRefusalsNeverOverwriteOrPush(t *testing.T) {
 
 	t.Run("non-git remote directory", func(t *testing.T) {
 		rf := newRemoteFixture(t)
+		remoteRepo := filepath.Join(rf.remoteHome, "work")
+		if err := os.MkdirAll(remoteRepo, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		sentinel := filepath.Join(remoteRepo, "sentinel")
+		if err := os.WriteFile(sentinel, []byte("keep me\n"), 0o644); err != nil {
+			t.Fatalf("write sentinel: %v", err)
+		}
+		_, stderr, code := rf.runInDir(rf.workRepo, "Do work.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit")
+		}
+		assertContains(t, stderr, "not a git repo")
+		assertContains(t, stderr, "refusing to overwrite")
+		got, _ := os.ReadFile(sentinel)
+		if string(got) != "keep me\n" {
+			t.Fatalf("sentinel was overwritten: %q", got)
+		}
+		assertNotContains(t, rf.readLog("ssh.log"), "git init")
+		assertNotContains(t, rf.readLog("ssh.log"), "git-receive-pack")
+		if rf.readLog("rex.log") != "" {
+			t.Fatalf("rex ran:\n%s", rf.readLog("rex.log"))
+		}
+	})
+
+	t.Run("non-git remote directory inside a parent git repository", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		gitOutput(t, rf.remoteHome, "init", "-q")
+		gitOutput(t, rf.workRepo, "push", "-q", rf.remoteHome, "HEAD:refs/heads/base")
 		remoteRepo := filepath.Join(rf.remoteHome, "work")
 		if err := os.MkdirAll(remoteRepo, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
@@ -731,6 +871,393 @@ esac`, remoteSubagentNameShell, remoteRepo, sentinelCommit, nameFile))
 			t.Fatalf("existing branch %s modified: got %s, want %s", branch, gotCommit, sentinelCommit)
 		}
 	})
+}
+
+func TestRemoteLaunchAcceptsBareRemoteRepo(t *testing.T) {
+	rf := newRemoteFixture(t)
+	remoteRepo := filepath.Join(rf.remoteHome, "work")
+	gitOutput(t, rf.remoteHome, "init", "-q", "--bare", remoteRepo)
+	gitOutput(t, rf.workRepo, "push", "-q", remoteRepo, "HEAD:refs/heads/base")
+
+	_, stderr, code := rf.runInDir(rf.workRepo, "Do work.\n",
+		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	if code != 0 {
+		t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+	}
+	assertContains(t, rf.readLog("ssh.log"), "git-receive-pack")
+	assertNoInitMarkers(t, rf.remoteHome)
+}
+
+func TestRemoteLaunchConcurrentRepoInitBothSucceed(t *testing.T) {
+	rf := newRemoteFixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("lookpath git: %v", err)
+	}
+	writeExe(t, filepath.Join(rf.remoteBinDir, "git"), fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "${1:-}" = "init" ]; then
+    printf x >> "$FIXTURE_DIR/init-entered"
+    n=0
+    while [ "$(wc -c < "$FIXTURE_DIR/init-entered")" -lt 2 ] && [ "$n" -lt 200 ]; do
+        sleep 0.01
+        n=$((n + 1))
+    done
+    if ! mkdir "$FIXTURE_DIR/init-winner" 2>/dev/null && mkdir "$FIXTURE_DIR/init-failed-once" 2>/dev/null; then
+        printf 'fatal: cannot copy template: File exists\n' >&2
+        exit 128
+    fi
+fi
+exec %q "$@"
+`, realGit))
+
+	runs := []<-chan runResult{
+		rf.startLaunch(t, "First launch.\n"),
+		rf.startLaunch(t, "Second launch.\n"),
+	}
+	for i, ch := range runs {
+		res := <-ch
+		if res.code != 0 {
+			t.Errorf("launch %d exit = %d, stderr:\n%s", i+1, res.code, res.stderr)
+		}
+	}
+
+	remoteRepo := filepath.Join(rf.remoteHome, "work")
+	if got := gitOutput(t, remoteRepo, "rev-parse", "--git-dir"); got == "" {
+		t.Fatal("remote repo is not a git repository")
+	}
+}
+
+// The repository path can sit inside a parent git repository, for example a
+// dotfiles home. The init check must see the path itself, not the parent.
+func TestRemoteLaunchConcurrentFirstLaunchInsideParentGitRepo(t *testing.T) {
+	rf := newRemoteFixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("lookpath git: %v", err)
+	}
+	gitOutput(t, rf.remoteHome, "init", "-q")
+	gate := filepath.Join(rf.root, "init-gate")
+	releaseGate := newFIFOGate(t, gate)
+	writeExe(t, filepath.Join(rf.remoteBinDir, "git"), fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "${1:-}" = "init" ] && mkdir "$FIXTURE_DIR/init-claimed" 2>/dev/null; then
+    : > "$FIXTURE_DIR/init-waiting"
+    read _ < %q || true
+fi
+exec %q "$@"
+`, gate, realGit))
+
+	first := rf.startLaunch(t, "First launch.\n")
+	waitForFile(t, filepath.Join(rf.root, "init-waiting"))
+	second := rf.startLaunch(t, "Second launch.\n")
+	var secondRes runResult
+	select {
+	case secondRes = <-second:
+	case <-time.After(30 * time.Second):
+		releaseGate()
+		t.Fatal("second launch did not finish")
+	}
+	releaseGate()
+	var firstRes runResult
+	select {
+	case firstRes = <-first:
+	case <-time.After(30 * time.Second):
+		t.Fatal("first launch did not finish")
+	}
+	if secondRes.code != 0 {
+		t.Errorf("second launch exit = %d, stderr:\n%s", secondRes.code, secondRes.stderr)
+	}
+	if firstRes.code != 0 {
+		t.Errorf("first launch exit = %d, stderr:\n%s", firstRes.code, firstRes.stderr)
+	}
+}
+
+// A concurrent launch can inspect the directory while another's git init has
+// created it but has not finished; it must not refuse it as a non-git path.
+func TestRemoteLaunchConcurrentInspectDuringInitDoesNotRefuse(t *testing.T) {
+	rf := newRemoteFixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("lookpath git: %v", err)
+	}
+	gate := filepath.Join(rf.root, "init-gate")
+	releaseGate := newFIFOGate(t, gate)
+	writeExe(t, filepath.Join(rf.remoteBinDir, "git"), fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "${1:-}" = "init" ] && mkdir "$FIXTURE_DIR/init-entered" 2>/dev/null; then
+    mkdir -p "$3/.git/hooks" "$3/.git/objects" "$3/.git/refs/heads"
+    printf '[core]\n' > "$3/.git/config"
+    : > "$FIXTURE_DIR/partial-ready"
+    read _ < %q || true
+fi
+exec %q "$@"
+`, gate, realGit))
+
+	first := rf.startLaunch(t, "First.\n")
+	waitForFile(t, filepath.Join(rf.root, "partial-ready"))
+	second := rf.startLaunch(t, "Second.\n")
+	var secondRes runResult
+	select {
+	case secondRes = <-second:
+	case <-time.After(30 * time.Second):
+		releaseGate()
+		t.Fatal("second launch did not finish")
+	}
+	releaseGate()
+	var firstRes runResult
+	select {
+	case firstRes = <-first:
+	case <-time.After(30 * time.Second):
+		t.Fatal("first launch did not finish")
+	}
+	if secondRes.code != 0 {
+		t.Errorf("second launch exit = %d, stderr:\n%s", secondRes.code, secondRes.stderr)
+	}
+	if firstRes.code != 0 {
+		t.Errorf("first launch exit = %d, stderr:\n%s", firstRes.code, firstRes.stderr)
+	}
+	assertNoInitMarkers(t, rf.remoteHome)
+}
+
+// A failed git init must leave no directory and show git's own error, and a
+// later launch must be able to initialize the path.
+func TestRemoteLaunchFailedInitLeavesNoRepoForRetry(t *testing.T) {
+	rf := newRemoteFixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("lookpath git: %v", err)
+	}
+	gitPath := filepath.Join(rf.remoteBinDir, "git")
+	writeExe(t, gitPath, fmt.Sprintf(`#!/bin/sh
+if [ "${1:-}" = "init" ]; then
+    printf 'xcrun: error: invalid active developer path\n' >&2
+    exit 1
+fi
+exec %q "$@"
+`, realGit))
+
+	remoteRepo := filepath.Join(rf.remoteHome, "work")
+	_, stderr, code := rf.runInDir(rf.workRepo, "First.\n",
+		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	if code == 0 {
+		t.Fatal("launch with failing git init succeeded")
+	}
+	assertContains(t, stderr, "cannot initialize remote repo on rpi")
+	assertContains(t, stderr, "xcrun: error: invalid active developer path")
+	if _, err := os.Stat(remoteRepo); !os.IsNotExist(err) {
+		t.Fatalf("failed init left %s: %v", remoteRepo, err)
+	}
+	assertNoInitMarkers(t, rf.remoteHome)
+
+	writeExe(t, gitPath, fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", realGit))
+	_, stderr, code = rf.runInDir(rf.workRepo, "Retry.\n",
+		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	if code != 0 {
+		t.Fatalf("launch retry exit = %d, stderr:\n%s", code, stderr)
+	}
+	assertNoInitMarkers(t, rf.remoteHome)
+}
+
+// A killed or interrupted git init can leave an empty directory or a partial
+// .git; a later launch must recover both without a marker file.
+func TestRemoteLaunchRecoversKilledInitLeftover(t *testing.T) {
+	t.Run("empty leftover directory", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		remoteRepo := filepath.Join(rf.remoteHome, "work")
+		if err := os.MkdirAll(remoteRepo, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		_, stderr, code := rf.runInDir(rf.workRepo, "Retry.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code != 0 {
+			t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+		}
+		if got := gitOutput(t, remoteRepo, "rev-parse", "--git-dir"); got == "" {
+			t.Fatal("remote repo was not initialized")
+		}
+		assertNoInitMarkers(t, rf.remoteHome)
+	})
+
+	t.Run("half-made .git", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		remoteRepo := filepath.Join(rf.remoteHome, "work")
+		if err := os.MkdirAll(filepath.Join(remoteRepo, ".git", "hooks"), 0o755); err != nil {
+			t.Fatalf("mkdir partial .git: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(remoteRepo, ".git", "objects"), 0o755); err != nil {
+			t.Fatalf("mkdir partial objects: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(remoteRepo, ".git", "refs", "heads"), 0o755); err != nil {
+			t.Fatalf("mkdir partial refs: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(remoteRepo, ".git", "config"), []byte("[core]\n"), 0o644); err != nil {
+			t.Fatalf("write partial config: %v", err)
+		}
+		_, stderr, code := rf.runInDir(rf.workRepo, "Retry.\n",
+			"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+		if code != 0 {
+			t.Fatalf("launch exit = %d, stderr:\n%s", code, stderr)
+		}
+		if got := gitOutput(t, remoteRepo, "rev-parse", "--git-dir"); got == "" {
+			t.Fatal("remote repo was not initialized")
+		}
+		assertNoInitMarkers(t, rf.remoteHome)
+	})
+}
+
+// A killed launch must not leave permission to overwrite a directory the owner
+// later puts at the path.
+func TestRemoteLaunchRefusesOwnerDirectoryAfterKilledInit(t *testing.T) {
+	rf := newRemoteFixture(t)
+	rf.killLaunchDuringInit(t)
+	remoteRepo := filepath.Join(rf.remoteHome, "work")
+	if err := os.MkdirAll(remoteRepo, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	sentinel := filepath.Join(remoteRepo, "notes.txt")
+	if err := os.WriteFile(sentinel, []byte("keep me\n"), 0o644); err != nil {
+		t.Fatalf("write owner file: %v", err)
+	}
+	before := rf.readLog("ssh.log")
+	_, stderr, code := rf.runInDir(rf.workRepo, "Do work.\n",
+		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit, stderr:\n%s", stderr)
+	}
+	assertContains(t, stderr, "not a git repo")
+	assertContains(t, stderr, "refusing to overwrite")
+	got, err := os.ReadFile(sentinel)
+	if err != nil || string(got) != "keep me\n" {
+		t.Fatalf("owner file changed: %q (%v)", got, err)
+	}
+	entries, err := os.ReadDir(remoteRepo)
+	if err != nil {
+		t.Fatalf("read owner dir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "notes.txt" {
+		t.Fatalf("owner directory changed: %v", entries)
+	}
+	appended := strings.TrimPrefix(rf.readLog("ssh.log"), before)
+	assertNotContains(t, appended, "git init")
+	assertNotContains(t, appended, "git-receive-pack")
+	if rf.readLog("rex.log") != "" {
+		t.Fatalf("rex ran:\n%s", rf.readLog("rex.log"))
+	}
+	assertNoInitMarkers(t, rf.remoteHome)
+}
+
+// A killed launch must not leave permission to overwrite a branch the owner
+// later has in a repository at the path.
+func TestRemoteLaunchRefusesExistingBranchAfterKilledInit(t *testing.T) {
+	rf := newRemoteFixture(t)
+	rf.killLaunchDuringInit(t)
+	remoteRepo := filepath.Join(rf.remoteHome, "work")
+	if err := os.MkdirAll(remoteRepo, 0o755); err != nil {
+		t.Fatalf("mkdir remote repo: %v", err)
+	}
+	gitOutput(t, remoteRepo, "init", "-q")
+	gitOutput(t, rf.workRepo, "push", "-q", remoteRepo, "HEAD:refs/heads/base")
+	gitOutput(t, rf.workRepo, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "newer-local")
+	sentinelCommit := gitOutput(t, remoteRepo, "rev-parse", "refs/heads/base")
+
+	nameFile := filepath.Join(rf.root, "subagent.name")
+	wrapSSH(t, rf, fmt.Sprintf(`case "$*" in
+  *branch-exists*)
+    %s
+    git -C %q branch "$name" %q
+    printf '%%s\n' "$name" > %q
+    ;;
+esac`, remoteSubagentNameShell, remoteRepo, sentinelCommit, nameFile))
+
+	before := rf.readLog("ssh.log")
+	_, stderr, code := rf.runInDir(rf.workRepo, "Existing branch.\n",
+		"launch", "--host", "rpi", "--stage", "build", "--item", "widget")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit")
+	}
+	assertContains(t, stderr, "remote branch already exists on rpi")
+	assertContains(t, stderr, "refusing to overwrite")
+	branch := strings.TrimSpace(readFileString(t, nameFile))
+	gotCommit := gitOutput(t, remoteRepo, "rev-parse", "refs/heads/"+branch)
+	if gotCommit != sentinelCommit {
+		t.Fatalf("existing branch %s modified: got %s, want %s", branch, gotCommit, sentinelCommit)
+	}
+	appended := strings.TrimPrefix(rf.readLog("ssh.log"), before)
+	assertNotContains(t, appended, "git-receive-pack")
+	if rf.readLog("rex.log") != "" {
+		t.Fatalf("rex ran:\n%s", rf.readLog("rex.log"))
+	}
+	assertNoInitMarkers(t, rf.remoteHome)
+}
+
+// A launch that inspects after another first launch initialized the repository
+// but before its push sees an empty repository, which has no refs to overwrite.
+func TestRemoteLaunchInspectBetweenInitAndPushSeesEmptyRepoReady(t *testing.T) {
+	rf := newRemoteFixture(t)
+	pushEntered := filepath.Join(rf.root, "push-entered")
+	releasePush := filepath.Join(rf.root, "push-release")
+	wrapSSH(t, rf, fmt.Sprintf(`case "$*" in
+  *git-receive-pack*)
+    printf x >> %q
+    n=0
+    while [ ! -e %q ] && [ "$n" -lt 3000 ]; do
+        sleep 0.01
+        n=$((n + 1))
+    done
+    ;;
+esac`, pushEntered, releasePush))
+
+	first := rf.startLaunch(t, "First.\n")
+	waitForCondition(t, "first push to start", func() bool {
+		b, err := os.ReadFile(pushEntered)
+		return err == nil && len(b) >= 1
+	})
+	second := rf.startLaunch(t, "Second.\n")
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			_ = os.WriteFile(releasePush, []byte("1"), 0o644)
+		}
+	}
+	defer release()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		select {
+		case res := <-second:
+			release()
+			<-first
+			t.Fatalf("second launch exit = %d, stderr:\n%s", res.code, res.stderr)
+		default:
+		}
+		if b, err := os.ReadFile(pushEntered); err == nil && len(b) >= 2 {
+			release()
+			break
+		}
+		if time.Now().After(deadline) {
+			release()
+			t.Fatal("second launch did not reach push")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitRes := func(ch <-chan runResult, what string) runResult {
+		select {
+		case res := <-ch:
+			return res
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s launch did not finish", what)
+			return runResult{}
+		}
+	}
+	secondRes := waitRes(second, "second")
+	firstRes := waitRes(first, "first")
+	if secondRes.code != 0 {
+		t.Errorf("second launch exit = %d, stderr:\n%s", secondRes.code, secondRes.stderr)
+	}
+	if firstRes.code != 0 {
+		t.Errorf("first launch exit = %d, stderr:\n%s", firstRes.code, firstRes.stderr)
+	}
 }
 
 func TestRemoteLaunchMiseSetupAndRollback(t *testing.T) {
