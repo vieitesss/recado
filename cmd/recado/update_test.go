@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // resolvedPath returns path with symlinks resolved, or path itself when it
@@ -36,13 +37,16 @@ func TestUpdateInstallsOverTheRunningBinaryThenRunsSetup(t *testing.T) {
 		if c.Args[0] == "sh" {
 			installDir = lastEnv(c.Env, "RECADO_INSTALL_DIR")
 		}
+		if len(c.Args) > 1 && c.Args[1] == "--version" {
+			fmt.Fprint(c.Stdout, "recado v1.0.0\n")
+		}
 		return nil
 	}
 	out, err := exec(t, a, "", "upgrade")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sh -c install-it", "/opt/bin/recado skill setup"}
+	want := []string{"sh -c install-it", "/opt/bin/recado skill setup", "/opt/bin/recado --version"}
 	if !slices.Equal(ran, want) {
 		t.Fatalf("ran %q, want %q", ran, want)
 	}
@@ -84,13 +88,16 @@ func TestUpdateMainBuildsFromSource(t *testing.T) {
 		if c.Args[0] == "sh" {
 			gobin = lastEnv(c.Env, "GOBIN")
 		}
+		if len(c.Args) > 1 && c.Args[1] == "--version" {
+			fmt.Fprint(c.Stdout, "recado v1.0.0\n")
+		}
 		return nil
 	}
 	out, err := exec(t, a, "", "update", "--main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sh -c " + mainInstallCmd, "/opt/bin/recado skill setup"}
+	want := []string{"sh -c " + mainInstallCmd, "/opt/bin/recado skill setup", "/opt/bin/recado --version"}
 	if !slices.Equal(ran, want) {
 		t.Fatalf("ran %q, want %q", ran, want)
 	}
@@ -159,6 +166,186 @@ func TestUpdateMainMovesTheBuildIntoPlace(t *testing.T) {
 	}
 }
 
+func TestUpdateMainSetsGonoproxyBesideTheOwnersPatterns(t *testing.T) {
+	const mainModule = "github.com/vieitesss/recado"
+	for _, tc := range []struct {
+		name          string
+		gonoproxy     string
+		goprivate     string
+		configSetting string
+		wantGonoproxy string
+		wantGoprivate string
+	}{
+		{"nothing set", "", "", "", mainModule, ""},
+		{"GONOPROXY set", "corp.example.com", "", "", "corp.example.com," + mainModule, ""},
+		{"GOPRIVATE set", "", "corp.example.com", "", "corp.example.com," + mainModule, "corp.example.com"},
+		{"GONOPROXY set with go env -w", "", "", "GONOPROXY=corp.example.com", "corp.example.com," + mainModule, ""},
+		{"GOPRIVATE set with go env -w", "", "", "GOPRIVATE=corp.example.com", "corp.example.com," + mainModule, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RECADO_INSTALL_CMD", "")
+			t.Setenv("GONOPROXY", tc.gonoproxy)
+			t.Setenv("GOPRIVATE", tc.goprivate)
+			goenv := filepath.Join(t.TempDir(), "env")
+			t.Setenv("GOENV", goenv)
+			if tc.configSetting != "" {
+				c := osexec.Command("go", "env", "-w", tc.configSetting)
+				c.Env = append(os.Environ(), "GONOPROXY=", "GOPRIVATE=")
+				if out, err := c.CombinedOutput(); err != nil {
+					t.Fatalf("go env -w %s: %v: %s", tc.configSetting, err, out)
+				}
+			}
+			a, _ := newTestApp(t, false)
+			a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+			var env []string
+			a.execCmd = func(c *osexec.Cmd) error {
+				if c.Args[0] == "sh" {
+					env = c.Env
+				}
+				return nil
+			}
+			if _, err := exec(t, a, "", "update", "--main"); err != nil {
+				t.Fatal(err)
+			}
+			if got := lastEnv(env, "GONOPROXY"); got != tc.wantGonoproxy {
+				t.Fatalf("GONOPROXY = %q, want %q", got, tc.wantGonoproxy)
+			}
+			if got := lastEnv(env, "GOPRIVATE"); got != tc.wantGoprivate {
+				t.Fatalf("GOPRIVATE = %q, want %q", got, tc.wantGoprivate)
+			}
+		})
+	}
+}
+
+func TestUpdateWithoutMainLeavesGoProxyEnvironmentAlone(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "install-it")
+	t.Setenv("GONOPROXY", "corp.example.com")
+	t.Setenv("GOPRIVATE", "private.example.com")
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+	var env []string
+	a.execCmd = func(c *osexec.Cmd) error {
+		if c.Args[0] == "sh" {
+			env = c.Env
+		}
+		return nil
+	}
+	if _, err := exec(t, a, "", "update"); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastEnv(env, "GONOPROXY"); got != "corp.example.com" {
+		t.Fatalf("GONOPROXY = %q, want the owner's pattern unchanged", got)
+	}
+	if got := lastEnv(env, "GOPRIVATE"); got != "private.example.com" {
+		t.Fatalf("GOPRIVATE = %q, want the owner's pattern unchanged", got)
+	}
+}
+
+func TestUpdateNamesTheInstalledVersion(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "install-it")
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+	var ran []string
+	a.execCmd = func(c *osexec.Cmd) error {
+		ran = append(ran, strings.Join(c.Args, " "))
+		if len(c.Args) > 1 && c.Args[1] == "--version" {
+			fmt.Fprint(c.Stdout, "recado v1.2.3\n")
+		}
+		return nil
+	}
+	out, err := exec(t, a, "", "update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sh -c install-it", "/opt/bin/recado skill setup", "/opt/bin/recado --version"}
+	if !slices.Equal(ran, want) {
+		t.Fatalf("ran %q, want %q", ran, want)
+	}
+	if !strings.Contains(out, "updated  /opt/bin/recado (v1.2.3)") {
+		t.Fatalf("out = %q, want the installed version beside the updated path", out)
+	}
+}
+
+func TestUpdateReportsUpdatedWhenVersionFails(t *testing.T) {
+	bin, out, _, err := runUpdateWithInstalledScript(t, "#!/bin/sh\necho 'recado v9.9.9'\necho 'unknown flag: --version' >&2\nexit 1\n")
+	if err != nil {
+		t.Fatalf("update: %v, want success: the version probe is optional", err)
+	}
+	if got, want := lastOutputLine(out), "updated  "+bin; got != want {
+		t.Fatalf("last line = %q, want %q", got, want)
+	}
+	if strings.Contains(out, "unknown flag") || strings.Contains(out, "v9.9.9") {
+		t.Fatalf("out = %q, want neither the version's stderr nor its output on failure", out)
+	}
+}
+
+func TestUpdateDoesNotWaitForHangingVersion(t *testing.T) {
+	previous := versionProbeTimeout
+	versionProbeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { versionProbeTimeout = previous })
+	bin, out, elapsed, err := runUpdateWithInstalledScript(t, "#!/bin/sh\nexec sleep 3\n")
+	if err != nil {
+		t.Fatalf("update: %v, want success", err)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("update took %s, want the shortened version limit", elapsed)
+	}
+	if got, want := lastOutputLine(out), "updated  "+bin; got != want {
+		t.Fatalf("last line = %q, want %q", got, want)
+	}
+}
+
+func TestUpdateDoesNotWaitForChildHoldingVersionOutput(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "holder.pid")
+	t.Cleanup(func() {
+		b, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		var pid int
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(b)), "%d", &pid); err != nil {
+			return
+		}
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	})
+	script := fmt.Sprintf("#!/bin/sh\nsleep 3 &\necho $! > %s\necho 'recado v1.2.3'\nexit 0\n", shellQuote(pidFile))
+	bin, out, elapsed, err := runUpdateWithInstalledScript(t, script)
+	if err != nil {
+		t.Fatalf("update: %v, want success", err)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("update took %s, want no wait for the child holding the output open", elapsed)
+	}
+	if got, want := lastOutputLine(out), "updated  "+bin+" (v1.2.3)"; got != want {
+		t.Fatalf("last line = %q, want %q", got, want)
+	}
+}
+
+func TestUpdateUsesOnlyFirstVersionLineWithoutControlCharacters(t *testing.T) {
+	bin, out, _, err := runUpdateWithInstalledScript(t, "#!/bin/sh\nprintf 'recado v1.2.3\\007\\r\\nextra line\\n'\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := lastOutputLine(out), "updated  "+bin+" (v1.2.3)"; got != want {
+		t.Fatalf("last line = %q, want %q", got, want)
+	}
+	if strings.Contains(out, "extra line") {
+		t.Fatalf("out = %q, want only the first line of the version", out)
+	}
+}
+
+func TestUpdateReportsUpdatedWhenVersionSaysNothing(t *testing.T) {
+	bin, out, _, err := runUpdateWithInstalledScript(t, "#!/bin/sh\nexit 0\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := lastOutputLine(out), "updated  "+bin; got != want {
+		t.Fatalf("last line = %q, want %q", got, want)
+	}
+}
+
 func TestUpdateMainStillHonoursInstallCmd(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "install-it")
 	a, _ := newTestApp(t, false)
@@ -171,7 +358,7 @@ func TestUpdateMainStillHonoursInstallCmd(t *testing.T) {
 	if _, err := exec(t, a, "", "update", "--main"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sh -c install-it", "/opt/bin/recado skill setup"}
+	want := []string{"sh -c install-it", "/opt/bin/recado skill setup", "/opt/bin/recado --version"}
 	if !slices.Equal(ran, want) {
 		t.Fatalf("ran %q, want %q", ran, want)
 	}
@@ -239,7 +426,7 @@ func TestUpdateInstallsOverANonRecadoBinary(t *testing.T) {
 	if installName != "recado-dev" {
 		t.Errorf("RECADO_INSTALL_NAME = %q, want recado-dev", installName)
 	}
-	want := []string{"sh -c install-it", bin + " skill setup"}
+	want := []string{"sh -c install-it", bin + " skill setup", bin + " --version"}
 	if !slices.Equal(ran, want) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}
@@ -359,7 +546,7 @@ func TestUpdateMainInstallsOverANonRecadoBinary(t *testing.T) {
 	if installName != "recado-dev" {
 		t.Errorf("RECADO_INSTALL_NAME = %q, want recado-dev", installName)
 	}
-	want := []string{"sh -c " + mainInstallCmd, bin + " skill setup"}
+	want := []string{"sh -c " + mainInstallCmd, bin + " skill setup", bin + " --version"}
 	if !slices.Equal(ran, want) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}
@@ -717,6 +904,39 @@ func TestInstallScriptFailsWhenTheInstalledBinaryDoesNotRun(t *testing.T) {
 	if got, readErr := os.ReadFile(target); readErr != nil || !bytes.Equal(got, previous) {
 		t.Errorf("previous binary = %q, %v; want it untouched byte for byte", got, readErr)
 	}
+}
+
+func lastOutputLine(out string) string {
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	return lines[len(lines)-1]
+}
+
+func runUpdateWithInstalledScript(t *testing.T, script string) (bin, out string, elapsed time.Duration, err error) {
+	t.Helper()
+	t.Setenv("RECADO_INSTALL_CMD", "install-it")
+	dir := resolvedPath(t.TempDir())
+	bin = filepath.Join(dir, "recado")
+	if err := writeExecutable(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return bin, nil }
+	a.execCmd = func(c *osexec.Cmd) error {
+		if len(c.Args) > 1 && c.Args[1] == "--version" {
+			return c.Run()
+		}
+		if c.Args[0] == "sh" {
+			tmp := bin + ".new"
+			if err := writeExecutable(tmp, []byte(script), 0o700); err != nil {
+				return err
+			}
+			return os.Rename(tmp, bin)
+		}
+		return nil
+	}
+	start := time.Now()
+	out, err = exec(t, a, "", "update")
+	return bin, out, time.Since(start), err
 }
 
 func lastEnv(env []string, key string) string {

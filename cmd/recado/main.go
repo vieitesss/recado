@@ -191,6 +191,10 @@ func skipEndpointCapture(cmd *cobra.Command) bool {
 		switch c.Name() {
 		case "hook", "help", "completion", "subagent", "tui", "peer-listener":
 			return true
+		case "agents":
+			if v, err := c.Flags().GetBool("watch"); err == nil && v {
+				return true
+			}
 		}
 	}
 	return !cmd.HasParent()
