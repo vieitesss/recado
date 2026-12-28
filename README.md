@@ -67,13 +67,14 @@ live agent, or to the first or last 4 or more characters of an id. One live
 match wins over any number of gone ones; if several live agents match, or
 several gone ones and no live one, recado lists them and exits 2. If one agent's
 registry file cannot be read, `recado agents` warns about it and the other
-agents keep working. `recado tui` opens a read-only live view of the
-agents on this machine and on every configured one, grouped by machine.
-Subagents are nested under the agent that launched them, marked `@machine` when
-they run on another one. A machine that can't be reached says so and keeps its
-last known agents, dimmed. Arrows or `j`/`k` move, `d` opens the selected
-agent's detail, `r` refreshes, `esc` goes back to the list (and quits from it),
-and `q` quits.
+agents keep working. `recado tui` opens a live view of the agents on this
+machine and on every configured one, grouped by machine. Subagents are nested
+under the agent that launched them, marked `@machine` when they run on another
+one. A machine that can't be reached says so and keeps its last known agents,
+dimmed. Arrows or `j`/`k` move, `Enter` jumps to the selected agent in the Rex
+app (in the detail view, the agent shown), `d` opens the selected agent's
+detail, `r` refreshes, `esc` goes back to the list (and quits from it), and `q`
+quits. It changes nothing except what the Rex app shows.
 
 Agents use three commands:
 
