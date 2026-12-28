@@ -316,7 +316,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.clamp()
 	case tea.KeyPressMsg:
-		m.jumpErr = ""
+		if m.jumpErr != "" {
+			m.jumpErr = ""
+			m.clamp()
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
@@ -334,6 +337,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			address, why := m.jumpTarget()
 			if why != "" {
 				m.jumpErr = why
+				m.clamp()
 				return m, nil
 			}
 			if address == "" || m.jump == nil {
@@ -364,6 +368,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.jumpRunning = false
 		if msg.err != nil {
 			m.jumpErr = printable(msg.err.Error())
+			m.clamp()
 		}
 		return m, nil
 	case tickMsg:
