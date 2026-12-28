@@ -264,6 +264,27 @@ func TestSendServerKeyRejectionIsNotSent(t *testing.T) {
 	}
 }
 
+func TestSendDroppedConnectionIsNotKeyFailure(t *testing.T) {
+	alpha := newTestNode(t, "alpha", 0, 0)
+	beta := newTestNode(t, "beta", 0, 0)
+	var attempts atomic.Int32
+	fake := newFakeServer(t, beta.key, func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		panic(http.ErrAbortHandler)
+	})
+	p := machine.Peer{Name: "beta", ID: beta.id, Address: fake.addr, Key: beta.key.Fingerprint()}
+	res := alpha.client().Send(context.Background(), p, newEnvelope(t, "sender", "recv-1", "hello"))
+	if res.Outcome != TryAgain || !res.Ambiguous {
+		t.Fatalf("Send = %+v, want try again, uncertain", res)
+	}
+	if errors.Is(res.Err, ErrKey) || !errors.Is(res.Err, ErrUnreachable) {
+		t.Fatalf("Send error = %v, want unreachable, not a key failure", res.Err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("attempts = %d, want 2", got)
+	}
+}
+
 func TestSendRetriesOnceWhenAnswerIsLost(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

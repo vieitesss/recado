@@ -178,14 +178,9 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 	req.Header.Set("Expect", "100-continue")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		if isKeyFailure(err) {
-			// A certificate rejection happens before the Peer reads the HTTP
-			// request, even when TLS 1.3 already let the client write it.
-			err = fmt.Errorf("%w: %w", ErrKey, err)
+		err = postError(err, nil)
+		if errors.Is(err, ErrKey) {
 			return Result{Outcome: TryAgain, Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
-		}
-		if !errors.Is(err, ErrUnreachable) {
-			err = fmt.Errorf("%w: %w", ErrUnreachable, err)
 		}
 		return Result{Outcome: TryAgain, Ambiguous: wrote.Load(), Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
 	}
@@ -249,6 +244,18 @@ func (c *Client) tlsConfig(p machine.Peer) (*tls.Config, error) {
 			return nil
 		},
 	}, nil
+}
+
+func postError(err, _ error) error {
+	if isKeyFailure(err) {
+		// A certificate rejection happens before the Peer reads the HTTP
+		// request, even when TLS 1.3 already let the client write it.
+		return fmt.Errorf("%w: %w", ErrKey, err)
+	}
+	if !errors.Is(err, ErrUnreachable) {
+		return fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	return err
 }
 
 func isKeyFailure(err error) bool {
