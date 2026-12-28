@@ -22,6 +22,9 @@ var rexTimeout = 10 * time.Second
 // ErrRexMissing reports that rex is not installed.
 var ErrRexMissing = errors.New("rex is not installed")
 
+// errRexTimeout reports that a rex call did not finish within the limit.
+var errRexTimeout = errors.New("rex did not answer within the time limit")
+
 // Target is the local agent focus should show.
 type Target struct {
 	ID    string
@@ -121,7 +124,10 @@ func Jump(ctx context.Context, target Target, rexClient string, run Runner) (Res
 		if errors.Is(err, ErrRexMissing) {
 			return Result{}, ErrRexMissing
 		}
-		detail := detailOf(out, stderr, err)
+		if errors.Is(err, errRexTimeout) {
+			return Result{}, errRexTimeout
+		}
+		detail := detailOf(out, stderr)
 		if detail == "" {
 			detail = "rex app refused the action"
 		}
@@ -202,7 +208,10 @@ func inspectError(target Target, stdout, stderr []byte, err error) error {
 	if errors.Is(err, ErrRexMissing) {
 		return ErrRexMissing
 	}
-	detail := detailOf(stdout, stderr, err)
+	if errors.Is(err, errRexTimeout) {
+		return errRexTimeout
+	}
+	detail := detailOf(stdout, stderr)
 	if blockNotFound(detail) {
 		return fmt.Errorf("agent %s's Rex block no longer exists", targetLabel(target))
 	}
@@ -216,7 +225,10 @@ func callError(stdout, stderr []byte, err error) error {
 	if errors.Is(err, ErrRexMissing) {
 		return ErrRexMissing
 	}
-	detail := detailOf(stdout, stderr, err)
+	if errors.Is(err, errRexTimeout) {
+		return errRexTimeout
+	}
+	detail := detailOf(stdout, stderr)
 	if detail == "" {
 		detail = "rex failed"
 	}
@@ -228,17 +240,12 @@ func blockNotFound(detail string) bool {
 	return strings.Contains(lower, "block") && strings.Contains(lower, "not found")
 }
 
-func detailOf(stdout, stderr []byte, err error) string {
-	if s := Clean(string(stderr)); s != "" {
-		return s
+func detailOf(stdout, stderr []byte) string {
+	s := Clean(string(stderr))
+	if s == "" {
+		s = Clean(string(stdout))
 	}
-	if s := Clean(string(stdout)); s != "" {
-		return s
-	}
-	if err != nil {
-		return Clean(err.Error())
-	}
-	return ""
+	return strings.TrimSpace(strings.TrimPrefix(s, "Error:"))
 }
 
 func targetLabel(t Target) string {
@@ -265,6 +272,9 @@ func pathRunner(ctx context.Context) Runner {
 		err = cmd.Run()
 		if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 			err = nil
+		}
+		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = errRexTimeout
 		}
 		return stdout.Bytes(), stderr.Bytes(), err
 	}

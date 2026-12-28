@@ -325,7 +325,7 @@ func TestFocusAppRefusalPassesOnItsMessage(t *testing.T) {
 	if exitCode(err) != 1 {
 		t.Fatalf("focus refused: exit %d, want 1 (err %v)", exitCode(err), err)
 	}
-	if got, want := err.Error(), "Error: remote control is disabled for app-1"; got != want {
+	if got, want := err.Error(), "remote control is disabled for app-1"; got != want {
 		t.Errorf("err = %q, want %q", got, want)
 	}
 	if len(f.calls) != 3 || reflect.DeepEqual(f.calls[2], []string{"--autostart=false", "block", "focus", "--", "block-1"}) {
@@ -644,7 +644,7 @@ func TestFocusSanitizesRexRefusalMessage(t *testing.T) {
 	if err == nil {
 		t.Fatal("focus refusal succeeded, want failure")
 	}
-	if got, want := err.Error(), "Error: remote control is off"; got != want {
+	if got, want := err.Error(), "remote control is off"; got != want {
 		t.Errorf("err = %q, want %q", got, want)
 	}
 }
