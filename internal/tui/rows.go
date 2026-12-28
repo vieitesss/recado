@@ -70,6 +70,7 @@ func WaitingCount(rows []Row) int {
 // the order of groups. A Subagent goes under its creator, on whichever Machine
 // that is. home is written as ~ in this Machine's directories. Waiting is worked
 // out here and never stored.
+// rex/recado.lua has its own copy of the Waiting rule; change both.
 func BuildRows(groups []Group, now time.Time, home string) []Row {
 	var list []agents.Agent
 	var groupOf []int
