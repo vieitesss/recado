@@ -320,6 +320,59 @@ func TestLookupWhileAnEntryIsArchivedAndRegistered(t *testing.T) {
 	}
 }
 
+// An entry being rewritten stays in the listing while the writer replaces its
+// file. Replacing the file renames over it; a directory read that races with
+// that rename can skip it.
+func TestListWhileAnEntryIsRewritten(t *testing.T) {
+	s, _ := open(t)
+	register(t, s, "sub-1", deadPID)
+	entry, err := s.Lookup("sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	started := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		first := true
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if err := s.Rewrite(entry); err != nil {
+				t.Error(err)
+				return
+			}
+			if first {
+				first = false
+				close(started)
+			}
+		}
+	}()
+	<-started
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		all, _, err := s.List(Every)
+		if err != nil {
+			close(done)
+			wg.Wait()
+			t.Fatal(err)
+		}
+		if len(all) != 1 {
+			close(done)
+			wg.Wait()
+			t.Fatalf("List(Every) = %v, want sub-1 once", ids(all))
+		}
+	}
+	close(done)
+	wg.Wait()
+}
+
 // stuckEntries writes n gone entries that sort before "zzzz" and cannot move.
 func stuckEntries(t *testing.T, root string, n int) {
 	t.Helper()
