@@ -43,7 +43,9 @@ needs a terminal on stdin and stdout.`,
 			if err != nil {
 				return err
 			}
-			return tui.Run(in, out, tui.LocalSource(lister), tuiRecords, a.tuiJump(cmd.Context()), remotes...)
+			tuiCtx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
+			return tui.Run(in, out, tui.LocalSource(lister), tuiRecords, a.tuiJump(tuiCtx), remotes...)
 		}),
 	}
 }
