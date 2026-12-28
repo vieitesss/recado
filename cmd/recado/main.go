@@ -20,6 +20,7 @@ import (
 	"github.com/vieitesss/recado/internal/caller"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/focus"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/relay"
@@ -96,6 +97,7 @@ type app struct {
 	execCmd    func(*osexec.Cmd) error
 	executable func() (string, error)
 	rex        agents.Rex
+	focusRex   focus.Runner
 	stopWait   time.Duration        // relay.Relay.StopWait
 	fsync      func(*os.File) error // tests inject Store.Fsync
 }
@@ -137,6 +139,7 @@ The caller's address is $RECADO_ADDR, else what the harness adapter detects.`,
 		a.newInboxCmd(),
 		a.newStatusCmd(),
 		a.newAgentsCmd(),
+		a.newFocusCmd(),
 		a.newTuiCmd(),
 		a.newWhoamiCmd(),
 		a.newHookCmd(),

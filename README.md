@@ -122,6 +122,20 @@ recado agents --rex-session login   # only the agents in that Rex session
 its label through `rex ls` when listing, so a renamed session shows its new
 label; without `rex` on `PATH` the listing just omits it.
 
+`recado focus AGENT` focuses a local agent's Rex block and makes the Rex app
+show its session, with that block's window in front, so its owner can jump to
+it:
+
+```sh
+recado focus login
+```
+
+`AGENT` takes the same local forms as `send`: id, Name, unique id prefix or
+suffix, or `recado://local/<id>`. It never starts, closes or types into
+anything, and never starts a Rex server. When several Rex apps are connected,
+recado uses the only one attached to the agent's session; otherwise set
+`REX_CLIENT` to choose one.
+
 ## Across machines
 
 Register a machine with how to run a command there, then address agents on it:
