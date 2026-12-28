@@ -527,7 +527,7 @@ func TestTuiCopyOverSSHUsesBubbleTeaOSC52(t *testing.T) {
 		"TERM":             "xterm-256color",
 		"RECADO_HARNESS":   "",
 		"RECADO_ADDR":      "",
-		"WAYLAND_DISPLAY":  "",
+		"WAYLAND_DISPLAY":  "wayland-nowhere",
 		"SSH_CONNECTION":   "127.0.0.1 1234 127.0.0.1 22",
 		"SSH_CLIENT":       "",
 		"SSH_TTY":          "",
