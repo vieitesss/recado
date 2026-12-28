@@ -84,7 +84,7 @@ func TestCreatorFromHere(t *testing.T) {
 }
 
 func TestRemoteSourceReadsAndTranslates(t *testing.T) {
-	const script = `echo '{"agents":[{"id":"sub","live":true,"launched_by":"recado+upstream://me/boss"},{"id":"old","live":true}]}'`
+	const script = `echo '{"agents":[{"id":"sub","live":true,"launched_by":"recado+upstream://me/boss","last_message":{"from":"recado+upstream://me/alice","time":"2026-08-01T10:04:00.000Z","text":"hi"}},{"id":"peer","live":true,"last_message":{"from":"recado://local/carol","time":"2026-08-01T10:04:00.000Z","text":"yo"}},{"id":"old","live":true}]}'`
 	registry := &machine.Registry{Path: t.TempDir() + "/machines.toml", Kinds: map[string]machine.Kind{
 		// The words recado adds become the script's arguments.
 		"ssh": func(string) []string { return []string{"/bin/sh", "-c", script, "sh"} },
@@ -96,8 +96,13 @@ func TestRemoteSourceReadsAndTranslates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[0].Address != "recado://pi/sub" || list[0].LaunchedBy != "recado://local/boss" || list[1].LaunchedBy != "" {
+	if len(list) != 3 || list[0].Address != "recado://pi/sub" || list[0].LaunchedBy != "recado://local/boss" || list[2].LaunchedBy != "" {
 		t.Errorf("list = %+v", list)
+	}
+	for i, want := range map[int]string{0: "recado://local/alice", 1: "recado://pi/carol"} {
+		if lm := list[i].LastMessage; lm == nil || lm.From != want {
+			t.Errorf("list[%d].LastMessage = %+v, want from %q", i, lm, want)
+		}
 	}
 }
 
