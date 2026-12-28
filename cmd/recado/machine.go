@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/spf13/cobra"
 	"github.com/vieitesss/recado/internal/machine"
@@ -71,6 +72,21 @@ func (a *app) newMachineCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			peers, err := r.ListPeers()
+			if err != nil {
+				return err
+			}
+			listed := map[string]bool{}
+			for _, m := range list {
+				listed[m.Name] = true
+			}
+			for _, p := range peers {
+				if listed[p.Name] {
+					continue
+				}
+				list = append(list, machine.Machine{Name: p.Name, Kind: "peer", Target: p.Address})
+			}
+			sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 			if jsonFlag(cmd) {
 				return printJSON(cmd.OutOrStdout(), struct {
 					Machines []machine.Machine `json:"machines"`

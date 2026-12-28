@@ -44,6 +44,54 @@ func TestMachineCommands(t *testing.T) {
 	}
 }
 
+func TestMachineLsShowsPeerOnlyMachines(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	a, _ := newTestApp(t, false)
+	a.Machines = nil
+	mustExec(t, a, "", "machine", "add", "web", "docker", "web")
+	r, err := machine.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "sha256:" + strings.Repeat("ab", 32)
+	for _, p := range []machine.Peer{
+		{Name: "rpi", ID: "id-rpi", Address: "rpi.lan", Key: key},
+		{Name: "web", ID: "id-web", Address: "web.lan", Key: key},
+	} {
+		if err := r.SetPeer(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := decode[struct {
+		Machines []machine.Machine `json:"machines"`
+	}](t, mustExec(t, a, "", "machine", "ls", "--json"))
+	want := []machine.Machine{
+		{Name: "rpi", Kind: "peer", Target: "rpi.lan:17236"},
+		{Name: "web", Kind: "docker", Target: "web"},
+	}
+	if len(got.Machines) != len(want) || got.Machines[0] != want[0] || got.Machines[1] != want[1] {
+		t.Fatalf("machine ls --json = %+v, want %+v", got.Machines, want)
+	}
+	out := mustExec(t, a, "", "machine", "ls")
+	if cell(out, "rpi", "KIND") != "peer" || cell(out, "rpi", "TARGET") != "rpi.lan:17236" {
+		t.Errorf("machine ls = %q, want rpi as a peer", out)
+	}
+	if cell(out, "web", "KIND") != "docker" || cell(out, "web", "TARGET") != "web" {
+		t.Errorf("machine ls = %q, want existing web unchanged", out)
+	}
+
+	removed := decode[struct {
+		Name string `json:"name"`
+	}](t, mustExec(t, a, "", "machine", "rm", "rpi", "--json"))
+	if removed.Name != "rpi" {
+		t.Errorf("machine rm rpi --json = %+v", removed)
+	}
+	if _, err := r.LookupPeer("rpi"); !errors.Is(err, machine.ErrUnknownPeer) {
+		t.Errorf("LookupPeer after rm = %v, want ErrUnknownPeer", err)
+	}
+}
+
 func TestMachineConcurrentAddsAcrossProcesses(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "recado")
