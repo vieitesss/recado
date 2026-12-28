@@ -241,13 +241,60 @@ func Watch(ctx context.Context, m *Model, in io.Reader, out, errOut io.Writer, o
 	}
 	warned := make(map[string]bool)
 
+	var (
+		writeMu    sync.Mutex
+		pending    []byte
+		hasPending bool
+		writeWake  = make(chan struct{}, 1)
+		writeErrCh = make(chan struct{}, 1)
+	)
+	// One goroutine owns out so a blocked write cannot stall the select loop.
+	// Snapshots wait in a single slot: a newer one replaces the pending one, and
+	// the latest follows as soon as the blocked write goes through.
+	go func() {
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-writeWake:
+			}
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				default:
+				}
+				writeMu.Lock()
+				if !hasPending {
+					writeMu.Unlock()
+					break
+				}
+				data := pending
+				pending = nil
+				hasPending = false
+				writeMu.Unlock()
+				if _, err := out.Write(data); err != nil {
+					writeErrCh <- struct{}{}
+					return
+				}
+			}
+		}
+	}()
 	write := func(s snapshot) bool {
 		data, err := json.Marshal(s)
 		if err != nil {
 			return false
 		}
-		_, err = out.Write(append(data, '\n'))
-		return err == nil
+		data = append(data, '\n')
+		writeMu.Lock()
+		pending = data
+		hasPending = true
+		writeMu.Unlock()
+		select {
+		case writeWake <- struct{}{}:
+		default:
+		}
+		return true
 	}
 
 	last := m.snapshot()
@@ -270,6 +317,8 @@ func Watch(ctx context.Context, m *Model, in io.Reader, out, errOut io.Writer, o
 	for {
 		select {
 		case <-ctx.Done():
+			return finish()
+		case <-writeErrCh:
 			return finish()
 		case line := <-lines:
 			every, ok := parseRemoteLine(line)
