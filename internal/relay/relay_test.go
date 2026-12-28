@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/store"
@@ -38,6 +40,74 @@ func TestEnrollRepairsSendersBeforeDeduplication(t *testing.T) {
 				t.Fatalf("senders = %q, %v; want %q", data, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestEnrollGivesUpWhenTheSendersLockStaysHeld(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senders := filepath.Join(root, "relay", "rpi.senders")
+	if err := os.MkdirAll(filepath.Dir(senders), 0700); err != nil {
+		t.Fatal(err)
+	}
+	held, err := store.LockFile(senders, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if held != nil {
+			store.Unlock(held)
+		}
+	}()
+	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	done := make(chan error, 1)
+	go func() { done <- r.Enroll("rpi", "manager") }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), senders) {
+			t.Fatalf("Enroll with senders locked = %v, want an error naming %s", err, senders)
+		}
+	case <-time.After(10 * time.Second):
+		store.Unlock(held)
+		held = nil
+		<-done
+		t.Fatal("Enroll waited unbounded on the senders lock")
+	}
+}
+
+func TestEnrollWaitsForAShortSendersLock(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senders := filepath.Join(root, "relay", "rpi.senders")
+	if err := os.MkdirAll(filepath.Dir(senders), 0700); err != nil {
+		t.Fatal(err)
+	}
+	held, err := store.LockFile(senders, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	done := make(chan error, 1)
+	go func() { done <- r.Enroll("rpi", "manager") }()
+	time.Sleep(100 * time.Millisecond)
+	store.Unlock(held)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Enroll after a short wait: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Enroll did not finish after the senders lock was released")
+	}
+	data, err := os.ReadFile(senders)
+	if err != nil || string(data) != "manager\n" {
+		t.Fatalf("senders = %q, %v; want manager", data, err)
 	}
 }
 
