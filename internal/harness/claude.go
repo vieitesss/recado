@@ -320,10 +320,10 @@ func (c *Claude) start(agent *store.Agent, env []string) error {
 }
 
 func (c *Claude) startIn(agent *store.Agent, env []string, pid int) error {
-	if endpoint, ok := lookupEnv(env, "CLAUDE_CODE_MESSAGING_SOCKET"); ok {
+	if endpoint, ok := LookupEnv(env, "CLAUDE_CODE_MESSAGING_SOCKET"); ok {
 		agent.Endpoint = endpoint
 	}
-	if token, ok := lookupEnv(env, "CLAUDE_CODE_MESSAGING_TOKEN"); ok {
+	if token, ok := LookupEnv(env, "CLAUDE_CODE_MESSAGING_TOKEN"); ok {
 		agent.Token = token
 	}
 	if pid > 0 {
@@ -335,7 +335,7 @@ func (c *Claude) startIn(agent *store.Agent, env []string, pid int) error {
 }
 
 func (c *Claude) exportSessionEnv(env []string, id string) error {
-	file, ok := lookupEnv(env, "CLAUDE_ENV_FILE")
+	file, ok := LookupEnv(env, "CLAUDE_ENV_FILE")
 	if !ok {
 		return nil
 	}
