@@ -17,9 +17,11 @@ import (
 )
 
 // countHeldReads counts how often each held message file is read.
-func countHeldReads(f *fixture) map[string]int {
+func countHeldReads(t *testing.T) map[string]int {
+	t.Helper()
 	reads := map[string]int{}
-	f.st.HeldRead = func(path string) { reads[filepath.Base(path)]++ }
+	store.HeldRead = func(path string) { reads[filepath.Base(path)]++ }
+	t.Cleanup(func() { store.HeldRead = nil })
 	return reads
 }
 
@@ -42,7 +44,7 @@ func TestPeerDrainReadsEachHeldMessageOnce(t *testing.T) {
 		return PeerResult{Outcome: PeerStored}
 	}
 	enqueueHeld(t, f, 100)
-	reads := countHeldReads(f)
+	reads := countHeldReads(t)
 	res, err := f.svc.Send(peerEnvelope(t, "recado://beta/worker", false), nil)
 	if err != nil || res.Held {
 		t.Fatalf("Send = %+v, %v; want the queue drained", res, err)
@@ -73,7 +75,7 @@ func TestPeerHeldReportReadsOnlyTheMessageSent(t *testing.T) {
 			f.svc.PeerSendWindow = 50 * time.Millisecond
 			f.svc.SendPeerContext = send
 			enqueueHeld(t, f, 20)
-			reads := countHeldReads(f)
+			reads := countHeldReads(t)
 			res, err := f.svc.Send(peerEnvelope(t, "recado://beta/worker", false), nil)
 			if err != nil || !res.Held {
 				t.Fatalf("Send = %+v, %v; want held", res, err)
@@ -102,7 +104,7 @@ func TestPeerWaitingSenderReadsNoHeldMessage(t *testing.T) {
 	if err := f.st.UpdateHeldError("beta1111", heldIDs(t, f)[0], "head failed", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	reads := countHeldReads(f)
+	reads := countHeldReads(t)
 	res, err := f.svc.Send(peerEnvelope(t, "recado://beta/worker", false), nil)
 	if err != nil || !res.Held || res.HeldReason != "head failed" {
 		t.Fatalf("Send = %+v, %v; want held with the head's error", res, err)

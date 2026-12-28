@@ -68,9 +68,6 @@ type Store struct {
 	// Fsync, when set, syncs a file or directory in place of its Sync. Only
 	// tests set it, to see what is synced and when, and to fail a sync.
 	Fsync func(*os.File) error
-	// HeldRead, when set, is told each held message file as it is read. Only
-	// tests set it.
-	HeldRead func(path string)
 	// parsed, when set, is told each mailbox file as it is read and parsed.
 	parsed func(path string)
 	// entryRead, when set, is told each registry entry file as it is read.

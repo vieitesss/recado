@@ -82,6 +82,10 @@ func (w *HeldWaiter) Close() {
 	w.f = nil
 }
 
+// HeldRead, when set, is told each held message file as it is read. Only tests
+// set it.
+var HeldRead func(path string)
+
 const (
 	heldDirName       = "held"
 	heldQueueDirName  = "queue"
@@ -426,8 +430,8 @@ func (s *Store) readHeldEntry(peerID, dir, name string) (m HeldMessage, ok bool,
 		cause = errors.New("invalid entry name")
 	} else {
 		entryPath := filepath.Join(dir, heldQueueDirName, name)
-		if s.HeldRead != nil {
-			s.HeldRead(entryPath)
+		if HeldRead != nil {
+			HeldRead(entryPath)
 		}
 		data, readErr := os.ReadFile(entryPath)
 		if errors.Is(readErr, os.ErrNotExist) {
