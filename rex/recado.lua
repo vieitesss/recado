@@ -71,6 +71,20 @@ local function machines()
     return bin, names
 end
 
+-- The fields the plugin reads of a listed agent, and their types.
+local agent_fields = {
+    id = "string", name = "string", cwd = "string", state = "string", live = "boolean",
+    launched_by = "string", rex_block = "string", rex_session = "string",
+}
+
+local function well_formed(agent)
+    if type(agent) ~= "table" or (agent.id or "") == "" then return false end
+    for field, kind in pairs(agent_fields) do
+        if agent[field] ~= nil and type(agent[field]) ~= kind then return false end
+    end
+    return true
+end
+
 -- Every machine's live agents, read side by side: the listings, and the
 -- machines left out with the reason.
 local function read(bin, names)
@@ -84,7 +98,11 @@ local function read(bin, names)
         local list, problem
         if one.handle then list, problem = answer(one.handle, "agents") end
         if list then
-            table.insert(listings, { machine = one.machine, agents = list })
+            local agents = {}
+            for _, agent in ipairs(list) do
+                if well_formed(agent) then table.insert(agents, agent) end
+            end
+            table.insert(listings, { machine = one.machine, agents = agents })
         else
             table.insert(skipped, { machine = one.machine, problem = problem or "cannot run recado" })
         end
@@ -198,7 +216,19 @@ local function host(ctx, name)
     end
 end
 
--- The ID, on the host api, of the app that ran the action.
+-- The label of the app that ran the action, or nil. rex.call reaches the server
+-- the action ran on, which is the one ctx.client_id is good on.
+local function caller_label(ctx)
+    for _, client in ipairs((rex.call("client.list") or {}).clients or {}) do
+        local info = client.info
+        if client.client_id == ctx.client_id and info and info.kind == "app" and info.label ~= "" then
+            return info.label
+        end
+    end
+end
+
+-- The ID, on the host api, of the app that ran the action. Another person's app
+-- may be connected there, so one not known to be the caller's is never used.
 local function app_on(ctx, api, name)
     local reply, problem = api.call("client.list")
     if not reply then fail("cannot reach the Rex host " .. name .. ": " .. tostring(problem)) end
@@ -206,23 +236,21 @@ local function app_on(ctx, api, name)
     for _, client in ipairs(reply.clients or {}) do
         if client.info and client.info.kind == "app" then table.insert(apps, client) end
     end
-    if #apps == 0 then fail("connect the Rex app to the host " .. name) end
     if ctx.server == name then
         for _, app in ipairs(apps) do
             if app.client_id == ctx.client_id then return app.client_id end
         end
-    elseif ctx.server == nil then
-        -- Each server gives the app an ID of its own; the label is the same.
-        local label
-        for _, client in ipairs((rex.call("client.list") or {}).clients or {}) do
-            if client.client_id == ctx.client_id then label = client.info and client.info.label end
-        end
-        for _, app in ipairs(apps) do
-            if label and app.info.label == label then return app.client_id end
-        end
     end
-    if #apps == 1 then return apps[1].client_id end
-    fail("several Rex apps are connected to the host " .. name .. "; cannot tell which is yours")
+    -- Each server gives the app an ID of its own; the label is the same.
+    local label, same = caller_label(ctx), {}
+    for _, app in ipairs(apps) do
+        if label and app.info.label == label then table.insert(same, app.client_id) end
+    end
+    if #same == 0 then fail("connect the Rex app to the host " .. name) end
+    if #same > 1 then
+        fail("several Rex apps are connected to the host " .. name .. "; cannot tell which is yours")
+    end
+    return same[1]
 end
 
 -- The session and window holding the agent's block, which may have moved since
