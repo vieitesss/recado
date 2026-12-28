@@ -535,6 +535,173 @@ switch (scenario) {
 		result({ pushed: sent.pushed, short: sent.short, beforeAnswer, afterAnswer, sends, status: afterAnswer });
 		break;
 	}
+	case "escapeRestoredSeveral": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = [];
+		sent.push(JSON.parse(await recadoAsync("send", "bob", "first steered", "--json")));
+		sent.push(JSON.parse(await recadoAsync("send", "bob", "second steered", "--json")));
+		await waitFor(() => sends.length === 2, "the busy session to take two steered messages");
+		pending = false;
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "aborted" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: true });
+		const afterEscape = sent.map((msg) => recado("status", msg.short).trim());
+		streaming = true;
+		await fire("agent_start", ctx);
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: sends[0].text + "\n\n" + sends[1].text }] } });
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "stop" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: false });
+		const afterAnswer = sent.map((msg) => recado("status", msg.short).trim());
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.map((msg) => msg.pushed), afterEscape, afterAnswer, sends });
+		break;
+	}
+	case "escapeTypedBefore": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		pending = false;
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "aborted" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: true });
+		const afterEscape = recado("status", sent.short).trim();
+		streaming = true;
+		await fire("agent_start", ctx);
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: "typed before\n\n" + sends[0].text }] } });
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "stop" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: false });
+		const afterAnswer = recado("status", sent.short).trim();
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, afterEscape, afterAnswer, sends });
+		break;
+	}
+	case "appendedLine": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: sends[0].text + "\n[tagged]" }] } });
+		const beforeAnswer = recado("status", sent.short).trim();
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "stop" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: false });
+		const afterAnswer = recado("status", sent.short).trim();
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, beforeAnswer, afterAnswer, sends });
+		break;
+	}
+	case "errorRetry": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: sends[0].text }] } });
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "error" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		const afterError = recado("status", sent.short).trim();
+		streaming = true;
+		await fire("agent_start", ctx);
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "stop" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: false });
+		const afterRetry = recado("status", sent.short).trim();
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, afterError, afterRetry, sends });
+		break;
+	}
+	case "abortTypedTurn": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: sends[0].text }] } });
+		pending = false;
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "aborted" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: true });
+		const afterAbort = recado("status", sent.short).trim();
+		streaming = true;
+		await fire("agent_start", ctx);
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: "hello after abort" }] } });
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "stop" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: false });
+		const afterTypedTurn = recado("status", sent.short).trim();
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, afterAbort, afterTypedTurn, sends });
+		break;
+	}
+	case "abortThenNew": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: sends[0].text }] } });
+		pending = false;
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "aborted" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: true });
+		const afterAbort = recado("status", sent.short).trim();
+		await fire("session_shutdown", ctx, { reason: "new" });
+		await fire("session_start", ctx, { reason: "new" });
+		await waitFor(() => sends.length === 2, "the new session to take the queued message");
+		const afterNew = recado("status", sent.short).trim();
+		streaming = true;
+		await fire("agent_start", ctx);
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: sends[1].text }] } });
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "stop" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: false });
+		const afterAnswer = recado("status", sent.short).trim();
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, afterAbort, afterNew, afterAnswer, sends });
+		break;
+	}
+	case "quotesBodyOnly": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "the quoted body", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		const body = sends[0].text.split("\n").slice(1).join("\n");
+		await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: "quote:\n" + body }] } });
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "stop" } });
+		streaming = false;
+		await fire("agent_end", ctx);
+		await fire("agent_settled", ctx, { aborted: false });
+		const afterAnswer = recado("status", sent.short).trim();
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, afterAnswer, sends });
+		break;
+	}
 	case "idlePush": {
 		const ctx = ctxFor("bob");
 		await fire("session_start", ctx);
@@ -1230,6 +1397,111 @@ func TestPiEscapeThenSubmittedTextCountsAsReadWithoutAnotherDelivery(t *testing.
 	sends, _ := got["sends"].([]any)
 	if len(sends) != 1 {
 		t.Fatalf("the session received %v, want the original steer only: submitting the restored text counts as read", sends)
+	}
+}
+
+func checkShimStatus(t *testing.T, got map[string]any, key, want string) {
+	t.Helper()
+	status, _ := got[key].(string)
+	if !strings.HasSuffix(status, " "+want) {
+		t.Errorf("%s = %q, want %s", key, status, want)
+	}
+}
+
+func TestPiTwoRestoredMessagesSubmittedTogetherCountAsRead(t *testing.T) {
+	got := runShimWithRecado(t, shimsUnderTest()[0], "escapeRestoredSeveral")
+	if pushed, _ := got["pushed"].([]any); len(pushed) != 2 || pushed[0] != true || pushed[1] != true {
+		t.Fatalf("the busy pushes = %v, want both accepted", pushed)
+	}
+	for _, c := range []struct{ key, want string }{{"afterEscape", "queued"}, {"afterAnswer", "read"}} {
+		statuses, _ := got[c.key].([]any)
+		if len(statuses) != 2 {
+			t.Fatalf("%s = %v, want a status for each restored message", c.key, got[c.key])
+		}
+		for i, status := range statuses {
+			if s, _ := status.(string); !strings.HasSuffix(s, " "+c.want) {
+				t.Errorf("%s[%d] = %q, want %s", c.key, i, s, c.want)
+			}
+		}
+	}
+	if sends, _ := got["sends"].([]any); len(sends) != 2 {
+		t.Fatalf("the session received %v, want the two original steers only", sends)
+	}
+}
+
+func TestPiRestoredMessageAfterTypedTextCountsAsRead(t *testing.T) {
+	got := runShimWithRecado(t, shimsUnderTest()[0], "escapeTypedBefore")
+	if got["pushed"] != true {
+		t.Fatalf("the busy push = %v, want the shim to accept it", got)
+	}
+	checkShimStatus(t, got, "afterEscape", "queued")
+	checkShimStatus(t, got, "afterAnswer", "read")
+	if sends, _ := got["sends"].([]any); len(sends) != 1 {
+		t.Fatalf("the session received %v, want the original steer only", sends)
+	}
+}
+
+func TestPiMessageWithALineAppendedByAnExtensionCountsAsRead(t *testing.T) {
+	got := runShimWithRecado(t, shimsUnderTest()[0], "appendedLine")
+	if got["pushed"] != true {
+		t.Fatalf("the busy push = %v, want the shim to accept it", got)
+	}
+	checkShimStatus(t, got, "beforeAnswer", "queued")
+	checkShimStatus(t, got, "afterAnswer", "read")
+	if sends, _ := got["sends"].([]any); len(sends) != 1 {
+		t.Fatalf("the session received %v, want the steered message once", sends)
+	}
+}
+
+func TestPiMessageTakenThenErroredIsReadByTheRetry(t *testing.T) {
+	got := runShimWithRecado(t, shimsUnderTest()[0], "errorRetry")
+	if got["pushed"] != true {
+		t.Fatalf("the busy push = %v, want the shim to accept it", got)
+	}
+	checkShimStatus(t, got, "afterError", "queued")
+	checkShimStatus(t, got, "afterRetry", "read")
+	if sends, _ := got["sends"].([]any); len(sends) != 1 {
+		t.Fatalf("the session received %v, want the steered message once", sends)
+	}
+}
+
+func TestPiMessageTakenThenAbortedIsReadByATypedTurn(t *testing.T) {
+	got := runShimWithRecado(t, shimsUnderTest()[0], "abortTypedTurn")
+	if got["pushed"] != true {
+		t.Fatalf("the busy push = %v, want the shim to accept it", got)
+	}
+	checkShimStatus(t, got, "afterAbort", "queued")
+	checkShimStatus(t, got, "afterTypedTurn", "read")
+	if sends, _ := got["sends"].([]any); len(sends) != 1 {
+		t.Fatalf("the session received %v, want the steered message once", sends)
+	}
+}
+
+func TestPiMessageTakenThenAbortedIsDeliveredOnceInTheNewSession(t *testing.T) {
+	got := runShimWithRecado(t, shimsUnderTest()[0], "abortThenNew")
+	if got["pushed"] != true {
+		t.Fatalf("the busy push = %v, want the shim to accept it", got)
+	}
+	checkShimStatus(t, got, "afterAbort", "queued")
+	checkShimStatus(t, got, "afterNew", "queued")
+	checkShimStatus(t, got, "afterAnswer", "read")
+	sends, _ := got["sends"].([]any)
+	if len(sends) != 2 {
+		t.Fatalf("the sessions received %v, want the old steer then one delivery to the new session", sends)
+	}
+	if msg, _ := sends[1].(map[string]any); !strings.Contains(msg["text"].(string), "for Pi") {
+		t.Errorf("the new session received %v, want the queued message", msg)
+	}
+}
+
+func TestPiQuotingAMessagesBodyWithoutItsFirstLineDoesNotCountAsIt(t *testing.T) {
+	got := runShimWithRecado(t, shimsUnderTest()[0], "quotesBodyOnly")
+	if got["pushed"] != true {
+		t.Fatalf("the busy push = %v, want the shim to accept it", got)
+	}
+	checkShimStatus(t, got, "afterAnswer", "queued")
+	if sends, _ := got["sends"].([]any); len(sends) != 1 {
+		t.Fatalf("the session received %v, want the steered message once", sends)
 	}
 }
 
