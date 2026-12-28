@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vieitesss/recado/internal/agents"
+	"github.com/vieitesss/recado/internal/launch/state"
 	"github.com/vieitesss/recado/internal/tui"
 )
 
@@ -38,9 +39,27 @@ and stdout.`,
 			if err != nil {
 				return err
 			}
-			return tui.Run(in, out, tui.LocalSource(lister), remotes...)
+			return tui.Run(in, out, tui.LocalSource(lister), tuiRecords, remotes...)
 		}),
 	}
+}
+
+// tuiRecords reads this Machine's launch records for the view's detail pane.
+// Missing records read as none; reading never creates the directory.
+func tuiRecords() ([]tui.LaunchRecord, error) {
+	recs, err := state.Open().List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]tui.LaunchRecord, len(recs))
+	for i, rec := range recs {
+		out[i] = tui.LaunchRecord{
+			Host: rec.Host, Name: rec.Name,
+			Stage: rec.Stage, Axis: rec.Axis, Item: rec.Item,
+			Caller: rec.Caller, Report: rec.Report, LaunchTime: rec.LaunchTime,
+		}
+	}
+	return out, nil
 }
 
 // tuiRemotes is every configured Machine, for the view to read through lister.

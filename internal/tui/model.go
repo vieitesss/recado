@@ -17,10 +17,26 @@ import (
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/agents"
+	"github.com/vieitesss/recado/internal/envelope"
 )
 
 // Source reads one listing for the view.
 type Source func() (list []agents.Agent, damaged []error, err error)
+
+// LaunchRecord is the launch fact the detail view shows for a Subagent.
+type LaunchRecord struct {
+	Host       string
+	Name       string
+	Stage      string
+	Axis       string
+	Item       string
+	Caller     string
+	Report     string
+	LaunchTime time.Time
+}
+
+// RecordSource reads this Machine's launch records.
+type RecordSource func() ([]LaunchRecord, error)
 
 // Read lists the live local agents without running rex, which the view never
 // shows.
@@ -103,6 +119,11 @@ type loadMsg struct {
 	err     error
 }
 
+type recordsMsg struct {
+	records []LaunchRecord
+	err     error
+}
+
 type tickMsg struct {
 	machine int
 	gen     uint64
@@ -118,6 +139,8 @@ type machineView struct {
 	tickGen    uint64
 	agents     []agents.Agent
 	damaged    []error
+	records    []LaunchRecord
+	recordsErr error
 	err        error     // of the last read
 	readAt     time.Time // of the last good read
 }
@@ -152,8 +175,9 @@ func (v *machineView) heading(now time.Time) string {
 
 // Model is the Bubble Tea model of the agent view.
 type Model struct {
-	now  func() time.Time
-	home string
+	now     func() time.Time
+	home    string
+	records RecordSource
 
 	width, height int
 	machines      []*machineView // this Machine first
@@ -165,10 +189,11 @@ type Model struct {
 	detailAddress string // the agent the detail view shows
 }
 
-// New makes a model that reads this Machine through local, and each of remotes.
-func New(local Source, remotes ...Remote) *Model {
+// New makes a model that reads this Machine through local and its launch
+// records through records, and each of remotes. records may be nil.
+func New(local Source, records RecordSource, remotes ...Remote) *Model {
 	home, _ := os.UserHomeDir()
-	m := &Model{now: time.Now, home: home}
+	m := &Model{now: time.Now, home: home, records: records}
 	m.machines = append(m.machines, &machineView{name: addr.LocalMachine, source: local})
 	for _, r := range remotes {
 		m.machines = append(m.machines, &machineView{name: r.Machine, source: r.Source})
@@ -177,8 +202,8 @@ func New(local Source, remotes ...Remote) *Model {
 }
 
 // Run starts the view on in and out.
-func Run(in io.Reader, out io.Writer, local Source, remotes ...Remote) error {
-	p := tea.NewProgram(New(local, remotes...), tea.WithInput(in), tea.WithOutput(out))
+func Run(in io.Reader, out io.Writer, local Source, records RecordSource, remotes ...Remote) error {
+	p := tea.NewProgram(New(local, records, remotes...), tea.WithInput(in), tea.WithOutput(out))
 	_, err := p.Run()
 	return err
 }
@@ -203,6 +228,14 @@ func (m *Model) load(machine int) tea.Cmd {
 	return func() tea.Msg {
 		list, damaged, err := source()
 		return loadMsg{machine: machine, list: list, damaged: damaged, err: err}
+	}
+}
+
+func (m *Model) loadRecords() tea.Cmd {
+	records := m.records
+	return func() tea.Msg {
+		recs, err := records()
+		return recordsMsg{records: recs, err: err}
 	}
 }
 
@@ -262,7 +295,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			v.damaged = msg.damaged
 		}
 		m.rebuild()
+		if msg.machine == 0 && msg.err == nil && m.records != nil {
+			return m, m.loadRecords()
+		}
 		return m, m.scheduleTick(msg.machine)
+	case recordsMsg:
+		v := m.machines[0]
+		v.records = msg.records
+		v.recordsErr = msg.err
+		m.rebuild()
+		return m, m.scheduleTick(0)
 	}
 	return m, nil
 }
@@ -317,6 +359,9 @@ func (m *Model) notes() []string {
 	local := m.machines[0] // another Machine's failure shows in its heading
 	if local.err != nil {
 		notes = append(notes, "error: "+printable(local.err.Error()))
+	}
+	if local.recordsErr != nil {
+		notes = append(notes, "launch records unreadable: "+printable(local.recordsErr.Error()))
 	}
 	if note := damageNote(local.damaged); note != "" {
 		notes = append(notes, note)
@@ -498,7 +543,7 @@ func (m *Model) detailBody() []string {
 		}
 		lastText = dash(agents.ShortText(last.Text))
 	}
-	return []string{
+	lines := []string{
 		"Name: " + dash(printable(a.Name)),
 		"Address: " + dash(printable(a.Address)),
 		"Directory: " + dash(displayDir(a.CWD, home)),
@@ -508,6 +553,46 @@ func (m *Model) detailBody() []string {
 		"Last message age: " + lastAge,
 		"Last message text: " + lastText,
 	}
+	if rec, ok := m.launchRecordFor(a); ok {
+		launched := ""
+		if !rec.LaunchTime.IsZero() {
+			launched = envelope.FormatTime(rec.LaunchTime)
+		}
+		lines = append(lines,
+			"Stage: "+dash(recordStage(rec.Stage, rec.Axis)),
+			"Item: "+dash(printable(rec.Item)),
+			"Launched by: "+dash(printable(rec.Caller)),
+			"Report: "+dash(printable(rec.Report)),
+			"Launched: "+dash(printable(launched)),
+		)
+	}
+	return lines
+}
+
+// launchRecordFor finds the launch record whose Host and Name match a's parsed
+// address. Comparing parsed addresses keeps equal names on two Machines apart.
+func (m *Model) launchRecordFor(a agents.Agent) (LaunchRecord, bool) {
+	if len(m.machines) == 0 {
+		return LaunchRecord{}, false
+	}
+	target, err := addr.Parse(a.Address)
+	if err != nil {
+		return LaunchRecord{}, false
+	}
+	for _, rec := range m.machines[0].records {
+		if (addr.Address{Machine: rec.Host, Agent: rec.Name}) == target {
+			return rec, true
+		}
+	}
+	return LaunchRecord{}, false
+}
+
+func recordStage(stage, axis string) string {
+	stage, axis = printable(stage), printable(axis)
+	if stage != "" && axis != "" {
+		return stage + " " + axis
+	}
+	return stage
 }
 
 func (m *Model) detailView() tea.View {
