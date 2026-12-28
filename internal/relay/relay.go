@@ -62,8 +62,15 @@ func paths(root, machine string) (string, error) {
 
 // Enroll records id as a Sender for machine and starts its Relay if the
 // instance lock is free. The senders lock serializes this with the Relay's
-// final exit check.
+// final exit check, and Enroll gives up on it after a bounded wait for the
+// callers that report the error.
 func (r Relay) Enroll(machine, id string) error {
+	return r.enroll(machine, id, sendersLockWait)
+}
+
+// enroll is Enroll with wait as the senders lock bound; zero waits until the
+// lock is free, for callers that discard the error.
+func (r Relay) enroll(machine, id string, wait time.Duration) error {
 	if !addr.ValidID(id) {
 		return fmt.Errorf("invalid sender %q", id)
 	}
@@ -72,7 +79,7 @@ func (r Relay) Enroll(machine, id string) error {
 		return err
 	}
 	r.thawRelayForEnroll(machine, base)
-	f, err := lockSendersWait(base+".senders", sendersLockWait)
+	f, err := lockSendersWait(base+".senders", wait)
 	if err != nil {
 		return err
 	}
@@ -125,7 +132,7 @@ func (r Relay) EnrollConfigured(id string) {
 		return
 	}
 	for _, m := range machines {
-		_ = r.Enroll(m.Name, id)
+		_ = r.enroll(m.Name, id, 0)
 	}
 }
 
@@ -138,7 +145,7 @@ func (r Relay) EnrollLive(machine string, self addr.Address) {
 	if err != nil || !agent.Live() {
 		return
 	}
-	_ = r.Enroll(machine, agent.ID)
+	_ = r.enroll(machine, agent.ID, 0)
 }
 
 func (r Relay) startRelay(machine string) error {
