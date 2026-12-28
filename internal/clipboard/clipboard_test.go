@@ -4,8 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/vieitesss/recado/internal/testenv"
 )
@@ -164,33 +169,54 @@ func TestCopyReportsClipboardCommandFailure(t *testing.T) {
 	}
 }
 
+func waitForPidFile(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			if s := strings.TrimSpace(string(data)); s != "" {
+				pid, err := strconv.Atoi(s)
+				if err != nil {
+					t.Fatalf("parse clipboard pid %q: %v", s, err)
+				}
+				return pid
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for pid in %s (last error: %v)", path, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestCopyDetachesClipboardProcessFromTheTerminal(t *testing.T) {
 	dir := t.TempDir()
-	check := filepath.Join(dir, "sessions")
-	writeStub(t, dir, "wl-copy", `#!/bin/sh
-{
-  /bin/ps -o sid= -p $$
-  /bin/ps -o sid= -p $PPID
-} > `+check+`
-/bin/cat >/dev/null
-`)
+	pidFile := filepath.Join(dir, "pid")
+	writeStub(t, dir, "wl-copy", "#!/bin/sh\necho $$ > "+pidFile+"\nexec /bin/sleep 30\n")
 	t.Setenv("PATH", dir)
 	delivery, err := System{GOOS: "linux", Getenv: envMap(map[string]string{"WAYLAND_DISPLAY": "wayland-0"})}.Copy("recado://local/worker")
 	if err != nil {
 		t.Fatalf("Copy: %v", err)
 	}
-	if err := delivery.Wait(); err != nil {
-		t.Fatalf("wait: %v", err)
-	}
-	got, err := os.ReadFile(check)
+	pid := waitForPidFile(t, pidFile)
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+	childSession, err := unix.Getsid(pid)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("clipboard session: %v", err)
 	}
-	sessions := strings.Fields(string(got))
-	if len(sessions) != 2 {
-		t.Fatalf("sessions = %q, want child and parent session ids", got)
+	parentSession, err := unix.Getsid(os.Getpid())
+	if err != nil {
+		t.Fatalf("test session: %v", err)
 	}
-	if sessions[0] == sessions[1] {
-		t.Errorf("clipboard tool stayed in the TUI's session %q, want its own", sessions[0])
+	if childSession != pid {
+		t.Errorf("clipboard tool session = %d, want its own session %d", childSession, pid)
 	}
+	if childSession == parentSession {
+		t.Errorf("clipboard tool stayed in the TUI's session %d, want its own", childSession)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatalf("stop clipboard tool: %v", err)
+	}
+	_ = delivery.Wait()
 }
