@@ -45,10 +45,10 @@ rm -f "$1"
 unset ` + strings.Join(sessionUnsetVars(), " ") + `
 export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1
 shift 2
-subagent_suffix=${RECADO_ADDR#"${RECADO_ADDR%??????}"}
+subagent_suffix=${RECADO_ADDR#"${RECADO_ADDR%` + strings.Repeat("?", state.SuffixLen) + `}"}
 case "$subagent_suffix" in
-	[a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9])
-		subagent_tmpdir="$HOME/.cache/recado/tmp/$subagent_suffix"
+	` + strings.Repeat("["+state.SuffixAlphabet+"]", state.SuffixLen) + `)
+		subagent_tmpdir="$HOME/` + state.TempDirRel + `/$subagent_suffix"
 		if (umask 077 && mkdir -p "$subagent_tmpdir") 2>/dev/null; then
 			export TMPDIR="$subagent_tmpdir"
 		else
@@ -446,19 +446,20 @@ func launchName(stage string) string {
 	taken := map[string]struct{}{}
 	if recs, err := state.Open().List(); err == nil {
 		for _, rec := range recs {
-			taken[rec.Name] = struct{}{}
+			if suffix, ok := state.SubagentSuffix(rec.Name); ok {
+				taken[suffix] = struct{}{}
+			}
 		}
 	}
-	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 	for {
-		var b [6]byte
+		var b [state.SuffixLen]byte
 		rand.Read(b[:])
 		for i := range b {
-			b[i] = alphabet[int(b[i])%len(alphabet)]
+			b[i] = state.SuffixAlphabet[int(b[i])%len(state.SuffixAlphabet)]
 		}
-		name := "subagent-" + stage + "-" + string(b[:])
-		if _, exists := taken[name]; !exists {
-			return name
+		suffix := string(b[:])
+		if _, exists := taken[suffix]; !exists {
+			return "subagent-" + stage + "-" + suffix
 		}
 	}
 }

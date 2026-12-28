@@ -5,20 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vieitesss/recado/internal/launch/state"
 )
 
 func remoteTempRoot(rf *remoteFixture) string {
-	return filepath.Join(rf.remoteHome, ".cache", "recado", "tmp")
-}
-
-func writeRemoteTempFile(t *testing.T, dir, name, content string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", dir, err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s/%s: %v", dir, name, err)
-	}
+	return filepath.Join(rf.remoteHome, filepath.FromSlash(state.TempDirRel))
 }
 
 func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
@@ -28,12 +20,12 @@ func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
-		suffix := rec.Name[len(rec.Name)-6:]
+		suffix := remoteSuffix(t, rec.Name)
 		tmpRoot := remoteTempRoot(rf)
 		own := filepath.Join(tmpRoot, suffix)
 		other := filepath.Join(tmpRoot, "zzz999")
-		writeRemoteTempFile(t, filepath.Join(own, "nested"), "file", "mine")
-		writeRemoteTempFile(t, other, "keep.txt", "other")
+		writeAttachment(t, filepath.Join(own, "nested"), "file", "mine")
+		writeAttachment(t, other, "keep.txt", "other")
 
 		_, stderr, code := rf.run("close", rec.Name)
 		if code != 0 {
@@ -51,8 +43,8 @@ func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
-		if _, err := os.Stat(filepath.Join(rf.remoteHome, ".cache")); !os.IsNotExist(err) {
-			t.Skipf("remote cache unexpectedly exists before close: %v", err)
+		if err := os.RemoveAll(filepath.Join(rf.remoteHome, ".cache")); err != nil {
+			t.Fatalf("remove remote cache before close: %v", err)
 		}
 
 		_, stderr, code := rf.run("close", rec.Name)
@@ -68,10 +60,10 @@ func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
-		suffix := rec.Name[len(rec.Name)-6:]
+		suffix := remoteSuffix(t, rec.Name)
 		cacheDir := filepath.Join(rf.remoteHome, ".cache", "recado")
 		victim := filepath.Join(rf.root, "remote-victim")
-		writeRemoteTempFile(t, filepath.Join(victim, suffix), "victim.txt", "keep")
+		writeAttachment(t, filepath.Join(victim, suffix), "victim.txt", "keep")
 		if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -93,10 +85,10 @@ func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
-		suffix := rec.Name[len(rec.Name)-6:]
+		suffix := remoteSuffix(t, rec.Name)
 		tmpRoot := remoteTempRoot(rf)
 		victim := filepath.Join(rf.root, "remote-victim")
-		writeRemoteTempFile(t, victim, "victim.txt", "keep")
+		writeAttachment(t, victim, "victim.txt", "keep")
 		if err := os.MkdirAll(tmpRoot, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -118,13 +110,47 @@ func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
 		assertContains(t, stderr, "warning")
 	})
 
+	t.Run("does not follow symlinks inside the suffix folder", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		suffix := remoteSuffix(t, rec.Name)
+		own := filepath.Join(remoteTempRoot(rf), suffix)
+		victim := filepath.Join(rf.root, "remote-victim")
+		writeAttachment(t, victim, "victim.txt", "keep")
+		if err := os.Chmod(victim, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { makeTreeWritable(victim) })
+		if err := os.MkdirAll(own, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(own, "link")); err != nil {
+			t.Fatal(err)
+		}
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(victim, "victim.txt")); err != nil {
+			t.Fatalf("remote victim through inner symlink removed: %v", err)
+		}
+		if info, err := os.Stat(victim); err != nil || info.Mode().Perm() != 0o555 {
+			t.Fatalf("remote victim permissions through inner symlink changed: info=%v err=%v", info, err)
+		}
+		if _, err := os.Stat(own); !os.IsNotExist(err) {
+			t.Fatalf("remote own temp dir still exists: %v", err)
+		}
+	})
+
 	t.Run("follows symlinked cache path", func(t *testing.T) {
 		for _, level := range []string{"cache", "recado"} {
 			t.Run(level, func(t *testing.T) {
 				rf := newRemoteFixture(t)
 				launchRemoteForReturn(t, rf, "widget")
 				rec := rf.onlyRecord()
-				suffix := rec.Name[len(rec.Name)-6:]
+				suffix := remoteSuffix(t, rec.Name)
 				realCache := filepath.Join(rf.root, "remote-real-cache")
 				var own string
 				if err := os.RemoveAll(filepath.Join(rf.remoteHome, ".cache")); err != nil {
@@ -132,13 +158,13 @@ func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
 				}
 				if level == "cache" {
 					own = filepath.Join(realCache, "recado", "tmp", suffix)
-					writeRemoteTempFile(t, own, "scratch.txt", "mine")
+					writeAttachment(t, own, "scratch.txt", "mine")
 					if err := os.Symlink(realCache, filepath.Join(rf.remoteHome, ".cache")); err != nil {
 						t.Fatal(err)
 					}
 				} else {
 					own = filepath.Join(realCache, "tmp", suffix)
-					writeRemoteTempFile(t, own, "scratch.txt", "mine")
+					writeAttachment(t, own, "scratch.txt", "mine")
 					if err := os.MkdirAll(filepath.Join(rf.remoteHome, ".cache"), 0o755); err != nil {
 						t.Fatal(err)
 					}
@@ -165,10 +191,10 @@ func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
 		rf := newRemoteFixture(t)
 		launchRemoteForReturn(t, rf, "widget")
 		rec := rf.onlyRecord()
-		suffix := rec.Name[len(rec.Name)-6:]
+		suffix := remoteSuffix(t, rec.Name)
 		own := filepath.Join(remoteTempRoot(rf), suffix)
 		mod := filepath.Join(own, "gopath", "pkg", "mod", "example.com", "m@v1.0.0")
-		writeRemoteTempFile(t, mod, "go.mod", "module example.com/m\n")
+		writeAttachment(t, mod, "go.mod", "module example.com/m\n")
 		makeTreeReadOnly(t, own)
 		t.Cleanup(func() { makeTreeWritable(own) })
 
@@ -183,4 +209,33 @@ func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
 			t.Fatalf("deleting remote read-only temp dir warned:\n%s", stderr)
 		}
 	})
+
+	t.Run("removes its directory when remote worktree is already gone", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		suffix := remoteSuffix(t, rec.Name)
+		own := filepath.Join(remoteTempRoot(rf), suffix)
+		writeAttachment(t, own, "scratch.txt", "mine")
+		if err := os.RemoveAll(rec.CWD); err != nil {
+			t.Fatal(err)
+		}
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(own); !os.IsNotExist(err) {
+			t.Fatalf("remote temp dir survived gone-worktree close: %v", err)
+		}
+	})
+}
+
+func remoteSuffix(t *testing.T, name string) string {
+	t.Helper()
+	suffix, ok := state.SubagentSuffix(name)
+	if !ok {
+		t.Fatalf("subagent name %q has no valid suffix", name)
+	}
+	return suffix
 }

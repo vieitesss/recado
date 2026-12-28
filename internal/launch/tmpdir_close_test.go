@@ -5,20 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vieitesss/recado/internal/launch/state"
 )
 
 func localTempRoot(f *fixture) string {
-	return filepath.Join(f.home, ".cache", "recado", "tmp")
-}
-
-func writeLocalTempFile(t *testing.T, dir, name, content string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", dir, err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s/%s: %v", dir, name, err)
-	}
+	return filepath.Join(f.home, filepath.FromSlash(state.TempDirRel))
 }
 
 func seedLocalTempRecord(f *fixture, name string) {
@@ -39,9 +31,9 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 		tmpRoot := localTempRoot(f)
 		own := filepath.Join(tmpRoot, "abc123")
 		other := filepath.Join(tmpRoot, "zzz999")
-		writeLocalTempFile(t, own, "scratch.txt", "mine")
-		writeLocalTempFile(t, filepath.Join(own, "nested"), "file", "nested")
-		writeLocalTempFile(t, other, "keep.txt", "other")
+		writeAttachment(t, own, "scratch.txt", "mine")
+		writeAttachment(t, filepath.Join(own, "nested"), "file", "nested")
+		writeAttachment(t, other, "keep.txt", "other")
 		seedLocalTempRecord(f, "subagent-build-abc123")
 
 		_, stderr, code := f.run("close", "win-tmp")
@@ -73,7 +65,7 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 		f := newCloseNoGitFixture(t)
 		cacheDir := filepath.Join(f.home, ".cache", "recado")
 		victim := filepath.Join(f.root, "victim")
-		writeLocalTempFile(t, filepath.Join(victim, "abc123"), "victim.txt", "keep")
+		writeAttachment(t, filepath.Join(victim, "abc123"), "victim.txt", "keep")
 		if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +88,7 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 		f := newCloseNoGitFixture(t)
 		tmpRoot := localTempRoot(f)
 		victim := filepath.Join(f.root, "victim")
-		writeLocalTempFile(t, victim, "victim.txt", "keep")
+		writeAttachment(t, victim, "victim.txt", "keep")
 		if err := os.MkdirAll(tmpRoot, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +116,11 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 		tmpRoot := localTempRoot(f)
 		own := filepath.Join(tmpRoot, "abc123")
 		victim := filepath.Join(f.root, "victim")
-		writeLocalTempFile(t, victim, "victim.txt", "keep")
+		writeAttachment(t, victim, "victim.txt", "keep")
+		if err := os.Chmod(victim, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { makeTreeWritable(victim) })
 		if err := os.MkdirAll(own, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -140,6 +136,9 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(victim, "victim.txt")); err != nil {
 			t.Fatalf("victim through inner symlink removed: %v", err)
 		}
+		if info, err := os.Stat(victim); err != nil || info.Mode().Perm() != 0o555 {
+			t.Fatalf("victim permissions through inner symlink changed: info=%v err=%v", info, err)
+		}
 		if _, err := os.Stat(own); !os.IsNotExist(err) {
 			t.Fatalf("own temp dir still exists: %v", err)
 		}
@@ -149,7 +148,7 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 		f := newCloseNoGitFixture(t)
 		tmpRoot := localTempRoot(f)
 		target := filepath.Join(tmpRoot, "BAD123")
-		writeLocalTempFile(t, target, "keep.txt", "keep")
+		writeAttachment(t, target, "keep.txt", "keep")
 		seedLocalTempRecord(f, "subagent-build-BAD123")
 
 		_, stderr, code := f.run("close", "win-tmp")
@@ -165,8 +164,8 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 		f := newCloseNoGitFixture(t)
 		outsideOne := filepath.Join(f.home, ".cache", "victim")
 		outsideTwo := filepath.Join(f.home, ".cache", "recado", "victim")
-		writeLocalTempFile(t, outsideOne, "keep.txt", "keep")
-		writeLocalTempFile(t, outsideTwo, "keep.txt", "keep")
+		writeAttachment(t, outsideOne, "keep.txt", "keep")
+		writeAttachment(t, outsideTwo, "keep.txt", "keep")
 		seedLocalTempRecord(f, "../../victim")
 
 		_, stderr, code := f.run("close", "win-tmp")
@@ -183,7 +182,7 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 	t.Run("non-directory child is refused with warning", func(t *testing.T) {
 		f := newCloseNoGitFixture(t)
 		tmpRoot := localTempRoot(f)
-		writeLocalTempFile(t, tmpRoot, "abc123", "not a dir")
+		writeAttachment(t, tmpRoot, "abc123", "not a dir")
 		seedLocalTempRecord(f, "subagent-build-abc123")
 
 		_, stderr, code := f.run("close", "win-tmp")
@@ -204,13 +203,13 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 				var own string
 				if level == "cache" {
 					own = filepath.Join(realCache, "recado", "tmp", "abc123")
-					writeLocalTempFile(t, own, "scratch.txt", "mine")
+					writeAttachment(t, own, "scratch.txt", "mine")
 					if err := os.Symlink(realCache, filepath.Join(f.home, ".cache")); err != nil {
 						t.Fatal(err)
 					}
 				} else {
 					own = filepath.Join(realCache, "tmp", "abc123")
-					writeLocalTempFile(t, own, "scratch.txt", "mine")
+					writeAttachment(t, own, "scratch.txt", "mine")
 					if err := os.MkdirAll(filepath.Join(f.home, ".cache"), 0o755); err != nil {
 						t.Fatal(err)
 					}
@@ -238,7 +237,7 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 		f := newCloseNoGitFixture(t)
 		own := filepath.Join(localTempRoot(f), "abc123")
 		mod := filepath.Join(own, "gopath", "pkg", "mod", "example.com", "m@v1.0.0")
-		writeLocalTempFile(t, mod, "go.mod", "module example.com/m\n")
+		writeAttachment(t, mod, "go.mod", "module example.com/m\n")
 		makeTreeReadOnly(t, own)
 		t.Cleanup(func() { makeTreeWritable(own) })
 		seedLocalTempRecord(f, "subagent-build-abc123")
