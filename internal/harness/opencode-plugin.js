@@ -27,6 +27,11 @@ function deriveID(sessionID) {
 	return id || `opencode-${process.pid}`
 }
 
+function modelID(model) {
+	const id = typeof model === "string" ? model : model?.id
+	return typeof id === "string" ? id.trim() : ""
+}
+
 // RECADO_ADDR alone is a launcher naming this process. Beside RECADO_HARNESS,
 // even "opencode", it was exported by the parent session that spawned it.
 function launcherID() {
@@ -44,6 +49,7 @@ export default {
 		const owners = new Map()
 		const registered = new Set()
 		const directories = new Map()
+		const models = new Map()
 		const queued = []
 		const blocked = new Set()
 		const retryCredits = new Map()
@@ -66,11 +72,18 @@ export default {
 			return agent
 		}
 
+		function rememberModel(sessionID, model) {
+			const id = modelID(model)
+			if (sessionID && id) models.set(sessionID, id)
+		}
+
 		function hook(event, sessionID, endpoint, cwd, moved) {
 			const args = ["hook", "opencode", event, "--json"]
 			if (endpoint) args.push("--endpoint", endpoint)
 			if (event === "session-start" && cwd) args.push("--cwd", cwd)
 			if (event === "session-start" && moved) args.push("--moved")
+			const model = models.get(sessionID)
+			if (model) args.push("--model", model)
 			const agent = agentFor(sessionID)
 			if (agent === launcherID()) args.push("--launched")
 			const env = { ...process.env, RECADO_HARNESS: "opencode", RECADO_ADDR: agent }
@@ -106,6 +119,7 @@ export default {
 						}),
 					])
 					directory = session?.location?.directory ?? session?.data?.location?.directory ?? ""
+					if (!models.has(sessionID)) rememberModel(sessionID, session?.model ?? session?.data?.model)
 				} catch {
 					directory = ""
 				} finally {
@@ -379,6 +393,9 @@ export default {
 						? data?.form?.sessionID ?? data?.sessionID
 						: data?.sessionID
 					if (!sessionID) continue
+					if (event.type === "session.created" || event.type === "session.model.selected" || event.type === "session.step.started") {
+						rememberModel(sessionID, data?.model)
+					}
 					if (event.type !== "session.deleted" && prompting === sessionID) retryCredits.set(sessionID, (retryCredits.get(sessionID) ?? 0) + 1)
 					switch (event.type) {
 						case "session.created":
@@ -416,6 +433,7 @@ export default {
 							const agent = owners.get(sessionID)
 							owners.delete(sessionID)
 							directories.delete(sessionID)
+							models.delete(sessionID)
 							if (agent) {
 								sessions.delete(agent)
 								submitted.delete(agent)
