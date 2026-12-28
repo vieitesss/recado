@@ -48,9 +48,11 @@ of recado's delivery path: recovery and debugging, never the normal path.
 				msgs, err = st.Mailbox(target.Agent, store.MailboxOptions{
 					Meta: meta, ExcludeRead: !all, Claim: true, HandOver: true,
 				})
-			} else if has, hasErr := st.HasMailbox(target.Agent); hasErr != nil {
-				return hasErr
-			} else if has {
+			} else if _, statErr := os.Stat(st.MailboxPath(target.Agent)); statErr != nil {
+				if !errors.Is(statErr, os.ErrNotExist) {
+					return statErr
+				}
+			} else {
 				msgs, err = st.Mailbox(target.Agent, store.MailboxOptions{
 					Meta: meta, ExcludeRead: !all,
 				})
