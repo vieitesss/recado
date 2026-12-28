@@ -71,7 +71,9 @@ agents keep working. `recado tui` opens a read-only live view of the
 agents on this machine and on every configured one, grouped by machine.
 Subagents are nested under the agent that launched them, marked `@machine` when
 they run on another one. A machine that can't be reached says so and keeps its
-last known agents, dimmed. Arrows or `j`/`k` move, `r` refreshes and `q` quits.
+last known agents, dimmed. Arrows or `j`/`k` move, `d` opens the selected
+agent's detail, `r` refreshes, `esc` goes back to the list (and quits from it),
+and `q` quits.
 
 Agents use three commands:
 

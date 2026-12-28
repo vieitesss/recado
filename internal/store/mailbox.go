@@ -58,6 +58,9 @@ var (
 	ErrAmbiguousID  = errors.New("ambiguous message id")
 )
 
+// ErrMailboxBusy says ReadOnlyMailbox found another process holding the lock.
+var ErrMailboxBusy = errors.New("mailbox busy")
+
 // Store is a recado state directory.
 type Store struct {
 	root  string
@@ -261,6 +264,29 @@ func (s *Store) Messages(id string) ([]Message, error) {
 	f, err := s.lockMailbox(id, syscall.LOCK_SH)
 	if err != nil {
 		return nil, err
+	}
+	defer Unlock(f)
+	return s.messagesLocked(f, id)
+}
+
+// ReadOnlyMailbox returns id's mailbox without creating or changing any file
+// or mode, and without waiting: if the mailbox lock is held it returns
+// ErrMailboxBusy.
+func (s *Store) ReadOnlyMailbox(id string) ([]Message, error) {
+	if !addr.ValidID(id) {
+		return nil, fmt.Errorf("bad agent id %q", id)
+	}
+	path := s.MailboxPath(id)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, ErrMailboxBusy
+		}
+		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
 	defer Unlock(f)
 	return s.messagesLocked(f, id)
