@@ -99,10 +99,12 @@ func (r *Registry) validate(m Machine) error {
 // contents is what recado reads from machines.toml.
 type contents struct {
 	machines []Machine
+	peers    []Peer
 	// settings are the keys set directly under [machines], whose names Add
 	// cannot use for a table.
 	settings map[string]bool
 	selfID   string // [self] id, empty when there is none
+	listen   string // [self] listen as host:port, empty when there is none
 	hasSelf  bool   // the file defines self, with or without an id
 }
 
@@ -128,33 +130,41 @@ func (r *Registry) ListInFileOrder() ([]Machine, error) {
 func (r *Registry) read() (contents, error) {
 	data, err := os.ReadFile(r.Path)
 	if errors.Is(err, os.ErrNotExist) {
-		return contents{machines: []Machine{}}, nil
+		return contents{machines: []Machine{}, peers: []Peer{}}, nil
 	}
 	if err != nil {
 		return contents{}, err
 	}
 	var machines []Machine
-	var selfID string
-	inSelf, hasSelf := false, false
+	var machineLines []int
+	var peers []Peer
+	var peerLines []int
+	var selfID, listen string
+	inSelf, hasSelf, hasListen := false, false, false
 	seen := map[string]bool{}
+	seenPeers := map[string]bool{}
 	keys := map[string]bool{}
 	settings := map[string]bool{}
 	line := 0
-	fail := func(err error) (contents, error) {
+	top, inMachines, inMachine, inPeers, inPeer := true, false, false, false, false
+	failAt := func(line int, err error) (contents, error) {
 		return contents{}, fmt.Errorf("%s:%d: %w", r.Path, line, err)
 	}
+	fail := func(err error) (contents, error) { return failAt(line, err) }
 	finish := func() error {
-		if len(machines) == 0 {
-			return nil
+		if inMachine && len(machines) > 0 {
+			return r.validate(machines[len(machines)-1])
 		}
-		return r.validate(machines[len(machines)-1])
+		if inPeer && len(peers) > 0 {
+			return validatePeer(peers[len(peers)-1])
+		}
+		return nil
 	}
 	stmts, err := statements(string(data))
 	if err != nil {
 		line = stmts[len(stmts)-1].line
 		return fail(err)
 	}
-	top, inMachines, inMachine := true, false, false
 	for _, st := range stmts {
 		line = st.line
 		s := st.trimmed()
@@ -163,6 +173,9 @@ func (r *Registry) read() (contents, error) {
 		}
 		if strings.HasPrefix(s, "[") {
 			if err := finish(); err != nil {
+				if inPeer && len(peerLines) > 0 {
+					return failAt(peerLines[len(peerLines)-1], err)
+				}
 				return fail(err)
 			}
 			path, array, err := header(s)
@@ -172,7 +185,9 @@ func (r *Registry) read() (contents, error) {
 			top = false
 			inMachines = len(path) == 1 && path[0] == "machines"
 			inMachine = len(path) == 2 && path[0] == "machines"
-			if array && (inMachines || inMachine) {
+			inPeers = len(path) == 1 && path[0] == "peers"
+			inPeer = len(path) == 2 && path[0] == "peers"
+			if array && (inMachines || inMachine || inPeers || inPeer) {
 				return fail(fmt.Errorf("invalid table %q", s))
 			}
 			inSelf = len(path) == 1 && path[0] == "self"
@@ -182,15 +197,28 @@ func (r *Registry) read() (contents, error) {
 				}
 				hasSelf = true
 			}
-			if !inMachine {
+			if !inMachine && !inPeer {
 				continue
 			}
 			name := path[1]
-			if seen[name] {
-				return fail(fmt.Errorf("duplicate machine %q", name))
+			if inMachine {
+				if seen[name] {
+					return fail(fmt.Errorf("duplicate machine %q", name))
+				}
+				seen[name] = true
+				machines = append(machines, Machine{Name: name})
+				machineLines = append(machineLines, line)
+			} else {
+				if seenPeers[name] {
+					return fail(fmt.Errorf("duplicate peer %q", name))
+				}
+				if err := validatePeerName(name); err != nil {
+					return fail(err)
+				}
+				seenPeers[name] = true
+				peers = append(peers, Peer{Name: name})
+				peerLines = append(peerLines, line)
 			}
-			seen[name] = true
-			machines = append(machines, Machine{Name: name})
 			keys = map[string]bool{}
 			continue
 		}
@@ -199,14 +227,22 @@ func (r *Registry) read() (contents, error) {
 			return fail(fmt.Errorf("invalid line %q", s))
 		}
 		key := path[0]
-		// A machine written as a key would be lost if ignored: machines at the
-		// top level, or under [machines] an inline machine or a dotted kind or target.
+		if inPeer && len(peerLines) > 0 {
+			peerLines[len(peerLines)-1] = line
+		}
+		// A machine or peer written as a key would be lost if ignored: at the
+		// top level, or under its table an inline one or a dotted field.
 		last := path[len(path)-1]
 		value = strings.TrimSpace(value[1:])
 		definesMachine := inMachines && (len(path) > 1 && (last == "kind" || last == "target") ||
 			strings.HasPrefix(value, "{") && inlineTableHas(value, "kind", "target"))
+		definesPeer := inPeers && (len(path) > 1 && (last == "id" || last == "address" || last == "key") ||
+			strings.HasPrefix(value, "{") && inlineTableHas(value, "id", "address", "key"))
 		if top && key == "machines" || definesMachine {
 			return fail(fmt.Errorf("invalid key %q: write a [machines.NAME] table", key))
+		}
+		if top && key == "peers" || definesPeer {
+			return fail(fmt.Errorf("invalid key %q: write a [peers.NAME] table", key))
 		}
 		if top && key == "self" {
 			hasSelf = true
@@ -223,6 +259,51 @@ func (r *Registry) read() (contents, error) {
 			}
 			if _, err := addr.Parse("recado+upstream://" + selfID + "/agent"); err != nil {
 				return fail(fmt.Errorf("invalid [self] id %q", selfID))
+			}
+			continue
+		}
+		if inSelf && key == "listen" {
+			if len(path) > 1 || hasListen {
+				return fail(fmt.Errorf("invalid or duplicate key %q", key))
+			}
+			v, err := parseString(value)
+			if err != nil {
+				return fail(err)
+			}
+			if listen, err = normalizeListen(v); err != nil {
+				return fail(err)
+			}
+			hasListen = true
+			continue
+		}
+		if inPeer {
+			if key != "id" && key != "address" && key != "key" {
+				continue
+			}
+			if len(path) > 1 || keys[key] {
+				return fail(fmt.Errorf("invalid or duplicate key %q", key))
+			}
+			keys[key] = true
+			v, err := parseString(value)
+			if err != nil {
+				return fail(err)
+			}
+			p := &peers[len(peers)-1]
+			switch key {
+			case "id":
+				if err := validatePeerID(v); err != nil {
+					return fail(err)
+				}
+				p.ID = v
+			case "address":
+				if p.Address, err = normalizePeerAddress(v); err != nil {
+					return fail(err)
+				}
+			case "key":
+				if !validFingerprint(v) {
+					return fail(fmt.Errorf("invalid peer key fingerprint %q for peer %q", v, p.Name))
+				}
+				p.Key = v
 			}
 			continue
 		}
@@ -245,12 +326,59 @@ func (r *Registry) read() (contents, error) {
 		}
 	}
 	if err := finish(); err != nil {
+		if inPeer && len(peerLines) > 0 {
+			return failAt(peerLines[len(peerLines)-1], err)
+		}
 		return fail(err)
+	}
+	names := map[string]string{}
+	for i, m := range machines {
+		if selfID != "" && m.Name == selfID {
+			return failAt(machineLines[i], fmt.Errorf("machine name %q is this machine's [self] id", m.Name))
+		}
+		names[m.Name] = "machine"
+	}
+	for i, p := range peers {
+		if selfID != "" && p.Name == selfID {
+			return failAt(peerLines[i], fmt.Errorf("peer name %q is this machine's [self] id", p.Name))
+		}
+		if p.Name == p.ID {
+			return failAt(peerLines[i], fmt.Errorf("peer name %q equals its id", p.Name))
+		}
+		if selfID != "" && p.ID == selfID {
+			return failAt(peerLines[i], fmt.Errorf("peer id %q is this machine's [self] id", p.ID))
+		}
+		names[p.Name] = "peer"
+	}
+	peerIDs := map[string]string{}
+	for i, p := range peers {
+		if other, ok := peerIDs[p.ID]; ok {
+			return failAt(peerLines[i], fmt.Errorf("duplicate peer id %q (used by %q)", p.ID, other))
+		}
+		peerIDs[p.ID] = p.Name
+	}
+	for i, p := range peers {
+		if source, ok := names[p.ID]; ok {
+			return failAt(peerLines[i], fmt.Errorf("peer id %q equals a %s name %q", p.ID, source, p.ID))
+		}
+		if other, ok := peerIDs[p.Name]; ok {
+			return failAt(peerLines[i], fmt.Errorf("peer name %q equals the id of peer %q", p.Name, other))
+		}
 	}
 	if machines == nil {
 		machines = []Machine{}
 	}
-	return contents{machines: machines, settings: settings, selfID: selfID, hasSelf: hasSelf}, nil
+	if peers == nil {
+		peers = []Peer{}
+	}
+	return contents{machines: machines, peers: peers, settings: settings, selfID: selfID, listen: listen, hasSelf: hasSelf}, nil
+}
+
+// SelfListen returns the [self] listen address as host:port, including the
+// default port when the file omits it, or "" when the file has no listen.
+func (r *Registry) SelfListen() (string, error) {
+	c, err := r.read()
+	return c.listen, err
 }
 
 // SelfID returns this installation's permanent id, the machine name other
@@ -340,6 +468,14 @@ func (r *Registry) Add(name, kind, target string) error {
 			return fmt.Errorf("%w: machine %q already exists", ErrInvalidMachine, name)
 		}
 	}
+	if c.selfID != "" && name == c.selfID {
+		return fmt.Errorf("%w: name %q is this machine's [self] id", ErrInvalidMachine, name)
+	}
+	for _, p := range c.peers {
+		if p.ID == name {
+			return fmt.Errorf("%w: name %q is the id of peer %q", ErrInvalidMachine, name, p.Name)
+		}
+	}
 	data, err := os.ReadFile(r.Path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -362,16 +498,54 @@ func (r *Registry) Remove(name string) error {
 		return err
 	}
 	defer store.Unlock(lock)
-	if _, err := r.Lookup(name); err != nil {
-		return err
-	}
-	data, err := os.ReadFile(r.Path)
+	c, err := r.read()
 	if err != nil {
 		return err
 	}
+	found := false
+	seen := map[string]bool{}
+	var names []string
+	for _, m := range c.machines {
+		if !seen[m.Name] {
+			seen[m.Name] = true
+			names = append(names, m.Name)
+		}
+		if m.Name == name {
+			found = true
+		}
+	}
+	for _, p := range c.peers {
+		if !seen[p.Name] {
+			seen[p.Name] = true
+			names = append(names, p.Name)
+		}
+		if p.Name == name {
+			found = true
+		}
+	}
+	if !found {
+		sort.Strings(names)
+		list := strings.Join(names, ", ")
+		if list == "" {
+			list = "none configured"
+		}
+		return fmt.Errorf("%w %q (configured: %s)", ErrUnknownMachine, name, list)
+	}
+	raw, err := os.ReadFile(r.Path)
+	if err != nil {
+		return err
+	}
+	data, err := removeTables(raw, name, true, true)
+	if err != nil {
+		return err
+	}
+	return r.write(data)
+}
+
+func removeTables(data []byte, name string, machines, peers bool) ([]byte, error) {
 	stmts, err := statements(string(data))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var out strings.Builder
 	skip := false
@@ -380,10 +554,11 @@ func (r *Registry) Remove(name string) error {
 		if strings.HasPrefix(s, "[") {
 			path, _, err := header(s)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			// Nested tables belong to their machine and go with it.
-			skip = len(path) > 1 && path[0] == "machines" && path[1] == name
+			// Nested tables belong to their machine or peer and go with it.
+			skip = len(path) > 1 && path[1] == name &&
+				((machines && path[0] == "machines") || (peers && path[0] == "peers"))
 		}
 		if !skip || s == "" || strings.HasPrefix(s, "#") {
 			out.WriteString(st.text)
@@ -393,7 +568,7 @@ func (r *Registry) Remove(name string) error {
 	if strings.HasPrefix(string(data), "\ufeff") && !strings.HasPrefix(text, "\ufeff") {
 		text = "\ufeff" + text
 	}
-	return r.write([]byte(text))
+	return []byte(text), nil
 }
 
 // lineEnding is the newline style of the first line in data, or a plain
