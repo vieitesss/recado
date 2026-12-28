@@ -59,9 +59,20 @@ subagent_timeout=5
 if command -v systemd-run >/dev/null 2>&1 &&
 	command -v systemctl >/dev/null 2>&1 &&
 	command -v timeout >/dev/null 2>&1 &&
-	timeout "$subagent_timeout" systemctl --user set-property --runtime ` + subagentSlice + ` MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1 &&
-	timeout "$subagent_timeout" systemd-run ` + subagentScopeArgs + ` -- /bin/sh -c true >/dev/null 2>&1; then
-	exec systemd-run ` + subagentScopeArgs + ` -- "$@" "$prompt"
+	timeout "$subagent_timeout" systemctl --user set-property --runtime ` + subagentSlice + ` MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1; then
+	# Older systemd-run lacks --expand-environment=no and rejects it, so ask before passing it.
+	case "$(timeout "$subagent_timeout" systemd-run --help 2>/dev/null)" in
+	*--expand-environment*)
+		if timeout "$subagent_timeout" systemd-run ` + subagentScopeArgs + ` --expand-environment=no -- /bin/sh -c true >/dev/null 2>&1; then
+			exec systemd-run ` + subagentScopeArgs + ` --expand-environment=no -- "$@" "$prompt"
+		fi
+		;;
+	*)
+		if timeout "$subagent_timeout" systemd-run ` + subagentScopeArgs + ` -- /bin/sh -c true >/dev/null 2>&1; then
+			exec systemd-run ` + subagentScopeArgs + ` -- "$@" "$prompt"
+		fi
+		;;
+	esac
 fi
 printf "%s\n" "[subagent] warning: systemd-run or its user manager is unavailable; running without the Subagent memory cap" >&2
 exec "$@" "$prompt"
