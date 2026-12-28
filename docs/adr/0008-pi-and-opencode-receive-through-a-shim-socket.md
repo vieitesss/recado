@@ -37,14 +37,16 @@ Taking messages for a harness only claims them. Once they have been handed over,
 the claim is settled, and the start of a turn marks the settled ones read for
 harnesses that do not report reads themselves. A claim that was never settled
 returns to stored. Pi's extension reports a message read through `message-read`
-only once an assistant message that followed it ends with a `stopReason` other
-than `aborted` or `error`; a turn start leaves queued messages unread, so one
+once an assistant message in the same session ends with a `stopReason` other
+than `aborted` or `error` after Pi took it. Neither a turn start nor the end of
+a run marks queued messages read, and an `aborted` or `error` answer leaves a
+message Pi took pending for a retry or a later turn in the same session. One
 still waiting inside Pi, restored to the editor and cleared after Escape, or cut
-short by an abort or error stays queued and the next session receives it again.
-If the owner submits the restored text, Pi takes it as the user message and the
-following answer reports it read, so it is not sent again. Older Pi shims that
-send no `message-read` keep the turn-start behavior until `recado skill setup`
-installs the current shim.
+short by an abort or error with no later answer in the same session stays queued
+and the next session receives it again. If the owner submits the restored text,
+Pi takes it as the user message and the following answer reports it read, so it
+is not sent again. Older Pi shims that send no `message-read` keep the
+turn-start behavior until `recado skill setup` installs the current shim.
 
 ## Considered Options
 

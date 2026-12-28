@@ -132,15 +132,21 @@ export default function (pi: ExtensionAPI) {
 			.join("");
 	}
 
-	function tookMessage(message: { role?: string; content?: unknown } | undefined): string | undefined {
-		if (message?.role !== "user") return;
-		const text = messageText(message.content);
+	// Pi takes a pushed message when its first line appears as a whole line in
+	// a user message: Pi joins restored messages with a blank line, the owner
+	// may type around them, and an input extension may add lines.
+	function tookMessages(message: { role?: string; content?: unknown } | undefined): string[] {
+		if (message?.role !== "user") return [];
+		const lines = new Set(messageText(message.content).split("\n"));
+		const took: string[] = [];
 		for (const [id, sent] of submitted) {
-			if (!sent.taken && sent.text === text) {
+			const first = sent.text.split("\n")[0];
+			if (!sent.taken && first && lines.has(first)) {
 				sent.taken = true;
-				return id;
+				took.push(id);
 			}
 		}
+		return took;
 	}
 
 	async function reportRead(id: string) {
@@ -234,20 +240,17 @@ export default function (pi: ExtensionAPI) {
 		} finally {
 			running = false;
 			openPrompts = 0;
-			pendingRead.clear();
 		}
 	});
 	pi.on("message_start", (event) => {
-		const id = tookMessage(event.message);
-		if (!id) return;
-		pendingRead.add(id);
+		for (const id of tookMessages(event.message)) pendingRead.add(id);
 	});
 	pi.on("message_end", async (event) => {
 		const message = event.message as { role?: string; stopReason?: string } | undefined;
 		if (message?.role !== "assistant") return;
+		if (message.stopReason === "aborted" || message.stopReason === "error") return;
 		const ids = [...pendingRead];
 		pendingRead.clear();
-		if (message.stopReason === "aborted" || message.stopReason === "error") return;
 		await Promise.all(ids.map(reportRead));
 	});
 	pi.on("ui_prompt_start", (_event, ctx) => {
