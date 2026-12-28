@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -520,6 +521,102 @@ func TestListLeavesMailboxesUnchangedAndToleratesDamage(t *testing.T) {
 	for _, id := range []string{"corrupt", "unreadable"} {
 		if a := byID[id]; a.Unread != nil || a.LastMessage != nil {
 			t.Errorf("%s = %+v, want damaged mailbox fields absent", id, a)
+		}
+	}
+}
+
+func TestListDoesNotWaitOnAHeldMailboxLock(t *testing.T) {
+	st := hermetic(t)
+	root := os.Getenv("RECADO_STATE_DIR")
+	for _, id := range []string{"locked", "free"} {
+		register(t, st, store.Agent{ID: id, Harness: "fake", PID: os.Getpid()})
+		env, err := envelope.New(addr.Local("manager"), addr.Local(id), "message", "hello "+id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append(id, env, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holder, err := os.OpenFile(filepath.Join(root, "mail", "locked", "inbox.jsonl"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Flock(int(holder.Fd()), syscall.LOCK_UN) }()
+
+	type result struct {
+		list []agents.Agent
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		listed, _, err := agents.Lister{}.List(context.Background(), "", false)
+		done <- result{listed, err}
+	}()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("listing waited on a held Mailbox lock")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	byID := map[string]agents.Agent{}
+	for _, a := range got.list {
+		byID[a.ID] = a
+	}
+	if a := byID["locked"]; a.Unread != nil || a.LastMessage != nil {
+		t.Errorf("locked = %+v, want no unread count or last message while its lock is held", a)
+	}
+	if a := byID["free"]; a.Unread == nil || *a.Unread != 1 || a.LastMessage == nil || a.LastMessage.Text != "hello free" {
+		t.Errorf("free = %+v, want its fields listed beside the locked Mailbox", a)
+	}
+}
+
+func TestListKeepsMailboxModesAndReadsReadOnlyMailboxes(t *testing.T) {
+	st := hermetic(t)
+	root := os.Getenv("RECADO_STATE_DIR")
+	for _, id := range []string{"live", "readonly"} {
+		register(t, st, store.Agent{ID: id, Harness: "fake", PID: os.Getpid()})
+		env, err := envelope.New(addr.Local("manager"), addr.Local(id), "message", "hello "+id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append(id, env, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	modes := map[string]os.FileMode{
+		filepath.Join(root, "mail"):                            0o750,
+		filepath.Join(root, "mail", "live"):                    0o750,
+		filepath.Join(root, "mail", "live", "inbox.jsonl"):     0o640,
+		filepath.Join(root, "mail", "readonly"):                0o750,
+		filepath.Join(root, "mail", "readonly", "inbox.jsonl"): 0o400,
+	}
+	for path, mode := range modes {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := list(t, agents.Lister{}, "", false)
+	for _, id := range []string{"live", "readonly"} {
+		a := listed[id]
+		if a.Unread == nil || *a.Unread != 1 || a.LastMessage == nil || a.LastMessage.Text != "hello "+id {
+			t.Errorf("%s = %+v, want its fields read from a readable Mailbox", id, a)
+		}
+	}
+	for path, want := range modes {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %o, want %o left unchanged by the listing", path, got, want)
 		}
 	}
 }
