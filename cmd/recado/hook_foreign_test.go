@@ -29,6 +29,8 @@ func newForeignApp(t *testing.T) (*app, string) {
 		"RECADO_ADDR",
 		"RECADO_MANAGER",
 		"RECADO_PID",
+		"RECADO_PI_REPORTS_READ",
+		"RECADO_PI_SESSION_REASON",
 	} {
 		t.Setenv(name, "")
 	}
