@@ -92,7 +92,7 @@ func TestRemoteSourceReadsAndTranslates(t *testing.T) {
 	if err := registry.Add("pi", "ssh", "pi"); err != nil {
 		t.Fatal(err)
 	}
-	list, _, err := RemoteSource(context.Background(), agents.Lister{Machines: registry}, "pi", "me")()
+	list, _, err := RemoteSource(context.Background(), agents.Lister{Machines: registry}, "pi", "me")(false)
 	if err != nil {
 		t.Fatal(err)
 	}

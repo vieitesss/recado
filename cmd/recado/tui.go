@@ -21,12 +21,14 @@ read-only terminal view.
 
 Agents are grouped by machine. Those waiting on the owner come first, with
 Subagents nested under the agent that launched them, marked @MACHINE when
-they run on another one. When a machine can't be reached, its heading says so
-and its last known agents stay, dimmed. Machines added while the view is open
-show the next time it starts. Up/down and j/k select, d opens the selected
-agent's detail and esc goes back to the list, r refreshes, and q or ctrl+c
-quits from either; esc on the list quits. The view needs a terminal on stdin
-and stdout.`,
+they run on another one. A Subagent whose launch record is still open stays
+visible as gone once its machine lists it as no longer live, or as unknown
+while its machine hasn't answered. When a machine can't be reached, its
+heading says so and its last known agents stay, dimmed. Machines added while
+the view is open show the next time it starts. Up/down and j/k select, d opens
+the selected agent's detail and esc goes back to the list, r refreshes, and q
+or ctrl+c quits from either; esc on the list quits. The view needs a terminal
+on stdin and stdout.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			in, inOK := cmd.InOrStdin().(*os.File)
@@ -44,7 +46,7 @@ and stdout.`,
 	}
 }
 
-// tuiRecords reads this Machine's launch records for the view's detail pane.
+// tuiRecords reads this Machine's launch records for the view's rows and detail pane.
 // Missing records read as none; reading never creates the directory.
 func tuiRecords() ([]tui.LaunchRecord, error) {
 	recs, err := state.Open().List()
@@ -56,7 +58,7 @@ func tuiRecords() ([]tui.LaunchRecord, error) {
 		out[i] = tui.LaunchRecord{
 			Host: rec.Host, Name: rec.Name,
 			Stage: rec.Stage, Axis: rec.Axis, Item: rec.Item,
-			Caller: rec.Caller, Report: rec.Report, LaunchTime: rec.LaunchTime,
+			Caller: rec.Caller, CWD: rec.CWD, Report: rec.Report, LaunchTime: rec.LaunchTime,
 		}
 	}
 	return out, nil

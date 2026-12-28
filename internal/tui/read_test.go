@@ -81,7 +81,7 @@ func TestReadLeavesMailboxesAndRegistryUnchanged(t *testing.T) {
 			rexCalled = true
 			return nil, nil
 		},
-	})
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

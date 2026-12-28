@@ -38,7 +38,7 @@ func loadOnce(t *testing.T, m *Model) tea.Cmd {
 }
 
 func fixedSource(list []agents.Agent, damaged []error) Source {
-	return func() ([]agents.Agent, []error, error) { return list, damaged, nil }
+	return func(bool) ([]agents.Agent, []error, error) { return list, damaged, nil }
 }
 
 func viewText(m *Model) string {
@@ -130,7 +130,7 @@ func TestViewKeepsEachAgentOnOneLine(t *testing.T) {
 func TestFailedReadKeepsLastRowsAndShowsErrorOnOneLine(t *testing.T) {
 	a := liveAgent("one", "/home/me/dotfiles", "idle", 3)
 	calls := 0
-	source := func() ([]agents.Agent, []error, error) {
+	source := func(bool) ([]agents.Agent, []error, error) {
 		calls++
 		if calls == 1 {
 			return []agents.Agent{a}, nil, nil
@@ -178,7 +178,7 @@ func TestSlowReadNeverOverlapsTheNext(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	var calls, active, peak atomic.Int32
-	source := func() ([]agents.Agent, []error, error) {
+	source := func(bool) ([]agents.Agent, []error, error) {
 		calls.Add(1)
 		n := active.Add(1)
 		for {

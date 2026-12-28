@@ -60,7 +60,7 @@ func TestTuiRecordsMapsLaunchRecordsAndReportsReadErrors(t *testing.T) {
 	rec := state.Record{
 		Window: "w", Name: "worker", Host: "pi",
 		Stage: "review", Axis: "quality", Item: "widget",
-		Caller: "recado://local/manager", Report: "/repo/report.md",
+		Caller: "recado://local/manager", CWD: "/work/widget", Report: "/repo/report.md",
 		LaunchTime: launched,
 	}
 	if err := state.Open().Write(rec); err != nil {
@@ -72,7 +72,7 @@ func TestTuiRecordsMapsLaunchRecordsAndReportsReadErrors(t *testing.T) {
 	}
 	want := tui.LaunchRecord{
 		Host: "pi", Name: "worker", Stage: "review", Axis: "quality",
-		Item: "widget", Caller: "recado://local/manager",
+		Item: "widget", Caller: "recado://local/manager", CWD: "/work/widget",
 		Report: "/repo/report.md", LaunchTime: launched,
 	}
 	if len(got) != 1 || got[0] != want {

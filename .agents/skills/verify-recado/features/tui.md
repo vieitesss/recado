@@ -12,6 +12,7 @@ itself.
 - `tui-machines` shows other machines' agents, and says when one is unreachable.
 - `tui-keys` selects with Up/down or `j`/`k`, opens detail with `d`, refreshes with `r`, and quits with `q`, `esc` or `ctrl+c`.
 - `tui-detail` shows the selected agent's fields; `d` opens it, `esc` goes back, and `Enter` does nothing yet.
+- `tui-gone` shows a stopped agent whose launch record is still open as `gone`.
 
 ## How to get to it (user POV)
 
@@ -25,6 +26,7 @@ Preconditions: baseline, then one turn each: `$v type alice hello`, `$v type bob
 - **Detail.** `$v key tui d`, `$v wait tui 'Name: '` and `$v wait tui 'Address: recado://local/'` show the selected agent; `$v screen tui detail`. `$v key tui Enter` does nothing yet (`$v wait tui 'Name: '`), and `$v key tui Escape` goes back: `$v wait tui 'd detail'`.
 - **Refresh.** `$v type alice 'run: sleep 6'`, then `$v wait tui '1 waiting on you'`, `$v screen tui busy`. Alice says `busy`, below bob.
 - **Gone.** `$v wait tui '2 waiting on you'` once alice's turn ends, `$v stop bob`, then `$v wait tui '1 waiting on you'`. Bob's row is gone.
+- **Gone record.** Write a launch record by hand for the stopped bob: `mkdir -p "$RV/local/.local/state/subagent/windows" && printf '{"version":1,"window":"bob","name":"bob","host":"local","cwd":"%s","caller":"recado://local/alice"}\n' "$RV/local/work/bob" > "$RV/local/.local/state/subagent/windows/bob.json"`. `$v wait tui 'gone'` and `$v wait tui '~/work/bob'`: bob has a `gone` row under alice, then `$v screen tui gone-record`.
 - **Machines.** Before opening: `$v machine`, `$v agent worker remote`. After `$v tui`, `$v wait tui far`; worker's row is under `far`. Then `mv $RV/bin/ssh $RV/bin/ssh.off; ln -s /bin/false $RV/bin/ssh` (without a stand-in, the real ssh would run), `$v key tui r`, `$v wait tui 'far   unreachable, as of'`: the row stays. `mv -f $RV/bin/ssh.off $RV/bin/ssh` and press `r`: the heading is `far` again.
 - **Quit.** `$v key tui q`. The window closes: `$v screen tui` then fails.
 - **No terminal.** `$v run tui` exits non-zero.
