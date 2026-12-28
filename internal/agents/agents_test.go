@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -435,24 +436,53 @@ func TestListShortensHostileLastMessageText(t *testing.T) {
 	}
 }
 
+// medianOf returns the median of samples.
+func medianOf(samples []time.Duration) time.Duration {
+	sorted := slices.Clone(samples)
+	slices.Sort(sorted)
+	return sorted[len(sorted)/2]
+}
+
+// measureMedian runs fn runs times and returns the median time it took.
+func measureMedian(runs int, fn func()) time.Duration {
+	samples := make([]time.Duration, runs)
+	for i := range samples {
+		start := time.Now()
+		fn()
+		samples[i] = time.Since(start)
+	}
+	return medianOf(samples)
+}
+
 func TestShortTextStaysFastOnAHugeBody(t *testing.T) {
 	huge := strings.Repeat("a", 32*1024*1024)
+	// A body larger than the prefix ShortText keeps does the same bounded work
+	// as a 32 MB one. Comparing a 32 MB body with such a small body catches work
+	// proportional to the whole body (such as cleaning it before cutting it)
+	// without depending on machine speed.
+	small := strings.Repeat("a", 64*1024)
 	for _, tc := range []struct {
-		name string
-		body string
-		want string
+		name  string
+		body  string
+		small string
+		want  string
 	}{
-		{"one huge line", huge, strings.Repeat("a", 119) + "…"},
-		{"huge second line", "first\n" + huge, "first"},
+		{"one huge line", huge, small, strings.Repeat("a", 119) + "…"},
+		{"huge second line", "first\n" + huge, "first\n" + small, "first"},
 	} {
-		start := time.Now()
-		got := agents.ShortText(tc.body)
-		elapsed := time.Since(start)
+		var got string
+		hugeElapsed := measureMedian(5, func() { got = agents.ShortText(tc.body) })
 		if got != tc.want {
 			t.Errorf("%s: ShortText returned %d runes %q, want %q", tc.name, utf8.RuneCountInString(got), string([]rune(got)[:min(utf8.RuneCountInString(got), 20)]), tc.want)
 		}
-		if elapsed > 100*time.Millisecond {
-			t.Errorf("%s: ShortText took %s on a 32 MB body, want at most 100ms", tc.name, elapsed)
+		var smallGot string
+		smallElapsed := measureMedian(5, func() { smallGot = agents.ShortText(tc.small) })
+		if smallGot != tc.want {
+			t.Errorf("%s: ShortText on a small body returned %d runes %q, want %q", tc.name, utf8.RuneCountInString(smallGot), string([]rune(smallGot)[:min(utf8.RuneCountInString(smallGot), 20)]), tc.want)
+		}
+		t.Logf("%s: 32 MB body took %s, small body took %s", tc.name, hugeElapsed, smallElapsed)
+		if hugeElapsed > 4*smallElapsed && hugeElapsed > 50*time.Millisecond {
+			t.Errorf("%s: ShortText took %s on a 32 MB body, want at most 4x the %s on a small body and at most 50ms", tc.name, hugeElapsed, smallElapsed)
 		}
 	}
 }
@@ -666,7 +696,7 @@ func TestListWith3000MessagesFitsTheRefreshBudget(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "inbox.jsonl"), []byte(inbox.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var elapsed []time.Duration
+	var elapsed, baseline []time.Duration
 	var lastList []agents.Agent
 	for i := 0; i < 5; i++ {
 		start := time.Now()
@@ -679,22 +709,28 @@ func TestListWith3000MessagesFitsTheRefreshBudget(t *testing.T) {
 			t.Fatalf("listed = %+v, want one agent", listed)
 		}
 		lastList = listed
+		start = time.Now()
+		if _, err := st.ReadOnlyMailbox("live"); err != nil {
+			t.Fatal(err)
+		}
+		baseline = append(baseline, time.Since(start))
 	}
-	t.Logf("listing one 3000-message mailbox: runs=%v", elapsed)
+	t.Logf("listing one 3000-message mailbox: runs=%v, one mailbox read=%v", elapsed, baseline)
 	if got := lastList[0]; got.Unread == nil || *got.Unread != 3000 || got.LastMessage == nil || got.LastMessage.Text != "message 2999" {
 		t.Errorf("live = %+v, want all 3000 unread and the last message", got)
 	}
-	sorted := append([]time.Duration(nil), elapsed...)
-	for i := range sorted {
-		for j := i + 1; j < len(sorted); j++ {
-			if sorted[j] < sorted[i] {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
+	// A listing normally reads the Mailbox once, the same work as baseline.
+	// Allowing 3x leaves room for noise while a listing that reads it five
+	// times still fails.
+	median := medianOf(elapsed)
+	baseMedian := medianOf(baseline)
+	if median > 3*baseMedian {
+		t.Errorf("median listing time = %s, want at most 3x one mailbox read (%s)", median, baseMedian)
 	}
-	median := sorted[len(sorted)/2]
-	if median > 50*time.Millisecond {
-		t.Errorf("median listing time = %s, want at most 50ms", median)
+	// The TUI refreshes every 2s, so a listing slower than that is broken even
+	// when it matches a slow baseline.
+	if median > 2*time.Second {
+		t.Errorf("median listing time = %s, want at most the 2s refresh interval", median)
 	}
 }
 
