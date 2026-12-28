@@ -50,7 +50,7 @@ func (s System) Copy(text string) (wait func() error, err error) {
 	if overSSH(s.getenv) {
 		return nil, s.osc52(text)
 	}
-	name := nativeCommand(s.goos())
+	name := nativeCommand(s.goos(), s.getenv)
 	if name == "" {
 		return nil, s.osc52(text)
 	}
@@ -70,12 +70,14 @@ func overSSH(getenv func(string) string) bool {
 	return false
 }
 
-func nativeCommand(goos string) string {
+func nativeCommand(goos string, getenv func(string) string) string {
 	switch goos {
 	case "darwin":
 		return "pbcopy"
 	case "linux":
-		return "wl-copy"
+		if getenv("WAYLAND_DISPLAY") != "" {
+			return "wl-copy"
+		}
 	}
 	return ""
 }

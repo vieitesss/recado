@@ -30,7 +30,7 @@ func TestCopyUsesWLCopyOnLinuxWayland(t *testing.T) {
 	writeStub(t, dir, "wl-copy", stub)
 	t.Setenv("PATH", dir)
 	led := &bytes.Buffer{}
-	wait, err := System{GOOS: "linux", Getenv: envMap(nil), Out: led}.Copy("recado://local/worker")
+	wait, err := System{GOOS: "linux", Getenv: envMap(map[string]string{"WAYLAND_DISPLAY": "wayland-0"}), Out: led}.Copy("recado://local/worker")
 	if err != nil {
 		t.Fatalf("Copy: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestCopyReportsClipboardCommandFailure(t *testing.T) {
 	dir := t.TempDir()
 	writeStub(t, dir, "wl-copy", "#!/bin/sh\n/bin/cat >/dev/null\nexit 1\n")
 	t.Setenv("PATH", dir)
-	wait, err := System{GOOS: "linux", Getenv: envMap(nil)}.Copy("recado://local/worker")
+	wait, err := System{GOOS: "linux", Getenv: envMap(map[string]string{"WAYLAND_DISPLAY": "wayland-0"})}.Copy("recado://local/worker")
 	if err != nil {
 		t.Fatalf("Copy start: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestCopyDetachesClipboardProcessFromTheTerminal(t *testing.T) {
 /bin/cat >/dev/null
 `)
 	t.Setenv("PATH", dir)
-	wait, err := System{GOOS: "linux", Getenv: envMap(nil)}.Copy("recado://local/worker")
+	wait, err := System{GOOS: "linux", Getenv: envMap(map[string]string{"WAYLAND_DISPLAY": "wayland-0"})}.Copy("recado://local/worker")
 	if err != nil {
 		t.Fatalf("Copy: %v", err)
 	}

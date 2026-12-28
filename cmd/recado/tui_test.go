@@ -89,6 +89,7 @@ func TestTuiCopyUsesClipboardStandIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
+	t.Setenv("WAYLAND_DISPLAY", "wayland-nowhere")
 	for _, key := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
 		t.Setenv(key, "")
 	}
@@ -398,6 +399,7 @@ func TestTuiCopyKeepsClipboardAndLeavesNoTerminalBehind(t *testing.T) {
 		"TERM":             "xterm-256color",
 		"RECADO_HARNESS":   "",
 		"RECADO_ADDR":      "",
+		"WAYLAND_DISPLAY":  "wayland-nowhere",
 		"SSH_CONNECTION":   "",
 		"SSH_CLIENT":       "",
 		"SSH_TTY":          "",
