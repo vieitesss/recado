@@ -117,4 +117,70 @@ func TestCloseRemovesRemoteSubagentTempDir(t *testing.T) {
 		}
 		assertContains(t, stderr, "warning")
 	})
+
+	t.Run("follows symlinked cache path", func(t *testing.T) {
+		for _, level := range []string{"cache", "recado"} {
+			t.Run(level, func(t *testing.T) {
+				rf := newRemoteFixture(t)
+				launchRemoteForReturn(t, rf, "widget")
+				rec := rf.onlyRecord()
+				suffix := rec.Name[len(rec.Name)-6:]
+				realCache := filepath.Join(rf.root, "remote-real-cache")
+				var own string
+				if err := os.RemoveAll(filepath.Join(rf.remoteHome, ".cache")); err != nil {
+					t.Fatal(err)
+				}
+				if level == "cache" {
+					own = filepath.Join(realCache, "recado", "tmp", suffix)
+					writeRemoteTempFile(t, own, "scratch.txt", "mine")
+					if err := os.Symlink(realCache, filepath.Join(rf.remoteHome, ".cache")); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					own = filepath.Join(realCache, "tmp", suffix)
+					writeRemoteTempFile(t, own, "scratch.txt", "mine")
+					if err := os.MkdirAll(filepath.Join(rf.remoteHome, ".cache"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(realCache, filepath.Join(rf.remoteHome, ".cache", "recado")); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				_, stderr, code := rf.run("close", rec.Name)
+				if code != 0 {
+					t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+				}
+				if _, err := os.Stat(own); !os.IsNotExist(err) {
+					t.Fatalf("remote temp dir behind symlinked %s still exists: %v\nstderr:\n%s", level, err, stderr)
+				}
+				if strings.Contains(stderr, "warning") {
+					t.Fatalf("deleting remote temp dir behind symlinked %s warned:\n%s", level, stderr)
+				}
+			})
+		}
+	})
+
+	t.Run("removes read-only directories inside the suffix", func(t *testing.T) {
+		rf := newRemoteFixture(t)
+		launchRemoteForReturn(t, rf, "widget")
+		rec := rf.onlyRecord()
+		suffix := rec.Name[len(rec.Name)-6:]
+		own := filepath.Join(remoteTempRoot(rf), suffix)
+		mod := filepath.Join(own, "gopath", "pkg", "mod", "example.com", "m@v1.0.0")
+		writeRemoteTempFile(t, mod, "go.mod", "module example.com/m\n")
+		makeTreeReadOnly(t, own)
+		t.Cleanup(func() { makeTreeWritable(own) })
+
+		_, stderr, code := rf.run("close", rec.Name)
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(own); !os.IsNotExist(err) {
+			t.Fatalf("remote read-only temp dir still exists: %v\nstderr:\n%s", err, stderr)
+		}
+		if strings.Contains(stderr, "warning") {
+			t.Fatalf("deleting remote read-only temp dir warned:\n%s", stderr)
+		}
+	})
 }

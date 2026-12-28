@@ -195,4 +195,140 @@ func TestCloseRemovesLocalSubagentTempDir(t *testing.T) {
 		}
 		assertContains(t, stderr, "warning")
 	})
+
+	t.Run("follows symlinked cache path", func(t *testing.T) {
+		for _, level := range []string{"cache", "recado"} {
+			t.Run(level, func(t *testing.T) {
+				f := newCloseNoGitFixture(t)
+				realCache := filepath.Join(f.root, "real-cache")
+				var own string
+				if level == "cache" {
+					own = filepath.Join(realCache, "recado", "tmp", "abc123")
+					writeLocalTempFile(t, own, "scratch.txt", "mine")
+					if err := os.Symlink(realCache, filepath.Join(f.home, ".cache")); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					own = filepath.Join(realCache, "tmp", "abc123")
+					writeLocalTempFile(t, own, "scratch.txt", "mine")
+					if err := os.MkdirAll(filepath.Join(f.home, ".cache"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(realCache, filepath.Join(f.home, ".cache", "recado")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				seedLocalTempRecord(f, "subagent-build-abc123")
+
+				_, stderr, code := f.run("close", "win-tmp")
+				if code != 0 {
+					t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+				}
+				if _, err := os.Stat(own); !os.IsNotExist(err) {
+					t.Fatalf("temp dir behind symlinked %s still exists: %v\nstderr:\n%s", level, err, stderr)
+				}
+				if strings.Contains(stderr, "warning") {
+					t.Fatalf("deleting temp dir behind symlinked %s warned:\n%s", level, stderr)
+				}
+			})
+		}
+	})
+
+	t.Run("removes read-only directories inside the suffix folder", func(t *testing.T) {
+		f := newCloseNoGitFixture(t)
+		own := filepath.Join(localTempRoot(f), "abc123")
+		mod := filepath.Join(own, "gopath", "pkg", "mod", "example.com", "m@v1.0.0")
+		writeLocalTempFile(t, mod, "go.mod", "module example.com/m\n")
+		makeTreeReadOnly(t, own)
+		t.Cleanup(func() { makeTreeWritable(own) })
+		seedLocalTempRecord(f, "subagent-build-abc123")
+
+		_, stderr, code := f.run("close", "win-tmp")
+		if code != 0 {
+			t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(own); !os.IsNotExist(err) {
+			t.Fatalf("read-only temp dir still exists: %v\nstderr:\n%s", err, stderr)
+		}
+		if strings.Contains(stderr, "warning") {
+			t.Fatalf("deleting read-only temp dir warned:\n%s", stderr)
+		}
+	})
+}
+
+func TestCloseDeletesLocalTempDirAfterStoppingProcesses(t *testing.T) {
+	f := newCloseFixture(t)
+	worktree := filepath.Join(f.tmpDir, "wt")
+	createWorktree(t, f.repoDir, worktree, "wt")
+	f.seedRecord("", stateRecord{
+		Window: "win-1",
+		Block:  "block-1",
+		Name:   "subagent-build-abc123",
+		CWD:    worktree,
+		Host:   "local",
+	})
+	own := filepath.Join(localTempRoot(f), "abc123")
+	writer := startProcInDir(t, worktree, "bash", "-c", `trap '' INT; dir="$1"; while :; do mkdir -p "$dir"; : > "$dir/live"; sleep 0.01; done`, "_", own)
+	waitForCondition(t, "writer created temp file", func() bool {
+		_, err := os.Stat(filepath.Join(own, "live"))
+		return err == nil
+	})
+	f.useWindowPID("block-1", writer.pid)
+
+	_, stderr, code := f.run("close", "win-1")
+	if code != 0 {
+		t.Fatalf("close exit=%d stderr:\n%s", code, stderr)
+	}
+	if _, err := os.Stat(own); !os.IsNotExist(err) {
+		t.Fatalf("temp dir survived close: %v\nstderr:\n%s", err, stderr)
+	}
+}
+
+func makeTreeReadOnly(t *testing.T, root string) {
+	t.Helper()
+	var dirs, files []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			dirs = append(dirs, path)
+		} else {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	for _, file := range files {
+		if err := os.Chmod(file, 0o444); err != nil {
+			t.Fatalf("chmod %s: %v", file, err)
+		}
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Chmod(dirs[i], 0o555); err != nil {
+			t.Fatalf("chmod %s: %v", dirs[i], err)
+		}
+	}
+}
+
+func makeTreeWritable(root string) {
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(path, 0o755)
+		} else {
+			_ = os.Chmod(path, 0o644)
+		}
+		return nil
+	})
 }
