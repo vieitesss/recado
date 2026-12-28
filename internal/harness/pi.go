@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,42 @@ func (p *Pi) SingleSession() bool { return true }
 
 // MatchesProcess reports whether command runs a Pi process.
 func (p *Pi) MatchesProcess(command string) bool { return isProcess(command, "pi") }
+
+// FailOpen reports that Pi's extension has no blocking exit code to avoid:
+// it reports any hook failure and goes on.
+func (p *Pi) FailOpen() bool { return false }
+
+// PrepareHook reads the session replacement reason and whether the installed
+// shim reports messages reaching the model itself. Older shims send neither,
+// keeping the turn-start and same-process start behavior they had.
+func (p *Pi) PrepareHook(req HookRequest) (HookPlan, error) {
+	plan := DefaultHook(req)
+	plan.Process = piProcess(req.Env)
+	switch req.Event {
+	case "session-start":
+		if reason, ok := LookupEnv(req.Env, "RECADO_PI_SESSION_REASON"); ok {
+			switch reason {
+			case "new", "resume", "fork":
+				// These replace Pi's session runtime and discard its queues.
+				plan.ReplaceQueued = true
+			}
+		}
+	case "turn-start":
+		if _, ok := LookupEnv(req.Env, "RECADO_PI_REPORTS_READ"); ok {
+			plan.DeferRead = true
+		}
+	}
+	return plan, nil
+}
+
+func piProcess(env []string) int {
+	if v, ok := LookupEnv(env, "RECADO_PID"); ok {
+		if pid, err := strconv.Atoi(v); err == nil && pid > 0 {
+			return pid
+		}
+	}
+	return os.Getppid()
+}
 
 // Shims is the extension `recado skill setup` installs for Pi.
 func (p *Pi) Shims() ([]Shim, error) {
@@ -101,7 +138,7 @@ func (p *Pi) shim() (skill.File, error) {
 //go:embed pi-extension.ts
 var piExtension string
 
-const shimVersion = "11"
+const shimVersion = "12"
 
 // Extension is the file `recado skill setup` installs into Pi, version-stamped
 // on its first line.
