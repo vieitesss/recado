@@ -446,6 +446,41 @@ func TestFailedJumpKeepsSelectedRowVisible(t *testing.T) {
 	})
 }
 
+func TestFailedJumpLineSurvivesSmallWindows(t *testing.T) {
+	for height := 5; height >= 1; height-- {
+		t.Run(fmt.Sprintf("height %d", height), func(t *testing.T) {
+			agent := liveAgent("a1", "/home/me/a1", "busy", 1)
+			m := testModelWithJump(fixedSource([]agents.Agent{agent}, nil), nil, func(string) error {
+				return errors.New("unexpected jump")
+			})
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+			loadOnce(t, m)
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+			content := viewText(m)
+			lines := strings.Split(content, "\n")
+			if len(lines) != height {
+				t.Fatalf("rendered %d lines, want %d:\n%s", len(lines), height, content)
+			}
+			if !strings.Contains(content, "no recorded Rex block") {
+				t.Errorf("failure line missing at height %d:\n%s", height, content)
+			}
+			keys := false
+			for _, line := range lines {
+				if line == keysLine {
+					keys = true
+				}
+			}
+			if want := height >= 3; keys != want {
+				t.Errorf("key line shown = %v at height %d, want %v:\n%s", keys, height, want, content)
+			}
+			if height >= 2 && !strings.Contains(content, "~/a1") {
+				t.Errorf("selected row missing at height %d:\n%s", height, content)
+			}
+		})
+	}
+}
+
 func TestKeyLinesNameEnter(t *testing.T) {
 	if !strings.Contains(keysLine, "Enter jump") {
 		t.Errorf("list key line = %q, want Enter jump", keysLine)
