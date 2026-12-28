@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -45,7 +46,11 @@ needs a terminal on stdin and stdout.`,
 			}
 			tuiCtx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
-			return tui.Run(in, out, tui.LocalSource(lister), tuiRecords, a.tuiJump(tuiCtx), remotes...)
+			var running jumpRun
+			err = tui.Run(in, out, tui.LocalSource(lister), tuiRecords, running.track(tuiCtx, a.tuiJump(tuiCtx)), remotes...)
+			cancel()
+			running.stop()
+			return err
 		}),
 	}
 }
@@ -66,6 +71,35 @@ func tuiRecords() ([]tui.LaunchRecord, error) {
 		}
 	}
 	return out, nil
+}
+
+// jumpRun tracks jumps in flight so leaving the TUI can stop them before the
+// command exits.
+type jumpRun struct {
+	mu      sync.Mutex
+	stopped bool
+	wg      sync.WaitGroup
+}
+
+func (r *jumpRun) track(ctx context.Context, jump tui.Jump) tui.Jump {
+	return func(address string) error {
+		r.mu.Lock()
+		if r.stopped {
+			r.mu.Unlock()
+			return ctx.Err()
+		}
+		r.wg.Add(1)
+		r.mu.Unlock()
+		defer r.wg.Done()
+		return jump(address)
+	}
+}
+
+func (r *jumpRun) stop() {
+	r.mu.Lock()
+	r.stopped = true
+	r.mu.Unlock()
+	r.wg.Wait()
 }
 
 // tuiJump runs the same lookup and Rex jump as recado focus for the TUI.
