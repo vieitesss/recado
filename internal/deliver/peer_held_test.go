@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/store"
 )
 
 // countHeldReads counts how often each held message file is read.
@@ -119,4 +123,60 @@ func heldIDs(t *testing.T, f *fixture) []string {
 		ids = append(ids, m.Envelope.ID)
 	}
 	return ids
+}
+
+// slowPush holds every push until release is closed.
+type slowPush struct {
+	harness.Harness
+	pushing chan struct{}
+	release chan struct{}
+}
+
+func (h slowPush) Push(agent store.Agent, msg harness.Outgoing) error {
+	h.pushing <- struct{}{}
+	<-h.release
+	return h.Harness.Push(agent, msg)
+}
+
+func TestPeerRefusalNoticeLeavesTheQueueUnlocked(t *testing.T) {
+	f := setup(t, false)
+	f.svc.Machines = peerRegistry(t, "beta")
+	f.register(t, "manager", os.Getpid(), store.AgentIdle)
+	slow := slowPush{Harness: f.fake, pushing: make(chan struct{}, 1), release: make(chan struct{})}
+	f.svc.Harnesses = harness.Set{slow}
+	f.svc.SendPeer = func(_ machine.Peer, env envelope.Envelope) PeerResult {
+		if env.Body == "body-000" {
+			return PeerResult{Outcome: PeerRefused, Reason: "no such agent"}
+		}
+		return PeerResult{Outcome: PeerStored}
+	}
+	enqueueHeld(t, f, 1)
+	refused := heldIDs(t, f)[0]
+	sent := make(chan error, 1)
+	env := peerEnvelope(t, "recado://beta/worker", false)
+	env.From = addr.Local("other")
+	go func() {
+		_, err := f.svc.Send(env, nil)
+		sent <- err
+	}()
+	select {
+	case <-slow.pushing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sender was not told")
+	}
+	listed := make(chan []string, 1)
+	go func() { listed <- heldIDs(t, f) }()
+	select {
+	case ids := <-listed:
+		// Told first, removed after.
+		if len(ids) == 0 || ids[0] != refused {
+			t.Errorf("held while telling = %v, want %s still first", ids, refused)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the queue stayed locked while its sender was told")
+	}
+	close(slow.release)
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
 }
