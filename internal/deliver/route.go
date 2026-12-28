@@ -7,6 +7,7 @@ import (
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -18,6 +19,7 @@ const (
 	RouteMailbox OutboundRoute = "mailbox"
 	RouteCommand OutboundRoute = "command"
 	RouteOutbox  OutboundRoute = "outbox"
+	RoutePeer    OutboundRoute = "peer"
 )
 
 // Enroller records id as a Sender for machine, so replies can come back.
@@ -60,24 +62,37 @@ func (s *Service) PassOn(env envelope.Envelope) (Result, error) {
 }
 
 // routeOf is the one place that maps a recipient to its outbound route.
-func routeOf(env envelope.Envelope) OutboundRoute {
+func (s *Service) routeOf(env envelope.Envelope) (OutboundRoute, machine.Peer, error) {
 	switch {
 	case env.To.Upstream:
-		return RouteOutbox
+		return RouteOutbox, machine.Peer{}, nil
 	case env.To.IsLocal():
-		return RouteMailbox
-	default:
-		return RouteCommand
+		return RouteMailbox, machine.Peer{}, nil
 	}
+	if s.Machines != nil {
+		p, err := s.Machines.LookupPeer(env.To.Machine)
+		switch {
+		case err == nil:
+			return RoutePeer, p, nil
+		case !errors.Is(err, machine.ErrUnknownPeer):
+			return "", machine.Peer{}, err
+		}
+	}
+	return RouteCommand, machine.Peer{}, nil
 }
 
 // deliverOnRoute sends an envelope along routeOf's choice and reports the
 // result. One method per route does the route's work.
 func (s *Service) deliverOnRoute(env envelope.Envelope, sending bool, enroll Enroller) (Result, error) {
-	route := routeOf(env)
+	route, peer, err := s.routeOf(env)
+	if err != nil {
+		return Result{}, err
+	}
 	switch route {
 	case RouteOutbox:
 		return s.toOutbox(env)
+	case RoutePeer:
+		return s.toPeer(env, peer)
 	case RouteCommand:
 		return s.toCommand(env, sending, enroll)
 	case RouteMailbox:

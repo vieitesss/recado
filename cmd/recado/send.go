@@ -29,12 +29,13 @@ func (a *app) newSendCmd() *cobra.Command {
 
 TEXT may be "-" to read the body from stdin. TO is an agent id (or a unique
 prefix or suffix of one), or the name "recado agents" shows for it. A bare TO
-means this machine; recado://<machine>/<id> sends through a configured machine.
+means this machine; recado://<machine>/<id> reaches a pinned machine directly
+and goes through its configured route otherwise.
 
 Use --file PATH (repeatable) to attach files. The recipient sees an attached:
 <path> line for each; paths written in TEXT are not attached. Up to 5 MB total
-per message. Attachments to an Upstream address travel inside the envelope
-through the Relay.`,
+per message. Attachments to a Peer or an Upstream address travel inside the
+envelope.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
@@ -61,10 +62,12 @@ func (a *app) newAskCmd() *cobra.Command {
 It does not block: end your turn and the answer arrives as your next turn, or,
 on a busy Pi, inside the running turn.
 
+A pinned machine is reached directly.
+
 Use --file PATH (repeatable) to attach files. The recipient sees an attached:
 <path> line for each; paths written in QUESTION are not attached. Up to 5 MB
-total per message. Attachments to an Upstream address travel inside the
-envelope through the Relay.`,
+total per message. Attachments to a Peer or an Upstream address travel inside
+the envelope.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
@@ -89,10 +92,12 @@ func (a *app) newReplyCmd() *cobra.Command {
 The answer goes to that message's sender, carries its id in reply_to, and
 copies its meta. Always name the message: never "the last question".
 
+If the message came from a pinned machine, the answer goes there directly.
+
 Use --file PATH (repeatable) to attach files; the recipient sees an attached:
 <path> line for each, up to 5 MB total. Paths written in TEXT are not attached.
-Attachments to a message from an Upstream address reply through the Relay
-inside the envelope.`,
+Attachments to a message from a Peer or an Upstream address travel inside the
+envelope.`,
 		Args: cobra.ExactArgs(2),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			body, err := readBody(cmd, args[1])
