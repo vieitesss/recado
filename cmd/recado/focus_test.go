@@ -488,6 +488,30 @@ func TestFocusSeveralAppsUnsettledListsThemWithoutChangingRex(t *testing.T) {
 	}
 }
 
+func TestFocusBlockIsAlwaysReadAsABlock(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	writeAgent(t, a, "worker", liveAgent("worker", "build", "--autostart=false"))
+	f := &fakeFocusRex{run: func(args []string) ([]byte, []byte, error) {
+		want := []string{"--autostart=false", "block", "inspect", "--json", "--", "--autostart=false"}
+		if !reflect.DeepEqual(args, want) {
+			return nil, nil, fmt.Errorf("unexpected rex call %q", args)
+		}
+		return nil, []byte("Error: block target \"--autostart=false\" not found\n"), fmt.Errorf("exit status 1")
+	}}
+	a.focusRex = f.runner()
+	_, err := exec(t, a, "", "focus", "worker")
+	if exitCode(err) != 1 {
+		t.Fatalf("focus flag-like block: exit %d, want 1 (err %v)", exitCode(err), err)
+	}
+	if !strings.Contains(err.Error(), "Rex block no longer exists") {
+		t.Errorf("err = %v, want Rex block no longer exists", err)
+	}
+	want := [][]string{{"--autostart=false", "block", "inspect", "--json", "--", "--autostart=false"}}
+	if !reflect.DeepEqual(f.calls, want) {
+		t.Errorf("rex calls = %q, want only %q", f.calls, want)
+	}
+}
+
 func TestFocusSanitizesRexAndRegistryText(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	writeAgent(t, a, "worker", fmt.Sprintf(`{"harness":"fake","pid":%d,"name":"\u001b[31mbuild\u001b[0m\u0007","rex_block":"block-1"}`, os.Getpid()))
