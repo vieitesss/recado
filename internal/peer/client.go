@@ -11,8 +11,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
+	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/envelope"
@@ -73,22 +73,26 @@ func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope
 	}
 	var dialer net.Dialer
 	tr := &http.Transport{
-		ForceAttemptHTTP2: false,
+		ForceAttemptHTTP2:     false,
+		ExpectContinueTimeout: time.Second,
 		DialTLSContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dialer.DialContext(ctx, network, address)
 			if err != nil {
 				if ctx.Err() != nil {
-					return nil, ctx.Err()
+					return nil, fmt.Errorf("%w: %w", ErrUnreachable, ctx.Err())
 				}
-				return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+				return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
 			}
 			tlsConn := tls.Client(conn, tlsConfig)
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				_ = conn.Close()
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
+				if isKeyFailure(err) {
+					return nil, fmt.Errorf("%w: %w", ErrKey, err)
 				}
-				return nil, fmt.Errorf("%w: %v", ErrKey, err)
+				if ctx.Err() != nil {
+					return nil, fmt.Errorf("%w: %w", ErrUnreachable, ctx.Err())
+				}
+				return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
 			}
 			return tlsConn, nil
 		},
@@ -105,10 +109,13 @@ func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope
 		return Result{Outcome: TryAgain, Err: err}
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Expect", "100-continue")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		if isTLSFailure(err) {
+		if isKeyFailure(err) {
 			err = fmt.Errorf("%w: %w", ErrKey, err)
+		} else if !errors.Is(err, ErrUnreachable) {
+			err = fmt.Errorf("%w: %w", ErrUnreachable, err)
 		}
 		return Result{Outcome: TryAgain, Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
 	}
@@ -130,6 +137,9 @@ func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope
 			c.refused(p, env, refusal.Refused)
 			return Result{Outcome: Refused, Code: refusal.Refused, Reason: refusal.Reason}
 		}
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return Result{Outcome: TryAgain, Err: fmt.Errorf("%w: peer %q refused the connection without a refusal code", ErrKey, p.Name)}
 	}
 	return Result{Outcome: TryAgain, Err: fmt.Errorf("peer %q answered %s", p.Name, resp.Status)}
 }
@@ -167,14 +177,58 @@ func (c *Client) tlsConfig(p machine.Peer) (*tls.Config, error) {
 	}, nil
 }
 
-// isTLSFailure recognizes a TLS alert or error that surfaced after the
-// client-side handshake returned, such as a server rejecting the client
-// certificate in TLS 1.3.
-func isTLSFailure(err error) bool {
-	if errors.Is(err, ErrKey) || errors.Is(err, ErrUnreachable) {
-		return errors.Is(err, ErrKey)
+func isKeyFailure(err error) bool {
+	return errors.Is(err, ErrKey) || isCertAlert(err)
+}
+
+// isCertAlert recognizes a TLS alert about a certificate. Go reports a
+// received alert as a *net.OpError with Op "remote error" and an unexported
+// alert value, so after matching that type this checks its known certificate
+// alert names; where Go exposes tls.AlertError, its numeric code is used.
+func isCertAlert(err error) bool {
+	pending := []error{err}
+	for len(pending) > 0 {
+		current := pending[0]
+		pending = pending[1:]
+		if current == nil {
+			continue
+		}
+		if opErr, ok := current.(*net.OpError); ok && opErr.Op == "remote error" && opErr.Err != nil {
+			if isCertAlertName(opErr.Err.Error()) {
+				return true
+			}
+		}
+		if alert, ok := current.(tls.AlertError); ok {
+			switch uint8(alert) {
+			case 42, 43, 44, 45, 46, 48, 111, 113, 114, 116:
+				return true
+			}
+		}
+		switch e := current.(type) {
+		case interface{ Unwrap() error }:
+			pending = append(pending, e.Unwrap())
+		case interface{ Unwrap() []error }:
+			pending = append(pending, e.Unwrap()...)
+		}
 	}
-	return strings.Contains(err.Error(), "tls:")
+	return false
+}
+
+func isCertAlertName(name string) bool {
+	switch name {
+	case "tls: bad certificate",
+		"tls: unsupported certificate",
+		"tls: revoked certificate",
+		"tls: expired certificate",
+		"tls: unknown certificate",
+		"tls: unknown certificate authority",
+		"tls: certificate unobtainable",
+		"tls: bad certificate status response",
+		"tls: bad certificate hash value",
+		"tls: certificate required":
+		return true
+	}
+	return false
 }
 
 func (c *Client) refused(p machine.Peer, env envelope.Envelope, code string) {
@@ -183,6 +237,6 @@ func (c *Client) refused(p machine.Peer, env envelope.Envelope, code string) {
 	}
 	c.logMu.Lock()
 	defer c.logMu.Unlock()
-	fmt.Fprintf(c.Log, "refused %s: peer %s (%s) agent %s to %s id %s\n",
+	fmt.Fprintf(c.Log, "refused %s: peer %q (%q) agent %q to %q id %q\n",
 		code, p.Name, p.ID, env.From.Agent, env.To.Agent, env.ID)
 }

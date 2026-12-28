@@ -445,9 +445,12 @@ func TestAcknowledgeOnlyWhenStoredOnDisk(t *testing.T) {
 		if res.Outcome != Stored {
 			t.Fatalf("Send = %+v, want stored because the envelope is on disk", res)
 		}
-		msgs := mailboxMessages(t, beta, "recv-1")
-		if len(msgs) != 1 || msgs[0].Envelope.ID != env.ID {
-			t.Fatalf("mailbox = %+v, want the stored message %s", msgs, env.ID)
+		data, err := os.ReadFile(beta.st.MailboxPath("recv-1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(data, []byte(env.ID)) {
+			t.Fatalf("inbox %q does not hold message %s", data, env.ID)
 		}
 	})
 

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -60,10 +62,11 @@ func (s *Server) HTTPServer() *http.Server {
 // now.
 func (s *Server) TLSConfig() *tls.Config {
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		MaxVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{s.Key.Certificate()},
-		ClientAuth:   tls.RequireAnyClientCert,
+		MinVersion:             tls.VersionTLS13,
+		MaxVersion:             tls.VersionTLS13,
+		Certificates:           []tls.Certificate{s.Key.Certificate()},
+		ClientAuth:             tls.RequireAnyClientCert,
+		SessionTicketsDisabled: true,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {
 				return errors.New("peer presented no certificate")
@@ -103,7 +106,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, errNotPinned) {
 			s.logf("refused %s: certificate is not pinned\n", refusedSender)
-			writeRefusal(w, http.StatusForbidden, refusedSender, "peer is not pinned")
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -128,7 +132,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	fromAgent, toAgent := env.From.Agent, env.To.Agent
 	if !env.From.Upstream || env.From.Machine != peerInfo.ID {
-		s.logf("from mismatch: peer %s (%s) from %s to %s id %s\n",
+		s.logf("from mismatch: peer %q (%q) from %q to %q id %q\n",
 			peerInfo.Name, peerInfo.ID, env.From.String(), env.To.String(), env.ID)
 		writeRefusal(w, http.StatusForbidden, refusedSender, "from does not match the authenticated peer")
 		return
@@ -149,13 +153,40 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ans := s.Service.Accept(env, peerInfo.Name, route)
 	switch ans.Outcome {
-	case deliver.Accepted, deliver.AlreadyHad:
+	case deliver.Accepted:
 		writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
-	case deliver.Refused:
-		status, code := refusalFor(ans.Refusal)
-		s.refuse(w, status, code, ans.Reason, peerInfo, fromAgent, toAgent, env.ID, true)
-	case deliver.TryLater:
-		w.WriteHeader(http.StatusServiceUnavailable)
+	case deliver.AlreadyHad:
+		from, err := storedSender(s.Service.Store, ans.File, env.ID)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if !samePeerSender(from, peerInfo) {
+			s.refuse(w, http.StatusUnprocessableEntity, refusedInvalid,
+				"message id is already used by another message",
+				peerInfo, fromAgent, toAgent, env.ID, true)
+			return
+		}
+		if err := syncStored(s.Service.Store, ans.File); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
+	case deliver.Refused, deliver.TryLater:
+		if ans.Stored && ans.Agent != "" {
+			if err := syncStored(s.Service.Store, s.Service.Store.MailboxPath(ans.Agent)); err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
+			return
+		}
+		if ans.Outcome == deliver.Refused {
+			status, code := refusalFor(ans.Refusal)
+			s.refuse(w, status, code, ans.Reason, peerInfo, fromAgent, toAgent, env.ID, true)
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 	default:
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
@@ -218,9 +249,44 @@ func messageHolder(ctx context.Context, st *store.Store, id string) (string, err
 	return "", nil
 }
 
+func samePeerSender(from addr.Address, p machine.Peer) bool {
+	if from.Upstream {
+		return from.Machine == p.ID
+	}
+	return from.Machine == p.Name
+}
+
+func storedSender(st *store.Store, file, id string) (addr.Address, error) {
+	if file == "" {
+		return addr.Address{}, fmt.Errorf("stored file for message %s is unknown", id)
+	}
+	agent := filepath.Base(filepath.Dir(file))
+	msgs, err := st.Messages(agent)
+	if err != nil {
+		return addr.Address{}, err
+	}
+	for _, m := range msgs {
+		if m.Envelope.ID == id {
+			return m.Envelope.From, nil
+		}
+	}
+	return addr.Address{}, fmt.Errorf("message %s is not in %s", id, file)
+}
+
+func syncStored(st *store.Store, file string) error {
+	if file == "" {
+		return nil
+	}
+	err := st.SyncStored(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func (s *Server) refuse(w http.ResponseWriter, status int, code, reason string, p machine.Peer, fromAgent, toAgent, id string, log bool) {
 	if log {
-		s.logf("refused %s: peer %s (%s) agent %s to %s id %s\n",
+		s.logf("refused %s: peer %q (%q) agent %q to %q id %q\n",
 			code, p.Name, p.ID, fromAgent, toAgent, id)
 	}
 	writeRefusal(w, status, code, reason)
