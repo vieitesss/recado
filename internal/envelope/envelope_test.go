@@ -2,10 +2,13 @@ package envelope
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/oklog/ulid/v2"
 
 	"github.com/vieitesss/recado/internal/addr"
 )
@@ -327,6 +330,29 @@ func TestDecodeCanonicalizesReplyTo(t *testing.T) {
 	}
 	if env.ReplyTo != "01JB7Q4W2Z6ZC9M1Z3X4Y5W6T7" {
 		t.Errorf("reply_to = %q, want canonical uppercase", env.ReplyTo)
+	}
+}
+
+func TestNewIDTakesEntropyFromCryptoRand(t *testing.T) {
+	first := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	second := []byte{9, 8, 7, 6, 5, 4, 3, 2, 1, 0}
+	r := bytes.NewReader(append(append([]byte{}, first...), second...))
+	old := rand.Reader
+	rand.Reader = r
+	t.Cleanup(func() { rand.Reader = old })
+
+	for i, want := range [][]byte{first, second} {
+		id := NewID()
+		got, err := ulid.ParseStrict(id)
+		if err != nil {
+			t.Fatalf("NewID() = %q: %v", id, err)
+		}
+		if !bytes.Equal(got[6:], want) {
+			t.Errorf("call %d: NewID() entropy = %x, want the bytes read from crypto/rand: %x", i+1, got[6:], want)
+		}
+	}
+	if r.Len() != 0 {
+		t.Errorf("NewID() left %d bytes of the crypto/rand entropy unread", r.Len())
 	}
 }
 
