@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -138,6 +140,139 @@ func TestTuiRecordsMapsLaunchRecordsAndReportsReadErrors(t *testing.T) {
 	if _, err := tuiRecords(); err == nil {
 		t.Error("tuiRecords read a broken records path without error")
 	}
+}
+
+func TestTuiQuitEndsRunningJump(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{"q", "q"},
+		{"escape", "\x1b"},
+		{"ctrl+c", "\x03"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.Mkdir(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(dir, "rex.pid")
+			rex := fmt.Sprintf("#!/bin/sh\necho $$ > '%s'\nexec sleep 30\n", marker)
+			if err := os.WriteFile(filepath.Join(bin, "rex"), []byte(rex), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+			t.Setenv("HOME", filepath.Join(dir, "home"))
+			t.Setenv("TERM", "xterm-256color")
+
+			a, _ := newTestApp(t, false)
+			writeAgent(t, a, "worker", liveAgent("worker", "build", "block-1"))
+			master, slave := openTestPTY(t)
+			defer master.Close()
+			defer slave.Close()
+
+			root := newRootCmd(a)
+			root.SetArgs([]string{"tui"})
+			root.SetIn(slave)
+			root.SetOut(slave)
+			root.SetErr(slave)
+			done := make(chan error, 1)
+			go func() { done <- root.ExecuteContext(context.Background()) }()
+
+			chunks := make(chan string, 64)
+			go func() {
+				buf := make([]byte, 4096)
+				for {
+					n, err := master.Read(buf)
+					if n > 0 {
+						chunks <- string(buf[:n])
+					}
+					if err != nil {
+						close(chunks)
+						return
+					}
+				}
+			}()
+			var seen strings.Builder
+			waitForTuiText(t, chunks, &seen, "work/worker")
+
+			if _, err := master.WriteString("\r"); err != nil {
+				t.Fatalf("send Enter: %v", err)
+			}
+			pid := waitForPidFile(t, marker)
+			defer func() {
+				if processAlive(pid) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			}()
+
+			if _, err := master.WriteString(tc.key); err != nil {
+				t.Fatalf("send %s: %v", tc.name, err)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("tui exited with %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("tui did not exit after %s", tc.name)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for processAlive(pid) {
+				if time.Now().After(deadline) {
+					t.Fatalf("rex pid %d still running after leaving the TUI (output:\n%s)", pid, seen.String())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
+func waitForTuiText(t *testing.T, chunks <-chan string, seen *strings.Builder, want string) {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		if strings.Contains(seen.String(), want) {
+			return
+		}
+		select {
+		case chunk, ok := <-chunks:
+			if !ok {
+				t.Fatalf("TUI output ended before %q:\n%s", want, seen.String())
+			}
+			seen.WriteString(chunk)
+		case <-timer.C:
+			t.Fatalf("timed out waiting for %q in TUI output:\n%s", want, seen.String())
+		}
+	}
+}
+
+func waitForPidFile(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			if s := strings.TrimSpace(string(data)); s != "" {
+				pid, err := strconv.Atoi(s)
+				if err != nil {
+					t.Fatalf("parse rex pid %q: %v", s, err)
+				}
+				return pid
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for rex pid in %s (last error: %v)", path, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func processAlive(pid int) bool {
+	return syscall.Kill(pid, 0) == nil
 }
 
 func TestTuiSkipsEndpointCapture(t *testing.T) {
