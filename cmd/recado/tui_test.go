@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	osExec "os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -273,6 +274,99 @@ func waitForPidFile(t *testing.T, path string) int {
 
 func processAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
+}
+
+func TestTuiQuitStopsJumpBeforeTheCommandExits(t *testing.T) {
+	bin := builtRecado(t)
+	dir := t.TempDir()
+	root := filepath.Join(dir, "state")
+	if err := os.MkdirAll(filepath.Join(root, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := fmt.Sprintf(`{"harness":"fake","pid":%d,"name":"worker","cwd":"/work/worker","rex_block":"block-1"}`, os.Getpid())
+	if err := os.WriteFile(filepath.Join(root, "agents", "worker.json"), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(dir, "bin")
+	if err := os.Mkdir(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "rex.pid")
+	rex := fmt.Sprintf("#!/bin/sh\necho $$ > '%s'\nexec sleep 30\n", marker)
+	if err := os.WriteFile(filepath.Join(binDir, "rex"), []byte(rex), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	master, slave := openTestPTY(t)
+	defer master.Close()
+
+	cmd := osExec.Command(bin, "tui")
+	cmd.Env = envWith(hermeticEnv(), map[string]string{
+		"RECADO_STATE_DIR": root,
+		"XDG_STATE_HOME":   filepath.Join(dir, "xdg"),
+		"HOME":             filepath.Join(dir, "home"),
+		"PATH":             binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"TERM":             "xterm-256color",
+		"RECADO_HARNESS":   "",
+		"RECADO_ADDR":      "",
+	})
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	cmd.Stderr = slave
+	if err := cmd.Start(); err != nil {
+		slave.Close()
+		t.Fatal(err)
+	}
+	slave.Close()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	waited := false
+	defer func() {
+		if !waited {
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+	}()
+
+	chunks := make(chan string, 64)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := master.Read(buf)
+			if n > 0 {
+				chunks <- string(buf[:n])
+			}
+			if err != nil {
+				close(chunks)
+				return
+			}
+		}
+	}()
+	var seen strings.Builder
+	waitForTuiText(t, chunks, &seen, "work/worker")
+	if _, err := master.WriteString("\r"); err != nil {
+		t.Fatalf("send Enter: %v", err)
+	}
+	pid := waitForPidFile(t, marker)
+	defer func() {
+		if processAlive(pid) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}()
+	if _, err := master.WriteString("q"); err != nil {
+		t.Fatalf("send q: %v", err)
+	}
+	select {
+	case err := <-exited:
+		waited = true
+		if err != nil {
+			t.Fatalf("tui exited with %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("tui did not exit after q")
+	}
+	if processAlive(pid) {
+		t.Fatalf("rex pid %d outlived the tui command", pid)
+	}
 }
 
 func TestTuiSkipsEndpointCapture(t *testing.T) {
