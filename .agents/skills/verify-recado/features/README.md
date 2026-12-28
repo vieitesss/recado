@@ -25,7 +25,7 @@ One paragraph, then four H2s: `Sub-features`, `How to get to it (user POV)`,
 ## Features
 
 - [Messages](messages.md): send, ask, reply, attachments, errors
-- [Delivery by session state](delivery.md): idle, busy and gone recipients
+- [Delivery by session state](delivery.md): idle, busy, cut off and gone recipients
 - [Machines](machines.md): agents on another machine and the relay back
 - [TUI](tui.md): the live view of agents
 - [Skill setup](skill-setup.md): installing and removing skill, shims and hooks
