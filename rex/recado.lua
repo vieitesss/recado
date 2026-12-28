@@ -74,9 +74,10 @@ end
 -- Every machine's live agents, read side by side: the listings, and the
 -- machines left out with the reason.
 local function read(bin, names)
-    local reads = { { machine = "local", handle = start({ bin, "agents", "--json" }) } }
+    -- --all: a gone Subagent still links a busy one to the agent above it.
+    local reads = { { machine = "local", handle = start({ bin, "agents", "--json", "--all" }) } }
     for _, name in ipairs(names) do
-        table.insert(reads, { machine = name, handle = start({ bin, "agents", "--machine", name, "--json" }) })
+        table.insert(reads, { machine = name, handle = start({ bin, "agents", "--machine", name, "--json", "--all" }) })
     end
     local listings, skipped = {}, {}
     for _, one in ipairs(reads) do
