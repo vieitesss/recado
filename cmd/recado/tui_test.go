@@ -19,6 +19,19 @@ func TestTuiNeedsATerminal(t *testing.T) {
 	}
 }
 
+func TestTuiHelpNamesTheDetailKeys(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	out, err := exec(t, a, "", "tui", "--help")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"d opens", "detail", "esc", "ctrl+c"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("tui help missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestTuiSkipsEndpointCapture(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	root := newRootCmd(a)

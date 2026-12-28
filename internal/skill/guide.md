@@ -45,6 +45,8 @@ recado reply 7k2q "Reuse the session helper."
   id and reason.
 - Every incoming message names its sender and its id, as `(id 7k2q)`. Use
   that id in `recado reply`.
+- A message handed over more than an hour after it was sent says when on
+  its first line, as `sent 3 days ago`.
 
 ## Rules
 

@@ -223,3 +223,22 @@ func TestCompletedAfterFiltersBySenderAndAnchor(t *testing.T) {
 		t.Fatalf("ResolveCompletion(BZ) error = %v, want ErrAmbiguousCompletion", err)
 	}
 }
+
+func TestResolveCompletionReadsUpstreamCallerMailbox(t *testing.T) {
+	root := setRecadoStateDir(t)
+	const id = "01J0000000000000000000A1BZ"
+	appendTestMessage(t, root, "manager", id, "recado://local/sub", "complete", "/r")
+	got, err := recado.ResolveCompletion(context.Background(), "recado+upstream://host/manager", "sub", "/r", "A1BZ")
+	if err != nil || got != id {
+		t.Fatalf("ResolveCompletion(upstream caller) = %q, %v; want %q, nil", got, err, id)
+	}
+}
+
+func TestResolveCompletionRejectsUnparseableCaller(t *testing.T) {
+	setRecadoStateDir(t)
+	for _, caller := range []string{"recado://local", "recado+upstream://host", "not an address"} {
+		if _, err := recado.ResolveCompletion(context.Background(), caller, "sub", "/r", "A1BZ"); err == nil {
+			t.Errorf("ResolveCompletion(caller %q) succeeded; want parse error", caller)
+		}
+	}
+}

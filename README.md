@@ -71,7 +71,9 @@ agents keep working. `recado tui` opens a read-only live view of the
 agents on this machine and on every configured one, grouped by machine.
 Subagents are nested under the agent that launched them, marked `@machine` when
 they run on another one. A machine that can't be reached says so and keeps its
-last known agents, dimmed. Arrows or `j`/`k` move, `r` refreshes and `q` quits.
+last known agents, dimmed. Arrows or `j`/`k` move, `d` opens the selected
+agent's detail, `r` refreshes, `esc` goes back to the list (and quits from it),
+and `q` quits.
 
 Agents use three commands:
 
@@ -121,6 +123,20 @@ recado agents --rex-session login   # only the agents in that Rex session
 `--machine`. The session is looked up from the block when the agent starts, and
 its label through `rex ls` when listing, so a renamed session shows its new
 label; without `rex` on `PATH` the listing just omits it.
+
+`recado focus AGENT` focuses a local agent's Rex block and makes the Rex app
+show its session, with that block's window in front, so its owner can jump to
+it:
+
+```sh
+recado focus login
+```
+
+`AGENT` takes the same local forms as `send`: id, Name, unique id prefix or
+suffix, or `recado://local/<id>`. It never starts, closes or types into
+anything, and never starts a Rex server. When several Rex apps are connected,
+recado uses the only one attached to the agent's session; otherwise set
+`REX_CLIENT` to choose one.
 
 ## Across machines
 

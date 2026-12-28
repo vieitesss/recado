@@ -20,8 +20,10 @@ import (
 	"github.com/vieitesss/recado/internal/caller"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/focus"
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/relay"
 	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -95,11 +97,19 @@ type app struct {
 	execCmd    func(*osexec.Cmd) error
 	executable func() (string, error)
 	rex        agents.Rex
+	focusRex   focus.Runner
 	stopWait   time.Duration        // relay.Relay.StopWait
 	fsync      func(*os.File) error // tests inject Store.Fsync
 }
 
 func newApp() *app { return &app{Harnesses: harness.Default()} }
+
+func (a *app) nowTime() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
+}
 
 func newRootCmd(a *app) *cobra.Command {
 	root := &cobra.Command{
@@ -136,6 +146,7 @@ The caller's address is $RECADO_ADDR, else what the harness adapter detects.`,
 		a.newInboxCmd(),
 		a.newStatusCmd(),
 		a.newAgentsCmd(),
+		a.newFocusCmd(),
 		a.newTuiCmd(),
 		a.newWhoamiCmd(),
 		a.newHookCmd(),
@@ -237,7 +248,9 @@ func (a *app) service() (*deliver.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &deliver.Service{Store: st, Harnesses: a.Harnesses, Machines: r}, nil
+	svc := relay.New(st, a.Harnesses, r).Delivery
+	svc.Now = a.now
+	return svc, nil
 }
 
 func (a *app) caller() caller.Resolver {
@@ -398,12 +411,12 @@ type message struct {
 	Envelope envelope.Envelope `json:"envelope"`
 }
 
-func viewMessage(msg store.Message) message {
+func viewMessage(msg store.Message, now time.Time) message {
 	return message{
 		ID:       msg.Envelope.ID,
 		Short:    msg.Short,
 		State:    string(msg.State),
-		Text:     envelope.Render(msg.Envelope, msg.Short),
+		Text:     envelope.RenderAt(msg.Envelope, msg.Short, now),
 		Envelope: msg.Envelope,
 	}
 }
