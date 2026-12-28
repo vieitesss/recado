@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -347,4 +348,63 @@ func TestHeldStaleOutcomeOfKilledSenderIsCleaned(t *testing.T) {
 	if _, err := os.Stat(waitingPath); !os.IsNotExist(err) {
 		t.Errorf("stale waiter marker remains: %v", err)
 	}
+}
+
+// syncedBy returns what f made st sync, as the files were when synced.
+func syncedBy(t *testing.T, st *Store, f func()) []os.FileInfo {
+	t.Helper()
+	var synced []os.FileInfo
+	st.Fsync = func(file *os.File) error {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		synced = append(synced, info)
+		return file.Sync()
+	}
+	defer func() { st.Fsync = nil }()
+	f()
+	return synced
+}
+
+func assertSynced(t *testing.T, synced []os.FileInfo, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		want, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(synced, func(got os.FileInfo) bool { return os.SameFile(got, want) }) {
+			t.Errorf("%s was not synced before the call returned", path)
+		}
+	}
+}
+
+func TestHeldMessageAndOutcomeReachTheDisk(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "state")
+	st, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := heldTestEnv(t, "durable", 0)
+	waiter, err := st.RegisterHeldWaiter("beta1111", env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer waiter.Close()
+	dir := filepath.Join(root, "held", "beta1111")
+
+	synced := syncedBy(t, st, func() { err = st.EnqueueHeld("beta1111", env, time.Now()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := filepath.Join(dir, "queue")
+	assertSynced(t, synced, filepath.Join(queue, heldTestQueueFiles(t, root, "beta1111")[0]), queue, dir)
+
+	synced = syncedBy(t, st, func() { _, _, err = st.ResolveHeld("beta1111", env.ID, HeldRefused, "no such agent") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := filepath.Join(dir, "result")
+	assertSynced(t, synced, filepath.Join(results, env.ID), results, dir, queue)
 }

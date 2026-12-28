@@ -709,3 +709,35 @@ func TestMachineRmWhileSendWaitsReportsDropped(t *testing.T) {
 		t.Fatal("send did not return after machine rm dropped its message")
 	}
 }
+
+func TestMachineRmKeepsTheMachineWhenAHeldMessageCannotBeDropped(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission test needs a non-root user")
+	}
+	alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
+	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
+	alpha.pin(beta)
+	bed := newListenerBed(t, alpha)
+	bed.register("asker", deadPID)
+	mustNodeCLI(t, bed, "asker", "send", "recado://beta/worker", "one")
+	entries, err := filepath.Glob(filepath.Join(alpha.state, "held", beta.id, "queue", "*"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("queue files = %v, %v; want one", entries, err)
+	}
+	if err := os.Chmod(entries[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, err := runNodeCLIStreams(t, bed, "", "machine", "rm", "beta"); err == nil || !strings.Contains(errOut, "was not removed") {
+		t.Errorf("rm = %v, stderr %q; want it to fail and keep the machine", err, errOut)
+	}
+	if _, err := alpha.reg.LookupPeer("beta"); err != nil {
+		t.Fatalf("beta after the failed rm: %v", err)
+	}
+	if err := os.Chmod(entries[0], store.FileMode); err != nil {
+		t.Fatal(err)
+	}
+	mustNodeCLI(t, bed, "", "machine", "rm", "beta")
+	if msgs := storedMessages(t, bed, "asker"); len(msgs) != 1 {
+		t.Errorf("asker mailbox = %+v, want one notice", msgs)
+	}
+}
