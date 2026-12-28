@@ -630,20 +630,23 @@ func (m *Model) viewHeight() int {
 }
 
 type frame struct {
-	header, blank, heading, notes bool
-	rows                          int
+	header, blank, heading, notes, keys bool
+	rows                                int
 }
 
 func (m *Model) layout() frame {
 	height := m.viewHeight()
 	noteCount := len(m.notes())
-	f := frame{header: true, blank: true, heading: true, notes: true}
+	f := frame{header: true, blank: true, heading: true, notes: true, keys: true}
 	minRows := 1
 	if height < 2 {
 		minRows = 0
 	}
 	fixed := func() int {
-		n := 1 // key line
+		n := 0
+		if f.keys {
+			n++
+		}
 		if f.header {
 			n++
 		}
@@ -658,7 +661,11 @@ func (m *Model) layout() frame {
 		}
 		return n
 	}
-	for _, drop := range []*bool{&f.blank, &f.notes, &f.heading, &f.header} {
+	drops := []*bool{&f.blank, &f.notes, &f.heading, &f.header}
+	if m.jumpErr != "" {
+		drops = []*bool{&f.blank, &f.heading, &f.header, &f.keys, &f.notes}
+	}
+	for _, drop := range drops {
 		if fixed()+minRows <= height {
 			break
 		}
@@ -950,7 +957,9 @@ func (m *Model) View() tea.View {
 			lines = append(lines, clip(note, width))
 		}
 	}
-	lines = append(lines, clip(keysLine, width))
+	if f.keys {
+		lines = append(lines, clip(keysLine, width))
+	}
 
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
