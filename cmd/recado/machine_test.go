@@ -20,9 +20,19 @@ func TestMachineCommands(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	a, _ := newTestApp(t, false)
 	a.Machines = nil
-	added := decode[machine.Machine](t, mustExec(t, a, "", "machine", "add", "rpi", "ssh", "pi@rpi", "--json"))
-	if added.Name != "rpi" || added.Kind != "ssh" || added.Target != "pi@rpi" {
+	stdout, stderr, err := execStreams(t, a, "", "machine", "add", "rpi", "ssh", "pi@rpi", "--json")
+	if err != nil {
+		t.Fatalf("machine add --json: %v", err)
+	}
+	added := decode[struct {
+		machine.Machine
+		Peer bool `json:"peer"`
+	}](t, stdout)
+	if added.Name != "rpi" || added.Kind != "ssh" || added.Target != "pi@rpi" || added.Peer {
 		t.Fatalf("machine add --json = %+v", added)
+	}
+	if !strings.Contains(stderr, "not a Peer") || !strings.Contains(stderr, "listen") {
+		t.Fatalf("machine add stderr = %q, want why it is not a Peer", stderr)
 	}
 	got := decode[struct {
 		Machines []machine.Machine `json:"machines"`

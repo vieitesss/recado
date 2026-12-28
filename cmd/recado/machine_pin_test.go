@@ -1,0 +1,495 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/peer"
+)
+
+const (
+	pinLocalID      = "local-id"
+	pinRemoteID     = "remote-id"
+	pinLocalListen  = "10.0.0.1:17236"
+	pinRemoteListen = "10.0.0.2:17236"
+)
+
+type pinFixture struct {
+	local      *app
+	localPath  string
+	remotePath string
+	localFP    string
+	remoteFP   string
+}
+
+func writeMachinesFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func peerConfig(id, listen string) string {
+	if listen == "" {
+		return fmt.Sprintf("[self]\nid = %q\n", id)
+	}
+	return fmt.Sprintf("[self]\nid = %q\nlisten = %q\n", id, listen)
+}
+
+func newPinFixture(t *testing.T, localConfig, remoteConfig string) *pinFixture {
+	t.Helper()
+	localHome := t.TempDir()
+	remoteHome := t.TempDir()
+	localPath := filepath.Join(localHome, "recado", "machines.toml")
+	remotePath := filepath.Join(remoteHome, "recado", "machines.toml")
+	writeMachinesFile(t, localPath, localConfig)
+	writeMachinesFile(t, remotePath, remoteConfig)
+	localKey, err := peer.Load(localPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteKey, err := peer.Load(remotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, _ := newTestApp(t, false)
+	local.Machines = &machine.Registry{Path: localPath, Kinds: map[string]machine.Kind{
+		"fake": func(string) []string {
+			return []string{os.Args[0], "-test.run=^TestRemoteDeliverHelper$", "--"}
+		},
+		"old": func(string) []string {
+			return []string{"sh", "-c", `printf '%s\n' 'recado: unknown command "identify" for "recado machine"' >&2; exit 2`}
+		},
+		"down": func(string) []string {
+			return []string{"sh", "-c", `printf '%s\n' 'ssh: connect to host rpi port 22: Connection refused' >&2; exit 255`}
+		},
+		"missing": func(string) []string {
+			return []string{"sh", "-c", `printf '%s\n' 'sh: recado: command not found' >&2; exit 127`}
+		},
+	}}
+	local.hostname = func() (string, error) { return "workstation.example", nil }
+	local.stdinTerminal = func(io.Reader) bool { return true }
+	t.Setenv("XDG_CONFIG_HOME", remoteHome)
+	t.Setenv("RECADO_STATE_DIR", filepath.Join(t.TempDir(), "remote-state"))
+	t.Setenv("RECADO_TEST_REMOTE", "1")
+	t.Setenv("RECADO_ADDR", "")
+	return &pinFixture{
+		local: local, localPath: localPath, remotePath: remotePath,
+		localFP: localKey.Fingerprint(), remoteFP: remoteKey.Fingerprint(),
+	}
+}
+
+func fixtureRegistry(path string) *machine.Registry {
+	kinds := machine.DefaultKinds()
+	for _, name := range []string{"fake", "old", "down", "missing"} {
+		kinds[name] = func(string) []string { return nil }
+	}
+	return &machine.Registry{Path: path, Kinds: kinds}
+}
+
+func lookupPeerAt(t *testing.T, path, name string) (machine.Peer, error) {
+	t.Helper()
+	return fixtureRegistry(path).LookupPeer(name)
+}
+
+func mustPeerAt(t *testing.T, path, name string) machine.Peer {
+	t.Helper()
+	p, err := lookupPeerAt(t, path, name)
+	if err != nil {
+		t.Fatalf("LookupPeer(%q) at %s: %v", name, path, err)
+	}
+	return p
+}
+
+func mustNoPeerAt(t *testing.T, path, name string) {
+	t.Helper()
+	if _, err := lookupPeerAt(t, path, name); !errors.Is(err, machine.ErrUnknownPeer) {
+		t.Fatalf("LookupPeer(%q) at %s = %v, want ErrUnknownPeer", name, path, err)
+	}
+}
+
+func mustMachineAt(t *testing.T, path, name string) machine.Machine {
+	t.Helper()
+	m, err := fixtureRegistry(path).Lookup(name)
+	if err != nil {
+		t.Fatalf("Lookup(%q) at %s: %v", name, path, err)
+	}
+	return m
+}
+
+type pinAddJSON struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	Peer   bool   `json:"peer"`
+}
+
+func TestMachineAddPinsBothSidesAsPeers(t *testing.T) {
+	f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+	f.local.hostname = func() (string, error) { return "My-Workstation.corp.example", nil }
+	localKeyBefore, err := os.ReadFile(peer.KeyPath(f.localPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteKeyBefore, err := os.ReadFile(peer.KeyPath(f.remotePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", "fake", "rpi", "--json")
+	if err != nil || exitCode(err) != 0 {
+		t.Fatalf("machine add: exit %d, err %v, stderr %q", exitCode(err), err, stderr)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(stdout), &fields); err != nil {
+		t.Fatalf("decode %q: %v", stdout, err)
+	}
+	if len(fields) != 4 {
+		t.Fatalf("machine add --json fields = %v, want name, kind, target, peer", fields)
+	}
+	got := decode[pinAddJSON](t, stdout)
+	if got != (pinAddJSON{Name: "rpi", Kind: "fake", Target: "rpi", Peer: true}) {
+		t.Fatalf("machine add --json = %+v", got)
+	}
+	const remoteName = "my-workstation"
+	remotePeer := mustPeerAt(t, f.remotePath, remoteName)
+	wantRemote := machine.Peer{Name: remoteName, ID: pinLocalID, Address: pinLocalListen, Key: f.localFP}
+	if remotePeer != wantRemote {
+		t.Fatalf("remote peer = %+v, want %+v", remotePeer, wantRemote)
+	}
+	localPeer := mustPeerAt(t, f.localPath, "rpi")
+	wantLocal := machine.Peer{Name: "rpi", ID: pinRemoteID, Address: pinRemoteListen, Key: f.remoteFP}
+	if localPeer != wantLocal {
+		t.Fatalf("local peer = %+v, want %+v", localPeer, wantLocal)
+	}
+	for _, want := range []string{"rpi", remoteName, pinLocalID, pinRemoteID, pinLocalListen, pinRemoteListen, f.localFP, f.remoteFP, "y/N"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	if strings.Contains(stdout, "y/N") || strings.Contains(stdout, "not pinned") {
+		t.Errorf("stdout = %q, want the prompt on stderr only", stdout)
+	}
+	output := stdout + stderr
+	if strings.Contains(output, "PRIVATE KEY") || strings.Contains(output, string(localKeyBefore)) || strings.Contains(output, string(remoteKeyBefore)) {
+		t.Errorf("output leaked a private key: %q", output)
+	}
+	localKeyAfter, err := os.ReadFile(peer.KeyPath(f.localPath))
+	if err != nil || string(localKeyAfter) != string(localKeyBefore) {
+		t.Errorf("local private key changed: %v", err)
+	}
+	remoteKeyAfter, err := os.ReadFile(peer.KeyPath(f.remotePath))
+	if err != nil || string(remoteKeyAfter) != string(remoteKeyBefore) {
+		t.Errorf("remote private key changed: %v", err)
+	}
+}
+
+func TestMachineAddAcceptsYes(t *testing.T) {
+	f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+	if _, _, err := execStreams(t, f.local, "yes\n", "machine", "add", "rpi", "fake", "rpi"); err != nil {
+		t.Fatalf("machine add: %v", err)
+	}
+	mustPeerAt(t, f.localPath, "rpi")
+	mustPeerAt(t, f.remotePath, "workstation")
+}
+
+func TestMachineAddRefusalAndEndOfInputLeaveNotPinned(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{name: "no", input: "n\n"},
+		{name: "empty line", input: "\n"},
+		{name: "other answer", input: "yep\n"},
+		{name: "end of input", input: ""},
+		{name: "yes without newline", input: "y"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+			stdout, stderr, err := execStreams(t, f.local, tc.input, "machine", "add", "rpi", "fake", "rpi", "--json")
+			if err != nil || exitCode(err) != 0 {
+				t.Fatalf("machine add: exit %d, err %v, stderr %q", exitCode(err), err, stderr)
+			}
+			got := decode[pinAddJSON](t, stdout)
+			if got != (pinAddJSON{Name: "rpi", Kind: "fake", Target: "rpi", Peer: false}) {
+				t.Fatalf("machine add --json = %+v", got)
+			}
+			if !strings.Contains(stderr, "y/N") || !strings.Contains(stderr, "not pinned") {
+				t.Fatalf("stderr = %q, want prompt and not pinned", stderr)
+			}
+			mustMachineAt(t, f.localPath, "rpi")
+			mustNoPeerAt(t, f.localPath, "rpi")
+			mustNoPeerAt(t, f.remotePath, "workstation")
+		})
+	}
+}
+
+func TestMachineAddNonTerminalDoesNotAskOrPin(t *testing.T) {
+	f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+	f.local.stdinTerminal = nil // default: execStreams' strings.Reader is not a terminal
+	stdout, stderr, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", "fake", "rpi", "--json")
+	if err != nil || exitCode(err) != 0 {
+		t.Fatalf("machine add: exit %d, err %v, stderr %q", exitCode(err), err, stderr)
+	}
+	got := decode[pinAddJSON](t, stdout)
+	if got != (pinAddJSON{Name: "rpi", Kind: "fake", Target: "rpi", Peer: false}) {
+		t.Fatalf("machine add --json = %+v", got)
+	}
+	if strings.Contains(stderr, "y/N") {
+		t.Errorf("stderr = %q, non-terminal stdin must not ask", stderr)
+	}
+	for _, want := range []string{"not pinned", "not a terminal", "recado machine add rpi fake rpi"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	mustMachineAt(t, f.localPath, "rpi")
+	mustNoPeerAt(t, f.localPath, "rpi")
+	mustNoPeerAt(t, f.remotePath, "workstation")
+}
+
+func TestMachineAddWithoutListenIsNotAPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		localConfig  string
+		remoteConfig string
+		reason       string
+	}{
+		{
+			name:         "here",
+			localConfig:  peerConfig(pinLocalID, ""),
+			remoteConfig: peerConfig(pinRemoteID, pinRemoteListen),
+			reason:       "this machine has no [self] listen address",
+		},
+		{
+			name:         "there",
+			localConfig:  peerConfig(pinLocalID, pinLocalListen),
+			remoteConfig: peerConfig(pinRemoteID, ""),
+			reason:       `machine "rpi" has no [self] listen address`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPinFixture(t, tc.localConfig, tc.remoteConfig)
+			stdout, stderr, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", "fake", "rpi", "--json")
+			if err != nil || exitCode(err) != 0 {
+				t.Fatalf("machine add: exit %d, err %v, stderr %q", exitCode(err), err, stderr)
+			}
+			got := decode[pinAddJSON](t, stdout)
+			if got.Peer {
+				t.Fatalf("machine add --json = %+v, want not a Peer", got)
+			}
+			if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "not a Peer") || !strings.Contains(stderr, tc.reason) {
+				t.Fatalf("stderr = %q, want one line saying why it is not a Peer", stderr)
+			}
+			mustMachineAt(t, f.localPath, "rpi")
+			mustNoPeerAt(t, f.localPath, "rpi")
+			mustNoPeerAt(t, f.remotePath, "workstation")
+		})
+	}
+}
+
+func TestMachineAddOlderOrUnreachableIsNotAPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kind   string
+		reason string
+	}{
+		{name: "older recado", kind: "old", reason: "too old"},
+		{name: "unreachable", kind: "down", reason: "Connection refused"},
+		{name: "recado missing", kind: "missing", reason: "not installed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+			stdout, stderr, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", tc.kind, "rpi", "--json")
+			if err != nil || exitCode(err) != 0 {
+				t.Fatalf("machine add: exit %d, err %v, stderr %q", exitCode(err), err, stderr)
+			}
+			got := decode[pinAddJSON](t, stdout)
+			if got != (pinAddJSON{Name: "rpi", Kind: tc.kind, Target: "rpi", Peer: false}) {
+				t.Fatalf("machine add --json = %+v", got)
+			}
+			if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "not a Peer") || !strings.Contains(stderr, tc.reason) {
+				t.Fatalf("stderr = %q, want one line with %q", stderr, tc.reason)
+			}
+			mustMachineAt(t, f.localPath, "rpi")
+			mustNoPeerAt(t, f.localPath, "rpi")
+			mustNoPeerAt(t, f.remotePath, "workstation")
+		})
+	}
+}
+
+func TestMachineAddNamesThisMachineThere(t *testing.T) {
+	t.Run("short valid hostname keeps existing machine table", func(t *testing.T) {
+		remoteConfig := peerConfig(pinRemoteID, pinRemoteListen) + "\n[machines.workstation]\nkind = \"ssh\"\ntarget = \"old-host\"\n"
+		f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), remoteConfig)
+		if _, _, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", "fake", "rpi"); err != nil {
+			t.Fatalf("machine add: %v", err)
+		}
+		remotePeer := mustPeerAt(t, f.remotePath, "workstation")
+		if remotePeer.ID != pinLocalID || remotePeer.Key != f.localFP {
+			t.Fatalf("remote peer = %+v", remotePeer)
+		}
+		if m := mustMachineAt(t, f.remotePath, "workstation"); m.Kind != "ssh" || m.Target != "old-host" {
+			t.Fatalf("existing remote machine = %+v, want kept", m)
+		}
+	})
+
+	t.Run("invalid hostname characters are made valid", func(t *testing.T) {
+		f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+		f.local.hostname = func() (string, error) { return "Dan's Laptop!.corp.example", nil }
+		if _, _, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", "fake", "rpi"); err != nil {
+			t.Fatalf("machine add: %v", err)
+		}
+		mustPeerAt(t, f.remotePath, "dan-s-laptop")
+		mustPeerAt(t, f.localPath, "rpi")
+	})
+
+	t.Run("as chooses the name", func(t *testing.T) {
+		f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+		stderrOut, stderr, err := execStreams(t, f.local, "y\n", "machine", "add", "--as", "chosen", "rpi", "fake", "rpi", "--json")
+		if err != nil {
+			t.Fatalf("machine add --as: %v, stderr %q", err, stderr)
+		}
+		if strings.Contains(stderrOut+stderr, "workstation") {
+			t.Errorf("output mentions hostname despite --as: %q", stderrOut+stderr)
+		}
+		remotePeer := mustPeerAt(t, f.remotePath, "chosen")
+		if remotePeer.ID != pinLocalID || remotePeer.Key != f.localFP {
+			t.Fatalf("remote peer = %+v", remotePeer)
+		}
+		mustNoPeerAt(t, f.remotePath, "workstation")
+	})
+}
+
+func TestMachineAddClashOnOtherSideNamesClash(t *testing.T) {
+	conflictKey := "sha256:" + strings.Repeat("ab", 32)
+	remoteConfig := peerConfig(pinRemoteID, pinRemoteListen) +
+		"\n[peers.chosen]\nid = \"other-id\"\naddress = \"10.0.0.9:17236\"\nkey = " + strconv.Quote(conflictKey) + "\n"
+	f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), remoteConfig)
+	stdout, stderr, err := execStreams(t, f.local, "y\n", "machine", "add", "--as", "chosen", "rpi", "fake", "rpi", "--json")
+	if err == nil {
+		t.Fatalf("machine add --as chosen succeeded, want clash error; stderr %q", stderr)
+	}
+	if exitCode(err) != 2 {
+		t.Errorf("exit code = %d, want 2 (error %v)", exitCode(err), err)
+	}
+	for _, want := range []string{"chosen", "other-id", "already belongs"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty on error", stdout)
+	}
+	if !strings.Contains(stderr, "y/N") {
+		t.Errorf("stderr = %q, want the prompt before the clash", stderr)
+	}
+	mustMachineAt(t, f.localPath, "rpi")
+	mustNoPeerAt(t, f.localPath, "rpi")
+	old := mustPeerAt(t, f.remotePath, "chosen")
+	if old.ID != "other-id" || old.Key != conflictKey {
+		t.Fatalf("remote peer changed on clash: %+v", old)
+	}
+}
+
+func TestMachineAddAgainPinsAgainAndMarksChangedFingerprint(t *testing.T) {
+	f := newPinFixture(t, peerConfig(pinLocalID, pinLocalListen), peerConfig(pinRemoteID, pinRemoteListen))
+	if _, _, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", "fake", "rpi"); err != nil {
+		t.Fatalf("first machine add: %v", err)
+	}
+	oldFP := f.remoteFP
+	if err := os.Remove(peer.KeyPath(f.remotePath)); err != nil {
+		t.Fatal(err)
+	}
+	newRemoteKey, err := peer.Load(f.remotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newFP := newRemoteKey.Fingerprint()
+	if newFP == oldFP {
+		t.Fatal("remote key did not change")
+	}
+	stdout, stderr, err := execStreams(t, f.local, "yes\n", "machine", "add", "rpi", "fake", "rpi", "--json")
+	if err != nil || exitCode(err) != 0 {
+		t.Fatalf("second machine add: exit %d, err %v, stderr %q", exitCode(err), err, stderr)
+	}
+	got := decode[pinAddJSON](t, stdout)
+	if !got.Peer {
+		t.Fatalf("machine add --json = %+v, want peer true", got)
+	}
+	for _, want := range []string{newFP, oldFP, "differs from pinned"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want changed fingerprint marker containing %q", stderr, want)
+		}
+	}
+	localPeer := mustPeerAt(t, f.localPath, "rpi")
+	if localPeer.Key != newFP || localPeer.ID != pinRemoteID || localPeer.Address != pinRemoteListen {
+		t.Fatalf("local peer after repin = %+v, want new remote key", localPeer)
+	}
+	remotePeer := mustPeerAt(t, f.remotePath, "workstation")
+	if remotePeer.Key != f.localFP || remotePeer.ID != pinLocalID {
+		t.Fatalf("remote peer after repin = %+v", remotePeer)
+	}
+	for _, args := range [][]string{
+		{"machine", "add", "rpi", "fake", "other"},
+		{"machine", "add", "rpi", "old", "rpi"},
+	} {
+		_, stderr, err := execStreams(t, f.local, "y\n", args...)
+		if err == nil || exitCode(err) != 2 || !strings.Contains(err.Error(), "already exists") {
+			t.Fatalf("%v: exit %d, err %v, want existing machine error", args, exitCode(err), err)
+		}
+		if strings.Contains(stderr, "y/N") {
+			t.Errorf("%v prompted before refusing different kind or target: %q", args, stderr)
+		}
+	}
+	if m := mustMachineAt(t, f.localPath, "rpi"); m.Kind != "fake" || m.Target != "rpi" {
+		t.Fatalf("machine changed after refused adds: %+v", m)
+	}
+	if p := mustPeerAt(t, f.localPath, "rpi"); p.Key != newFP {
+		t.Fatalf("peer changed after refused adds: %+v", p)
+	}
+}
+
+func TestMachineAddFailureHereAfterWritingThere(t *testing.T) {
+	blockerKey := "sha256:" + strings.Repeat("cd", 32)
+	localConfig := peerConfig(pinLocalID, pinLocalListen) +
+		"\n[peers.blocker]\nid = \"" + pinRemoteID + "\"\naddress = \"10.0.0.9:17236\"\nkey = " + strconv.Quote(blockerKey) + "\n"
+	f := newPinFixture(t, localConfig, peerConfig(pinRemoteID, pinRemoteListen))
+	stdout, stderr, err := execStreams(t, f.local, "y\n", "machine", "add", "rpi", "fake", "rpi", "--json")
+	if err == nil {
+		t.Fatalf("machine add succeeded, want failure after writing the other side; stderr %q", stderr)
+	}
+	if exitCode(err) != 2 {
+		t.Errorf("exit code = %d, want 2 (error %v)", exitCode(err), err)
+	}
+	for _, want := range []string{"[peers.workstation]", "rpi", "machines.toml", "remove", pinLocalID, pinLocalListen, f.localFP, "blocker"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty on error", stdout)
+	}
+	if !strings.Contains(stderr, "y/N") {
+		t.Errorf("stderr = %q, want the prompt before the failure", stderr)
+	}
+	remotePeer := mustPeerAt(t, f.remotePath, "workstation")
+	wantRemote := machine.Peer{Name: "workstation", ID: pinLocalID, Address: pinLocalListen, Key: f.localFP}
+	if remotePeer != wantRemote {
+		t.Fatalf("remote peer = %+v, want %+v", remotePeer, wantRemote)
+	}
+	mustNoPeerAt(t, f.localPath, "rpi")
+	if blocker := mustPeerAt(t, f.localPath, "blocker"); blocker.ID != pinRemoteID || blocker.Key != blockerKey {
+		t.Fatalf("local blocker changed: %+v", blocker)
+	}
+}

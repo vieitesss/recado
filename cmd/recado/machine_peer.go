@@ -1,0 +1,207 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/peer"
+	"github.com/vieitesss/recado/internal/remote"
+	"github.com/vieitesss/recado/internal/tui"
+)
+
+func ensureMachine(r *machine.Registry, name, kind, target string) error {
+	existing, err := r.Lookup(name)
+	if err == nil {
+		if existing.Kind == kind && existing.Target == target {
+			return nil
+		}
+		return r.Add(name, kind, target)
+	}
+	if !errors.Is(err, machine.ErrUnknownMachine) {
+		return err
+	}
+	if err := r.Add(name, kind, target); err != nil {
+		if existing, lerr := r.Lookup(name); lerr == nil && existing.Kind == kind && existing.Target == target {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func (a *app) stdinIsTerminal(r io.Reader) bool {
+	if a.stdinTerminal != nil {
+		return a.stdinTerminal(r)
+	}
+	f, ok := r.(*os.File)
+	return ok && tui.IsTerminal(f)
+}
+
+func (a *app) currentHostname() (string, error) {
+	if a.hostname != nil {
+		return a.hostname()
+	}
+	return os.Hostname()
+}
+
+func (a *app) localPeerName(as string) (string, error) {
+	if as != "" {
+		if err := machine.ValidatePeerName(as); err != nil {
+			return "", usagef("--as: %v", err)
+		}
+		return as, nil
+	}
+	host, err := a.currentHostname()
+	if err != nil {
+		return "", fmt.Errorf("cannot name this machine there: %v; pass --as NAME", err)
+	}
+	name, err := machine.PeerNameFromHostname(host)
+	if err != nil {
+		return "", fmt.Errorf("%v; pass --as NAME", err)
+	}
+	return name, nil
+}
+
+func peerTableHeader(name string) string {
+	if strings.Contains(name, ".") {
+		return fmt.Sprintf("[peers.%s]", strconv.Quote(name))
+	}
+	return "[peers." + name + "]"
+}
+
+func notPeer(w io.Writer, name, reason string) error {
+	reason = strings.Join(strings.Fields(reason), " ")
+	_, err := fmt.Fprintf(w, "machine %q is not a Peer: %s\n", name, reason)
+	return err
+}
+
+func writePeerSummary(w io.Writer, name string, remoteID remote.PeerIdentity, pinnedKey, remoteName, localID, localListen, localFP string) {
+	line := fmt.Sprintf("machine %s: id %s, address %s, fingerprint %s", name, remoteID.ID, remoteID.Listen, remoteID.Fingerprint)
+	if pinnedKey != "" && pinnedKey != remoteID.Fingerprint {
+		line += fmt.Sprintf(" (differs from pinned %s)", pinnedKey)
+	}
+	fmt.Fprintln(w, line)
+	fmt.Fprintf(w, "machine %s: id %s, address %s, fingerprint %s\n", remoteName, localID, localListen, localFP)
+}
+
+func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind, target, as string) error {
+	errW := cmd.ErrOrStderr()
+	localListen, err := r.SelfListen()
+	if err != nil {
+		return err
+	}
+	if localListen == "" {
+		return notPeer(errW, name, "this machine has no [self] listen address")
+	}
+	client := remote.Client{Machines: r}
+	remoteID, err := client.PeerIdentity(name)
+	if err != nil {
+		if errors.Is(err, remote.ErrRemoteUsage) {
+			return notPeer(errW, name, fmt.Sprintf("the recado on machine %q is too old to answer; update it there", name))
+		}
+		return notPeer(errW, name, err.Error())
+	}
+	if remoteID.Listen == "" {
+		return notPeer(errW, name, fmt.Sprintf("machine %q has no [self] listen address", name))
+	}
+	localID, err := r.SelfID()
+	if err != nil {
+		return err
+	}
+	localKey, err := peer.Load(r.Path)
+	if err != nil {
+		return err
+	}
+	localFP := localKey.Fingerprint()
+	remoteName, err := a.localPeerName(as)
+	if err != nil {
+		return err
+	}
+	existing, lerr := r.LookupPeer(name)
+	if lerr != nil && !errors.Is(lerr, machine.ErrUnknownPeer) {
+		return lerr
+	}
+	pinnedKey := ""
+	if lerr == nil {
+		pinnedKey = existing.Key
+	}
+	writePeerSummary(errW, name, remoteID, pinnedKey, remoteName, localID, localListen, localFP)
+	if !a.stdinIsTerminal(cmd.InOrStdin()) {
+		replay := fmt.Sprintf("recado machine add %s %s %s", name, kind, target)
+		if as != "" {
+			replay = fmt.Sprintf("recado machine add --as %s %s %s %s", as, name, kind, target)
+		}
+		_, err := fmt.Fprintf(errW, "not pinned: stdin is not a terminal; run %q in a terminal to pin\n", replay)
+		return err
+	}
+	if _, err := fmt.Fprintf(errW, "Pin machine %q and machine %q as Peers? y/N ", name, remoteName); err != nil {
+		return err
+	}
+	line, readErr := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	answer := strings.ToLower(strings.TrimSpace(line))
+	if readErr != nil || (answer != "y" && answer != "yes") {
+		_, err := fmt.Fprintln(errW, "not pinned")
+		return err
+	}
+	if err := client.PinPeer(name, machine.Peer{Name: remoteName, ID: localID, Address: localListen, Key: localFP}); err != nil {
+		return err
+	}
+	if err := r.SetPeer(machine.Peer{Name: name, ID: remoteID.ID, Address: remoteID.Listen, Key: remoteID.Fingerprint}); err != nil {
+		return fmt.Errorf("wrote %s on machine %q with id %q, address %q, key %q, but pinning machine %q here failed: %w; to undo, remove that table from machines.toml on machine %q",
+			peerTableHeader(remoteName), name, localID, localListen, localFP, name, err, name)
+	}
+	return nil
+}
+
+func (a *app) newMachineIdentifyCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "identify", Hidden: true, Args: cobra.NoArgs,
+		RunE: run(func(cmd *cobra.Command, _ []string) error {
+			r, err := a.machineRegistry()
+			if err != nil {
+				return err
+			}
+			id, err := r.SelfID()
+			if err != nil {
+				return err
+			}
+			listen, err := r.SelfListen()
+			if err != nil {
+				return err
+			}
+			key, err := peer.Load(r.Path)
+			if err != nil {
+				return err
+			}
+			return printJSON(cmd.OutOrStdout(), remote.PeerIdentity{
+				ID: id, Listen: listen, Fingerprint: key.Fingerprint(),
+			})
+		}),
+	}
+}
+
+func (a *app) newMachinePinCmd() *cobra.Command {
+	var p machine.Peer
+	cmd := &cobra.Command{
+		Use: "pin", Hidden: true, Args: cobra.NoArgs,
+		RunE: run(func(cmd *cobra.Command, _ []string) error {
+			r, err := a.machineRegistry()
+			if err != nil {
+				return err
+			}
+			return r.PinPeer(p)
+		}),
+	}
+	cmd.Flags().StringVar(&p.Name, "name", "", "name for the peer on this machine")
+	cmd.Flags().StringVar(&p.ID, "id", "", "peer's self id")
+	cmd.Flags().StringVar(&p.Address, "address", "", "peer's listen address")
+	cmd.Flags().StringVar(&p.Key, "key", "", "peer's fingerprint")
+	return cmd
+}

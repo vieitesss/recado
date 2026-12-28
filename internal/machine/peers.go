@@ -43,6 +43,37 @@ func validatePeerName(name string) error {
 	return nil
 }
 
+// ValidatePeerName checks that name can name a Peer here.
+func ValidatePeerName(name string) error { return validatePeerName(name) }
+
+// PeerNameFromHostname returns the short hostname, lowercased and made a
+// valid Peer name.
+func PeerNameFromHostname(host string) (string, error) {
+	if i := strings.IndexByte(host, '.'); i >= 0 {
+		host = host[:i]
+	}
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(host) {
+		valid := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if valid {
+			b.WriteRune(r)
+			dash = r == '-'
+			continue
+		}
+		if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	name := strings.TrimLeft(b.String(), "-._")
+	name = strings.TrimRight(name, "-")
+	if err := validatePeerName(name); err != nil {
+		return "", fmt.Errorf("hostname %q does not make a valid name: %v", host, err)
+	}
+	return name, nil
+}
+
 func validatePeerID(id string) error {
 	if _, err := addr.Parse("recado+upstream://" + id + "/agent"); err != nil {
 		return fmt.Errorf("invalid peer id %q", id)
@@ -282,6 +313,16 @@ func checkPeerConflicts(c contents, p Peer, replacing bool) error {
 // SetPeer adds a Peer, replacing the one with the same name. It normalizes the
 // address to include the port.
 func (r *Registry) SetPeer(p Peer) error {
+	return r.putPeer(p, false)
+}
+
+// PinPeer adds a Peer, replacing one with the same name and id, but refuses a
+// name that already belongs to a different machine.
+func (r *Registry) PinPeer(p Peer) error {
+	return r.putPeer(p, true)
+}
+
+func (r *Registry) putPeer(p Peer, refuseOtherOwner bool) error {
 	lock, err := r.lock()
 	if err != nil {
 		return err
@@ -301,6 +342,13 @@ func (r *Registry) SetPeer(p Peer) error {
 	c, err := r.read()
 	if err != nil {
 		return err
+	}
+	if refuseOtherOwner {
+		for _, q := range c.peers {
+			if q.Name == p.Name && q.ID != p.ID {
+				return fmt.Errorf("%w: peer name %q already belongs to machine %q", ErrInvalidPeer, p.Name, q.ID)
+			}
+		}
 	}
 	if err := checkPeerConflicts(c, p, true); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidPeer, err)
