@@ -478,13 +478,11 @@ func TestHeldDamagedEntryIsSetAsideAndReported(t *testing.T) {
 	mustNodeCLI(t, bedA, "asker", "send", "recado://beta/worker", "one", "--json")
 	mustNodeCLI(t, bedA, "asker", "send", "recado://beta/worker", "two", "--json")
 
-	queue := filepath.Join(alpha.state, "held", beta.id, "queue.jsonl")
-	data, err := os.ReadFile(queue)
-	if err != nil {
-		t.Fatal(err)
-	}
+	queueDir := filepath.Join(alpha.state, "held", beta.id, "queue")
 	broken := "{not a held message\n"
-	if err := os.WriteFile(queue, append([]byte(broken), data...), store.FileMode); err != nil {
+	damagedName := "00000000000000000000-damaged"
+	damagedPath := filepath.Join(queueDir, damagedName)
+	if err := os.WriteFile(damagedPath, []byte(broken), store.FileMode); err != nil {
 		t.Fatal(err)
 	}
 
@@ -492,7 +490,7 @@ func TestHeldDamagedEntryIsSetAsideAndReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("outbox: %v: stdout=%q stderr=%q", err, out, errOut)
 	}
-	if !strings.Contains(errOut, "damaged entry set aside") || !strings.Contains(errOut, "held/beta1111/queue.jsonl line 1") {
+	if !strings.Contains(errOut, "damaged entry set aside") || !strings.Contains(errOut, "held/beta1111/queue/"+damagedName) {
 		t.Errorf("stderr = %q, want the damaged entry reported", errOut)
 	}
 	var listed struct {
@@ -504,9 +502,9 @@ func TestHeldDamagedEntryIsSetAsideAndReported(t *testing.T) {
 	if len(listed.Held) != 2 || listed.Held[0].LastError == "" {
 		t.Errorf("outbox held = %+v, want the two valid entries", listed.Held)
 	}
-	aside, err := os.ReadFile(filepath.Join(alpha.state, "held", beta.id, "damaged.jsonl"))
+	aside, err := os.ReadFile(filepath.Join(alpha.state, "held", beta.id, "damaged", damagedName))
 	if err != nil || !strings.Contains(string(aside), broken) {
-		t.Errorf("damaged file = %q, %v; want the broken line set aside", aside, err)
+		t.Errorf("damaged file = %q, %v; want the broken entry set aside", aside, err)
 	}
 
 	startPeerListener(t, bedB)
@@ -643,5 +641,68 @@ func TestHeldQueueDelivers100MessagesFromDifferentAgents(t *testing.T) {
 	}
 	if held, err := bedA.st.HeldForPeer(beta.id); err != nil || len(held) != 0 {
 		t.Errorf("held queue = %+v, %v; want empty", held, err)
+	}
+}
+
+func TestHeldLockErrorAfterSaveExitsZeroHeld(t *testing.T) {
+	alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
+	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
+	alpha.pin(beta)
+	bedA := newListenerBed(t, alpha)
+	if err := os.MkdirAll(filepath.Join(alpha.state, "held", beta.id, "drain.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut := mustNodeCLI(t, bedA, "asker", "send", "recado://beta/worker", "saved", "--json")
+	if !strings.Contains(errOut, "held for machine") || !strings.Contains(errOut, `"beta"`) {
+		t.Errorf("stderr = %q, want held for beta", errOut)
+	}
+	if sent := decode[sent](t, out); sent.State != "held" || sent.ID == "" {
+		t.Errorf("sent = %+v, want held with an id", sent)
+	}
+}
+
+func TestMachineRmWhileSendWaitsReportsDropped(t *testing.T) {
+	alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
+	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
+	alpha.pin(beta)
+	bedA := newListenerBed(t, alpha)
+	bedA.register("asker", deadPID)
+	release, ok, err := bedA.st.TryLockHeldSender(beta.id)
+	if err != nil || !ok {
+		t.Fatalf("hold drain lock: ok=%v err=%v", ok, err)
+	}
+	defer release()
+	cmd := bedA.command(bedA.bin, "send", "recado://beta/worker", "waiting", "--json")
+	cmd.Env = envWith(bedA.env, map[string]string{"RECADO_ADDR": "asker"})
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitListenerFor(t, "the message to be saved on disk", func() bool {
+		held, err := bedA.st.HeldForPeer(beta.id)
+		return err == nil && len(held) == 1
+	})
+	rmOut, rmErrOut, rmErr := runNodeCLIStreams(t, bedA, "", "machine", "rm", "beta")
+	if rmErr != nil {
+		t.Fatalf("machine rm beta: %v: stdout=%q stderr=%q", rmErr, rmOut, rmErrOut)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("send succeeded: stdout=%q stderr=%q, want dropped error exit 1", out.String(), errOut.String())
+		}
+		if !strings.Contains(errOut.String(), "dropped") || !strings.Contains(errOut.String(), `"beta"`) {
+			t.Errorf("stderr = %q, want the dropped message reported for beta", errOut.String())
+		}
+		if strings.Contains(errOut.String(), "held for machine") {
+			t.Errorf("stderr = %q, still reports held after machine rm", errOut.String())
+		}
+	case <-time.After(listenerWait):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatal("send did not return after machine rm dropped its message")
 	}
 }

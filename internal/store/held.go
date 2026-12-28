@@ -1,13 +1,14 @@
 package store
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,6 +32,7 @@ type HeldOutcome string
 const (
 	HeldStored  HeldOutcome = "stored"
 	HeldRefused HeldOutcome = "refused"
+	HeldDropped HeldOutcome = "dropped"
 )
 
 // HeldResult is the outcome recorded for a waiting sender.
@@ -56,6 +58,11 @@ type heldDisk struct {
 	LastErrorAt string          `json:"last_error_at,omitempty"`
 }
 
+type heldAttemptDisk struct {
+	LastError   string `json:"last_error,omitempty"`
+	LastErrorAt string `json:"last_error_at,omitempty"`
+}
+
 // HeldWaiter marks a send command as waiting for its message in a Peer's
 // queue. The waiting file is locked while the command waits, so the process
 // draining the queue knows whether a refusal has a waiting command to tell.
@@ -75,7 +82,15 @@ func (w *HeldWaiter) Close() {
 	w.f = nil
 }
 
-const heldDirName = "held"
+const (
+	heldDirName       = "held"
+	heldQueueDirName  = "queue"
+	heldAttemptsDir   = "attempts"
+	heldDamagedDir    = "damaged"
+	heldWaitingDir    = "waiting"
+	heldResultDir     = "result"
+	heldEntrySeqWidth = 20
+)
 
 func validHeldName(name string) bool {
 	if name == "" || name == "." || name == ".." {
@@ -93,6 +108,30 @@ func validHeldName(name string) bool {
 	return true
 }
 
+func heldEntryName(seq uint64, id string) string {
+	return fmt.Sprintf("%0*d-%s", heldEntrySeqWidth, seq, id)
+}
+
+func parseHeldEntryName(name string) (seq uint64, id string, ok bool) {
+	if len(name) <= heldEntrySeqWidth || name[heldEntrySeqWidth] != '-' {
+		return 0, "", false
+	}
+	for i := 0; i < heldEntrySeqWidth; i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return 0, "", false
+		}
+	}
+	n, err := strconv.ParseUint(name[:heldEntrySeqWidth], 10, 64)
+	if err != nil {
+		return 0, "", false
+	}
+	id = name[heldEntrySeqWidth+1:]
+	if !validHeldName(id) {
+		return 0, "", false
+	}
+	return n, id, true
+}
+
 func (s *Store) heldPeerDir(peerID string) (string, error) {
 	if !validHeldName(peerID) {
 		return "", fmt.Errorf("invalid peer id %q", peerID)
@@ -108,24 +147,16 @@ func (s *Store) heldPeerDir(peerID string) (string, error) {
 	return dir, nil
 }
 
-func (s *Store) heldQueuePath(peerID string) (string, error) {
+func (s *Store) lockHeldQueue(peerID string) (string, func(), error) {
 	dir, err := s.heldPeerDir(peerID)
 	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "queue.jsonl"), nil
-}
-
-func (s *Store) lockHeldQueue(peerID string) (func(), error) {
-	dir, err := s.heldPeerDir(peerID)
-	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	f, err := LockFile(filepath.Join(dir, "queue.lock"), os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return func() { Unlock(f) }, nil
+	return dir, func() { Unlock(f) }, nil
 }
 
 // TryLockHeldSender takes the lock that allows only one process to send to a
@@ -163,7 +194,7 @@ func (s *Store) RegisterHeldWaiter(peerID, id string) (*HeldWaiter, error) {
 	if err != nil {
 		return nil, err
 	}
-	waitDir := filepath.Join(dir, "waiting")
+	waitDir := filepath.Join(dir, heldWaitingDir)
 	if err := ensureDir(waitDir); err != nil {
 		return nil, err
 	}
@@ -186,7 +217,7 @@ func (s *Store) RegisterHeldWaiter(peerID, id string) (*HeldWaiter, error) {
 // waiterActive checks under the queue lock whether a waiting command holds id's
 // waiter file. A stale unlocked file is returned so the caller can remove it.
 func waiterActive(dir, id string) (active bool, stalePath string, stale *os.File, err error) {
-	path := filepath.Join(dir, "waiting", id)
+	path := filepath.Join(dir, heldWaitingDir, id)
 	f, err := os.OpenFile(path, os.O_RDWR, FileMode)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, "", nil, nil
@@ -211,7 +242,7 @@ func encodeHeldMessage(m HeldMessage) ([]byte, error) {
 		return nil, err
 	}
 	d := heldDisk{
-		Envelope:  json.RawMessage(bytes.TrimSuffix(line, []byte("\n"))),
+		Envelope:  json.RawMessage(strings.TrimSuffix(string(line), "\n")),
 		HeldAt:    m.HeldAt.UTC().Format(time.RFC3339Nano),
 		LastError: m.LastError,
 	}
@@ -225,9 +256,9 @@ func encodeHeldMessage(m HeldMessage) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-func decodeHeldMessage(peerID string, line []byte) (HeldMessage, error) {
+func decodeHeldMessage(peerID string, data []byte) (HeldMessage, error) {
 	var d heldDisk
-	if err := json.Unmarshal(line, &d); err != nil {
+	if err := json.Unmarshal(data, &d); err != nil {
 		return HeldMessage{}, err
 	}
 	if len(d.Envelope) == 0 {
@@ -252,125 +283,193 @@ func decodeHeldMessage(peerID string, line []byte) (HeldMessage, error) {
 	return m, nil
 }
 
-func (s *Store) writeHeldFile(peerID string, msgs []HeldMessage) error {
-	path, err := s.heldQueuePath(peerID)
+func (s *Store) heldAttemptPath(dir, name string) string {
+	return filepath.Join(dir, heldAttemptsDir, name)
+}
+
+func (s *Store) readHeldAttempt(dir, name string) (string, time.Time) {
+	data, err := os.ReadFile(s.heldAttemptPath(dir, name))
+	if err != nil {
+		return "", time.Time{}
+	}
+	var d heldAttemptDisk
+	if err := json.Unmarshal(data, &d); err != nil {
+		return "", time.Time{}
+	}
+	var at time.Time
+	if d.LastErrorAt != "" {
+		at, _ = time.Parse(time.RFC3339Nano, d.LastErrorAt)
+	}
+	return d.LastError, at
+}
+
+func (s *Store) writeHeldAttempt(dir, name, reason string, now time.Time) error {
+	attDir := filepath.Join(dir, heldAttemptsDir)
+	if err := ensureDir(attDir); err != nil {
+		return err
+	}
+	d := heldAttemptDisk{LastError: reason, LastErrorAt: now.UTC().Format(time.RFC3339Nano)}
+	data, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}
-	var buf bytes.Buffer
-	for _, m := range msgs {
-		line, err := encodeHeldMessage(m)
-		if err != nil {
-			return err
-		}
-		buf.Write(line)
-	}
-	pending, err := atomicfile.PrepareWithSync(path, buf.Bytes(), FileMode, s.fsync)
+	data = append(data, '\n')
+	path := s.heldAttemptPath(dir, name)
+	pending, err := atomicfile.PrepareWithSync(path, data, FileMode, s.fsync)
 	if err != nil {
 		return err
 	}
 	defer pending.Discard()
-	if err := pending.Commit(); err != nil {
-		return err
-	}
-	return s.syncDirs(path)
+	return pending.Commit()
 }
 
-func (s *Store) setAsideDamaged(peerID string, lines [][]byte) error {
-	dir, err := s.heldPeerDir(peerID)
+// setAsideHeldFile renames a damaged queue entry into the damaged folder. If
+// the rename fails the entry stays in the queue.
+func (s *Store) setAsideHeldFile(dir, name string) error {
+	damagedDir := filepath.Join(dir, heldDamagedDir)
+	if err := ensureDir(damagedDir); err != nil {
+		return err
+	}
+	target := filepath.Join(damagedDir, name)
+	for n := 1; ; n++ {
+		_, err := os.Lstat(target)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		target = filepath.Join(damagedDir, fmt.Sprintf("%s.%d", name, n))
+	}
+	src := filepath.Join(dir, heldQueueDirName, name)
+	if err := os.Rename(src, target); err != nil {
+		return err
+	}
+	_ = os.Remove(s.heldAttemptPath(dir, name))
+	_ = s.syncDirs(target)
+	return nil
+}
+
+func (s *Store) warnHeld(format string, args ...any) {
+	if s.Warn != nil {
+		fmt.Fprintf(s.Warn, format, args...)
+	}
+}
+
+func (s *Store) cleanupHeldOutcomesLocked(dir string) {
+	resDir := filepath.Join(dir, heldResultDir)
+	entries, err := os.ReadDir(resDir)
 	if err != nil {
-		return err
+		return
 	}
-	path := filepath.Join(dir, "damaged.jsonl")
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, FileMode)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := f.Chmod(FileMode); err != nil {
-		return err
-	}
-	var buf bytes.Buffer
-	for _, line := range lines {
-		buf.Write(bytes.TrimRight(line, "\r"))
-		if len(line) == 0 || line[len(line)-1] != '\n' {
-			buf.WriteByte('\n')
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() {
+			continue
+		}
+		if strings.HasPrefix(name, ".") {
+			_ = os.Remove(filepath.Join(resDir, name))
+			continue
+		}
+		active, stalePath, staleFile, err := waiterActive(dir, name)
+		if err != nil {
+			continue
+		}
+		if staleFile != nil {
+			_ = os.Remove(stalePath)
+			Unlock(staleFile)
+		}
+		if !active {
+			_ = os.Remove(filepath.Join(resDir, name))
 		}
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
-		return err
-	}
-	if err := s.fsync(f); err != nil {
-		return err
-	}
-	return s.syncDirs(path)
 }
 
-// readHeldLocked reads the queue while the caller holds its lock. Complete
-// damaged lines are set aside and reported; the entries behind them stay.
-func (s *Store) readHeldLocked(peerID, dir string) ([]HeldMessage, error) {
-	path := filepath.Join(dir, "queue.jsonl")
-	data, err := os.ReadFile(path)
+func (s *Store) heldEntryNames(dir string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(dir, heldQueueDirName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil, nil
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		names = append(names, e.Name())
 	}
+	return names, nil
+}
+
+func (s *Store) findHeldEntryName(dir, id string) (string, bool, error) {
+	names, err := s.heldEntryNames(dir)
+	if err != nil {
+		return "", false, err
+	}
+	for _, name := range names {
+		_, entryID, ok := parseHeldEntryName(name)
+		if ok && entryID == id {
+			return name, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// readHeldLocked reads the queue while the caller holds its lock. Damaged
+// entries are set aside by renaming and reported; the entries behind them
+// stay.
+func (s *Store) readHeldLocked(peerID, dir string) ([]HeldMessage, error) {
+	s.cleanupHeldOutcomesLocked(dir)
+	names, err := s.heldEntryNames(dir)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
 	var msgs []HeldMessage
-	var damaged [][]byte
-	var damagedErrs []string
-	var damagedLines []int
-	parts := bytes.Split(data, []byte("\n"))
-	for i, line := range parts {
-		if len(bytes.TrimSpace(line)) == 0 {
+	queueDir := filepath.Join(dir, heldQueueDirName)
+	for _, name := range names {
+		entryPath := filepath.Join(queueDir, name)
+		if _, _, ok := parseHeldEntryName(name); !ok {
+			cause := errors.New("invalid entry name")
+			if err := s.setAsideHeldFile(dir, name); err != nil {
+				s.warnHeld("warning: held/%s/queue/%s: damaged entry could not be set aside: %v; entry left in queue\n", peerID, name, err)
+			} else {
+				s.warnHeld("warning: held/%s/queue/%s: damaged entry set aside: %v\n", peerID, name, cause)
+			}
 			continue
 		}
-		complete := i < len(parts)-1 || bytes.HasSuffix(data, []byte("\n"))
-		if !complete {
-			damaged = append(damaged, line)
-			damagedErrs = append(damagedErrs, "incomplete line")
-			damagedLines = append(damagedLines, i+1)
+		data, err := os.ReadFile(entryPath)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		m, err := decodeHeldMessage(peerID, line)
 		if err != nil {
-			damaged = append(damaged, line)
-			damagedErrs = append(damagedErrs, err.Error())
-			damagedLines = append(damagedLines, i+1)
+			s.warnHeld("warning: held/%s/queue/%s: could not read entry: %v\n", peerID, name, err)
 			continue
+		}
+		m, err := decodeHeldMessage(peerID, data)
+		if err != nil {
+			if renameErr := s.setAsideHeldFile(dir, name); renameErr != nil {
+				s.warnHeld("warning: held/%s/queue/%s: damaged entry could not be set aside: %v: %v; entry left in queue\n", peerID, name, err, renameErr)
+			} else {
+				s.warnHeld("warning: held/%s/queue/%s: damaged entry set aside: %v\n", peerID, name, err)
+			}
+			continue
+		}
+		lastError, lastAt := s.readHeldAttempt(dir, name)
+		if lastError != "" || !lastAt.IsZero() {
+			m.LastError = lastError
+			m.LastErrorAt = lastAt
 		}
 		msgs = append(msgs, m)
-	}
-	if len(damaged) > 0 {
-		setAsideErr := s.setAsideDamaged(peerID, damaged)
-		if s.Warn != nil {
-			for i, cause := range damagedErrs {
-				fmt.Fprintf(s.Warn, "warning: held/%s/queue.jsonl line %d: damaged entry set aside: %s\n",
-					peerID, damagedLines[i], cause)
-			}
-			if setAsideErr != nil {
-				fmt.Fprintf(s.Warn, "warning: held/%s/queue.jsonl: could not set damaged entry aside: %v\n",
-					peerID, setAsideErr)
-			}
-		}
-		if err := s.writeHeldFile(peerID, msgs); err != nil && s.Warn != nil {
-			fmt.Fprintf(s.Warn, "warning: held/%s/queue.jsonl: could not rewrite after damaged entry: %v\n", peerID, err)
-		}
 	}
 	return msgs, nil
 }
 
 // HeldForPeer returns the messages held for a Peer, oldest first.
 func (s *Store) HeldForPeer(peerID string) ([]HeldMessage, error) {
-	dir, err := s.heldPeerDir(peerID)
-	if err != nil {
-		return nil, err
-	}
-	release, err := s.lockHeldQueue(peerID)
+	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
 		return nil, err
 	}
@@ -406,59 +505,73 @@ func (s *Store) ListHeld() ([]HeldMessage, error) {
 }
 
 // EnqueueHeld saves a whole envelope at the end of the Peer's queue, on disk
-// before it returns.
+// before it returns, in a file of its own that is never rewritten.
 func (s *Store) EnqueueHeld(peerID string, env envelope.Envelope, now time.Time) error {
-	dir, err := s.heldPeerDir(peerID)
-	if err != nil {
-		return err
-	}
-	release, err := s.lockHeldQueue(peerID)
+	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	msgs, err := s.readHeldLocked(peerID, dir)
+	s.cleanupHeldOutcomesLocked(dir)
+	names, err := s.heldEntryNames(dir)
 	if err != nil {
 		return err
 	}
-	for _, m := range msgs {
-		if m.Envelope.ID == env.ID {
+	var maxSeq uint64
+	for _, name := range names {
+		seq, id, ok := parseHeldEntryName(name)
+		if !ok {
+			continue
+		}
+		if seq > maxSeq {
+			maxSeq = seq
+		}
+		if id == env.ID {
 			return nil
 		}
 	}
-	msgs = append(msgs, HeldMessage{PeerID: peerID, Envelope: env, HeldAt: now.UTC()})
-	return s.writeHeldFile(peerID, msgs)
-}
-
-// UpdateHeldError records the time and last error of a held message that
-// could not be sent yet.
-func (s *Store) UpdateHeldError(peerID, id, reason string, now time.Time) error {
-	dir, err := s.heldPeerDir(peerID)
+	queueDir := filepath.Join(dir, heldQueueDirName)
+	if err := ensureDir(queueDir); err != nil {
+		return err
+	}
+	name := heldEntryName(maxSeq+1, env.ID)
+	data, err := encodeHeldMessage(HeldMessage{PeerID: peerID, Envelope: env, HeldAt: now.UTC()})
 	if err != nil {
 		return err
 	}
-	release, err := s.lockHeldQueue(peerID)
+	path := filepath.Join(queueDir, name)
+	pending, err := atomicfile.PrepareWithSync(path, data, FileMode, s.fsync)
+	if err != nil {
+		return err
+	}
+	defer pending.Discard()
+	if err := pending.Commit(); err != nil {
+		return err
+	}
+	return s.syncDirs(path)
+}
+
+// UpdateHeldError records the time and last error of a held message that
+// could not be sent yet, apart from the message file.
+func (s *Store) UpdateHeldError(peerID, id, reason string, now time.Time) error {
+	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	msgs, err := s.readHeldLocked(peerID, dir)
+	s.cleanupHeldOutcomesLocked(dir)
+	name, found, err := s.findHeldEntryName(dir, id)
 	if err != nil {
 		return err
 	}
-	for i := range msgs {
-		if msgs[i].Envelope.ID != id {
-			continue
-		}
-		msgs[i].LastError = reason
-		msgs[i].LastErrorAt = now.UTC()
-		return s.writeHeldFile(peerID, msgs)
+	if !found {
+		return nil
 	}
-	return nil
+	return s.writeHeldAttempt(dir, name, reason, now)
 }
 
 func (s *Store) writeHeldResult(dir, id string, res HeldResult) error {
-	resDir := filepath.Join(dir, "result")
+	resDir := filepath.Join(dir, heldResultDir)
 	if err := ensureDir(resDir); err != nil {
 		return err
 	}
@@ -484,27 +597,24 @@ func (s *Store) writeHeldResult(dir, id string, res HeldResult) error {
 // leaving it to receive an undeliverable notice. notified says that a waiter
 // was told.
 func (s *Store) ResolveHeld(peerID, id string, outcome HeldOutcome, reason string) (notified, found bool, err error) {
-	dir, err := s.heldPeerDir(peerID)
-	if err != nil {
-		return false, false, err
-	}
-	release, err := s.lockHeldQueue(peerID)
+	return s.ResolveHeldNotify(peerID, id, outcome, reason, nil)
+}
+
+// ResolveHeldNotify removes id after calling notify first when no send command
+// is waiting for it, so telling a sender never depends on the removal having
+// survived. If the removal fails the message stays in the queue.
+func (s *Store) ResolveHeldNotify(peerID, id string, outcome HeldOutcome, reason string, notify func()) (notified, found bool, err error) {
+	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
 		return false, false, err
 	}
 	defer release()
-	msgs, err := s.readHeldLocked(peerID, dir)
+	s.cleanupHeldOutcomesLocked(dir)
+	name, found, err := s.findHeldEntryName(dir, id)
 	if err != nil {
 		return false, false, err
 	}
-	at := -1
-	for i := range msgs {
-		if msgs[i].Envelope.ID == id {
-			at = i
-			break
-		}
-	}
-	if at < 0 {
+	if !found {
 		return false, false, nil
 	}
 	active, stalePath, staleFile, err := waiterActive(dir, id)
@@ -516,40 +626,47 @@ func (s *Store) ResolveHeld(peerID, id string, outcome HeldOutcome, reason strin
 			return false, false, err
 		}
 		notified = true
-	} else if staleFile != nil {
-		_ = os.Remove(stalePath)
-		Unlock(staleFile)
+	} else {
+		if staleFile != nil {
+			_ = os.Remove(stalePath)
+			Unlock(staleFile)
+		}
+		if notify != nil {
+			notify()
+		}
 	}
-	msgs = append(msgs[:at], msgs[at+1:]...)
-	if err := s.writeHeldFile(peerID, msgs); err != nil {
+	entryPath := filepath.Join(dir, heldQueueDirName, name)
+	if err := os.Remove(entryPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return notified, false, nil
+		}
 		return notified, false, err
 	}
+	_ = os.Remove(s.heldAttemptPath(dir, name))
+	_ = s.syncDirs(entryPath)
 	return notified, true, nil
 }
 
 // TakeHeldResult consumes a waiting command's outcome, closing its waiter
 // marker.
 func (s *Store) TakeHeldResult(peerID, id string, w *HeldWaiter) (HeldResult, bool, error) {
-	dir, err := s.heldPeerDir(peerID)
-	if err != nil {
-		return HeldResult{}, false, err
-	}
-	release, err := s.lockHeldQueue(peerID)
+	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
 		return HeldResult{}, false, err
 	}
 	defer release()
+	s.cleanupHeldOutcomesLocked(dir)
 	res, found, err := s.readHeldResult(dir, id)
 	if err != nil || !found {
 		return HeldResult{}, false, err
 	}
-	_ = os.Remove(filepath.Join(dir, "result", id))
+	_ = os.Remove(filepath.Join(dir, heldResultDir, id))
 	w.Close()
 	return res, true, nil
 }
 
 func (s *Store) readHeldResult(dir, id string) (HeldResult, bool, error) {
-	path := filepath.Join(dir, "result", id)
+	path := filepath.Join(dir, heldResultDir, id)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return HeldResult{}, false, nil
@@ -568,21 +685,18 @@ func (s *Store) readHeldResult(dir, id string) (HeldResult, bool, error) {
 // returned; otherwise the command's waiter is closed under the queue lock so a
 // later refusal goes to the sender as an undeliverable notice.
 func (s *Store) GiveUpHeldWait(peerID, id string, w *HeldWaiter) (HeldWaitReport, error) {
-	dir, err := s.heldPeerDir(peerID)
-	if err != nil {
-		return HeldWaitReport{}, err
-	}
-	release, err := s.lockHeldQueue(peerID)
+	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
 		return HeldWaitReport{}, err
 	}
 	defer release()
+	s.cleanupHeldOutcomesLocked(dir)
 	res, found, err := s.readHeldResult(dir, id)
 	if err != nil {
 		return HeldWaitReport{}, err
 	}
 	if found {
-		_ = os.Remove(filepath.Join(dir, "result", id))
+		_ = os.Remove(filepath.Join(dir, heldResultDir, id))
 		w.Close()
 		return HeldWaitReport{Result: res, HasResult: true}, nil
 	}
@@ -605,29 +719,74 @@ func (s *Store) GiveUpHeldWait(peerID, id string, w *HeldWaiter) (HeldWaitReport
 	return report, nil
 }
 
-// DropHeldForPeer removes a Peer's whole held queue, damaged entries included,
-// and returns the readable messages it held so their senders can be told.
+// DropHeldForPeer drops every message in a Peer's held queue under its queue
+// lock and returns the readable messages whose files were removed, so their
+// senders can be told. A message saved concurrently either stays or is among
+// those returned. Waiting commands get a dropped outcome.
 func (s *Store) DropHeldForPeer(peerID string) ([]HeldMessage, error) {
-	dir, err := s.heldPeerDir(peerID)
+	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
 		return nil, err
 	}
-	release, err := s.lockHeldQueue(peerID)
-	if err != nil {
-		return nil, err
-	}
+	defer release()
+	s.cleanupHeldOutcomesLocked(dir)
 	msgs, err := s.readHeldLocked(peerID, dir)
 	if err != nil {
-		release()
 		return nil, err
 	}
-	release()
-	base := filepath.Join(s.root, heldDirName)
-	if filepath.Dir(dir) != base {
-		return msgs, fmt.Errorf("held queue %q is not inside %q", dir, base)
+	byID := make(map[string]HeldMessage, len(msgs))
+	for _, m := range msgs {
+		byID[m.Envelope.ID] = m
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return msgs, err
+	names, err := s.heldEntryNames(dir)
+	if err != nil {
+		return nil, err
 	}
-	return msgs, nil
+	var dropped []HeldMessage
+	var firstErr error
+	for _, name := range names {
+		entryPath := filepath.Join(dir, heldQueueDirName, name)
+		_, id, ok := parseHeldEntryName(name)
+		m, valid := byID[id]
+		valid = valid && ok
+		active := false
+		if valid {
+			var stalePath string
+			var staleFile *os.File
+			var werr error
+			active, stalePath, staleFile, werr = waiterActive(dir, id)
+			if staleFile != nil {
+				_ = os.Remove(stalePath)
+				Unlock(staleFile)
+			}
+			if werr != nil {
+				active = false
+			}
+			if active {
+				if err := s.writeHeldResult(dir, id, HeldResult{Outcome: HeldDropped}); err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+			}
+		}
+		if err := os.Remove(entryPath); err != nil {
+			if !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+				firstErr = err
+			}
+			if active {
+				_ = os.Remove(filepath.Join(dir, heldResultDir, id))
+			}
+			continue
+		}
+		_ = os.Remove(s.heldAttemptPath(dir, name))
+		if valid {
+			dropped = append(dropped, m)
+		}
+	}
+	_ = os.RemoveAll(filepath.Join(dir, heldAttemptsDir))
+	_ = os.RemoveAll(filepath.Join(dir, heldDamagedDir))
+	_ = s.syncDirs(filepath.Join(dir, heldQueueDirName))
+	return dropped, firstErr
 }
