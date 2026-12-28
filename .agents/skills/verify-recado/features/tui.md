@@ -10,7 +10,8 @@ itself.
 - `tui-waiting` counts and sorts the agents waiting on the owner.
 - `tui-refresh` follows changes within about 2 seconds.
 - `tui-machines` shows other machines' agents, and says when one is unreachable.
-- `tui-keys` selects with Up/down or `j`/`k`, refreshes with `r`, and quits with `q`, `esc` or `ctrl+c`.
+- `tui-keys` selects with Up/down or `j`/`k`, opens detail with `d`, refreshes with `r`, and quits with `q`, `esc` or `ctrl+c`.
+- `tui-detail` shows the selected agent's fields; `d` opens it, `esc` goes back, and `Enter` does nothing yet.
 
 ## How to get to it (user POV)
 
@@ -21,6 +22,7 @@ itself.
 Preconditions: baseline, then one turn each: `$v type alice hello`, `$v type bob hello`, and `$v wait` for `stub-saw: hello` on both.
 
 - **Open.** `$v tui`, `$v wait tui '2 waiting on you'`, `$v screen tui idle`. Both rows say `WAITING`.
+- **Detail.** `$v key tui d`, `$v wait tui 'Name: '` and `$v wait tui 'Address: recado://local/'` show the selected agent; `$v screen tui detail`. `$v key tui Enter` does nothing yet (`$v wait tui 'Name: '`), and `$v key tui Escape` goes back: `$v wait tui 'd detail'`.
 - **Refresh.** `$v type alice 'run: sleep 6'`, then `$v wait tui '1 waiting on you'`, `$v screen tui busy`. Alice says `busy`, below bob.
 - **Gone.** `$v wait tui '2 waiting on you'` once alice's turn ends, `$v stop bob`, then `$v wait tui '1 waiting on you'`. Bob's row is gone.
 - **Machines.** Before opening: `$v machine`, `$v agent worker remote`. After `$v tui`, `$v wait tui far`; worker's row is under `far`. Then `mv $RV/bin/ssh $RV/bin/ssh.off; ln -s /bin/false $RV/bin/ssh` (without a stand-in, the real ssh would run), `$v key tui r`, `$v wait tui 'far   unreachable, as of'`: the row stays. `mv -f $RV/bin/ssh.off $RV/bin/ssh` and press `r`: the heading is `far` again.

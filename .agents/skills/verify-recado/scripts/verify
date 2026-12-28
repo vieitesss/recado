@@ -85,23 +85,40 @@ owned() { # processes running this run's own binary, by its unique path
 open() { # WINDOW DIR COMMAND...
 	local w=$1 dir=$2
 	shift 2
-	if tm has-session -t "=$w" 2>/dev/null; then die "window $w already exists"; fi
+	if tm has-session -t "=$w:" 2>/dev/null; then die "window $w already exists"; fi
 	tm new-session -d -s "$w" -x 140 -y 45 -c "$dir" "$@"
 }
 append() { # copy stdin to the transcript as one whole entry
-	local f
+	local f lock tmp stale holder moved tries=0
 	f=$(mktemp "$RV/entry.XXXXXX")
 	cat >"$f"
-	if command -v flock >/dev/null 2>&1; then
-		exec 9>>"$evidence/transcript.txt"
-		flock 9
-		cat "$f" >&9
-		flock -u 9
-		exec 9>&-
-	else
-		cat "$f" >>"$evidence/transcript.txt"
-	fi
-	rm -f "$f"
+	lock=$evidence/transcript.lock
+	tmp=$(mktemp "$evidence/.transcript-lock.XXXXXX")
+	printf '%s\n' "$$" >"$tmp"
+	# Portable lock: ln fails if the lock exists, and the holder's pid is in
+	# the file from the moment it appears. A killed holder leaves a stale lock.
+	while ! ln "$tmp" "$lock" 2>/dev/null; do
+		holder=$(cat "$lock" 2>/dev/null || true)
+		if [ -z "$holder" ] || ! kill -0 "$holder" 2>/dev/null; then
+			stale=$evidence/.transcript-lock.stale.$$
+			if mv "$lock" "$stale" 2>/dev/null; then
+				moved=$(cat "$stale" 2>/dev/null || true)
+				if [ -n "$moved" ] && [ "$moved" != "$holder" ] && kill -0 "$moved" 2>/dev/null; then
+					ln "$stale" "$lock" 2>/dev/null || true
+				fi
+				rm -f "$stale"
+			fi
+		fi
+		tries=$((tries + 1))
+		if [ "$tries" -ge 300 ]; then
+			rm -f "$tmp" "$f"
+			die "transcript lock held by ${holder:-unknown} for 30s"
+		fi
+		sleep 0.1
+	done
+	rm -f "$tmp"
+	cat "$f" >>"$evidence/transcript.txt"
+	rm -f "$lock" "$f"
 }
 
 case "$cmd" in
@@ -162,7 +179,7 @@ wait)
 	;;
 stop)
 	pid=$(tm display-message -p -t "=${1:?WINDOW}:" '#{pane_pid}' 2>/dev/null || true)
-	tm kill-session -t "=$1"
+	tm kill-session -t "=$1:"
 	[ -n "$pid" ] || exit 0
 	for _ in $(seq 50); do ps -p "$pid" >/dev/null || exit 0; sleep 0.1; done
 	die "$1 (pid $pid) is still running"
@@ -181,25 +198,26 @@ run)
 	err=$(mktemp "$RV/run-err.XXXXXX")
 	code=0
 	"${e[@]}" ${as[@]+"${as[@]}"} recado "$@" >"$out" 2>"$err" || code=$?
-	entry=$(
+	entry=$(mktemp "$RV/run-entry.XXXXXX")
+	{
 		printf '\n$ [%s%s] recado' "$side" "${as[*]:+ ${as[*]}}"
 		printf ' %q' "$@"
 		printf '\n'
 		cat "$out"
 		sed 's/^/stderr: /' "$err"
 		printf 'exit: %s\n' "$code"
-	)
-	printf '%s\n' "$entry" | append
+	} >"$entry"
+	append <"$entry"
 	cat "$out"
 	cat "$err" >&2
-	rm -f "$out" "$err"
+	rm -f "$out" "$err" "$entry"
 	exit $code
 	;;
 term)
 	w=${1:?WINDOW}
 	shift
 	[ $# -gt 0 ] || die "term needs recado arguments"
-	if tm has-session -t "=$w" 2>/dev/null; then die "window $w already exists"; fi
+	if tm has-session -t "=$w:" 2>/dev/null; then die "window $w already exists"; fi
 	cleanenv local
 	# The placeholder keeps the window alive until remain-on-exit is set, so
 	# a command that ends at once still leaves its output in the pane.
@@ -216,10 +234,14 @@ term)
 exit)
 	w=${1:?WINDOW}
 	secs=${2:-20}
-	tm has-session -t "=$w" 2>/dev/null || die "window $w does not exist"
+	tm has-session -t "=$w:" 2>/dev/null || die "window $w does not exist"
 	for _ in $(seq $((secs * 5))); do
 		if [ "$(tm display-message -p -t "=$w:" '#{pane_dead}')" = 1 ]; then
 			code=$(tm display-message -p -t "=$w:" '#{pane_dead_status}')
+			if [ -z "$code" ]; then
+				signal=$(tm display-message -p -t "=$w:" '#{pane_dead_signal}')
+				if [ -n "$signal" ]; then code=$((128 + signal)); else code=255; fi
+			fi
 			printf '\n$ [exit %s] %s\n' "$w" "$code" | append
 			printf '%s\n' "$code"
 			exit 0
@@ -232,7 +254,9 @@ machine)
 	exec "$0" run machine add far ssh far
 	;;
 down)
+	sock=${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$(basename "$RV")
 	tm kill-server 2>/dev/null || true
+	rm -f -- "$sock"
 	if [ -s "$RV/stub.pid" ]; then
 		pid=$(cat "$RV/stub.pid")
 		if ps -p "$pid" -o args= | grep -qF "$RV/port"; then kill "$pid"; fi
