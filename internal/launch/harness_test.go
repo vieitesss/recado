@@ -1037,9 +1037,9 @@ printf '%s\n' "$*" >> "$FIXTURE_DIR/systemd-run.log"
 if [ -f "$FIXTURE_DIR/systemd-run-fail" ]; then exit 1; fi
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --user|--scope|--quiet|--collect|--slice=*|--property=OOMPolicy=continue) shift ;;
         --) shift; break ;;
-        -*) shift ;;
-        *) break ;;
+        *) printf '%s\n' "systemd-run: unrecognized option '$1'" >&2; exit 1 ;;
     esac
 done
 [ "$#" -gt 0 ] || exit 2

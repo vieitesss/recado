@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/launch"
+	"github.com/vieitesss/recado/internal/launch/shell"
 	"github.com/vieitesss/recado/internal/launch/state"
 )
 
@@ -30,6 +31,24 @@ type childScriptCase struct {
 	agent string
 }
 
+type childScriptShell struct {
+	name string
+	path string
+}
+
+func childScriptShells(t *testing.T) []childScriptShell {
+	t.Helper()
+	shells := []childScriptShell{{name: "sh", path: "/bin/sh"}}
+	for _, name := range []string{"bash", "zsh"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		shells = append(shells, childScriptShell{name: name, path: path})
+	}
+	return shells
+}
+
 func newChildScriptCase(t *testing.T, systemdRun, systemctl string) childScriptCase {
 	t.Helper()
 	root := t.TempDir()
@@ -42,6 +61,14 @@ func newChildScriptCase(t *testing.T, systemdRun, systemctl string) childScriptC
 	for _, dir := range []string{c.home, c.bin} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	// Login profiles run after /etc/profile, which may extend PATH. Point PATH
+	// at the stub bin alone and keep the user's own profiles out via the test HOME.
+	profile := []byte("PATH=" + shell.Quote(c.bin) + "\nexport PATH\n")
+	for _, name := range []string{".profile", ".bash_profile", ".zprofile"} {
+		if err := os.WriteFile(filepath.Join(c.home, name), profile, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
 		}
 	}
 	for _, tool := range []string{"cat", "rm", "mkdir", "sleep", "timeout"} {
@@ -63,7 +90,7 @@ func newChildScriptCase(t *testing.T, systemdRun, systemctl string) childScriptC
 	return c
 }
 
-func (c childScriptCase) run(t *testing.T, name, outName string) (string, string, string, string, string) {
+func (c childScriptCase) run(t *testing.T, shellPath, name, outName string) (string, string, string, string, string) {
 	t.Helper()
 	out := filepath.Join(c.root, outName)
 	if err := os.MkdirAll(out, 0o755); err != nil {
@@ -73,7 +100,7 @@ func (c childScriptCase) run(t *testing.T, name, outName string) (string, string
 	if err := os.WriteFile(prompt, []byte("brief\n"), 0o600); err != nil {
 		t.Fatalf("write prompt: %v", err)
 	}
-	cmd := exec.Command("/bin/sh", "-c", launch.ChildScript, name, prompt, "recado://local/manager", c.agent)
+	cmd := exec.Command(shellPath, "-lc", launch.ChildScript, name, prompt, "recado://local/manager", c.agent)
 	cmd.Env = []string{
 		"HOME=" + c.home,
 		"PATH=" + c.bin,
@@ -111,70 +138,74 @@ func suffixOf(t *testing.T, name string) string {
 }
 
 func TestChildScriptRunsInSharedMemorySlice(t *testing.T) {
-	c := newChildScriptCase(t, systemdRunStub, systemctlStub)
-	runs := []struct {
-		name string
-		out  string
-	}{
-		{"subagent-build-abc123", "out-one"},
-		{"subagent-adhoc-def456", "out-two"},
-	}
-	for _, run := range runs {
-		stderr, prompt, keep, addr, tmpdir := c.run(t, run.name, run.out)
-		if stderr != "" {
-			t.Fatalf("%s: unexpected stderr:\n%s", run.name, stderr)
-		}
-		if prompt != "brief" || keep != "kept" || addr != run.name {
-			t.Fatalf("%s: prompt=%q keep=%q addr=%q", run.name, prompt, keep, addr)
-		}
-		wantTmp := filepath.Join(c.home, filepath.FromSlash(state.TempDirRel), suffixOf(t, run.name))
-		if tmpdir != wantTmp {
-			t.Fatalf("%s: TMPDIR = %q, want %q", run.name, tmpdir, wantTmp)
-		}
-		if info, err := os.Stat(wantTmp); err != nil || !info.IsDir() {
-			t.Fatalf("%s: TMPDIR directory %s: info=%v err=%v", run.name, wantTmp, info, err)
-		}
-	}
-
-	systemctlLog := readFileString(t, filepath.Join(c.root, "systemctl.log"))
-	lines := nonEmptyLines(systemctlLog)
-	wantSet := "--user set-property --runtime recado-subagents.slice MemoryMax=60% MemorySwapMax=2G"
-	if len(lines) != 2 {
-		t.Fatalf("systemctl calls = %d, want 2:\n%s", len(lines), systemctlLog)
-	}
-	for _, line := range lines {
-		if line != wantSet {
-			t.Fatalf("systemctl call = %q, want %q", line, wantSet)
-		}
-	}
-
-	runLog := readFileString(t, filepath.Join(c.root, "systemd-run.log"))
-	var scopes []string
-	for _, line := range nonEmptyLines(runLog) {
-		if strings.Contains(line, "--property=OOMPolicy=continue") && strings.Contains(line, c.agent) {
-			scopes = append(scopes, line)
-		}
-	}
-	if len(scopes) != 2 {
-		t.Fatalf("systemd-run scopes = %d, want 2; log:\n%s", len(scopes), runLog)
-	}
-	for _, line := range scopes {
-		for _, want := range []string{
-			"--user",
-			"--scope",
-			"--quiet",
-			"--collect",
-			"--slice=recado-subagents.slice",
-			"--property=OOMPolicy=continue",
-			c.agent,
-		} {
-			if !strings.Contains(line, want) {
-				t.Fatalf("scope line missing %q: %s", want, line)
+	for _, sh := range childScriptShells(t) {
+		t.Run(sh.name, func(t *testing.T) {
+			c := newChildScriptCase(t, systemdRunStub, systemctlStub)
+			runs := []struct {
+				name string
+				out  string
+			}{
+				{"subagent-build-abc123", "out-one"},
+				{"subagent-adhoc-def456", "out-two"},
 			}
-		}
-		if strings.Contains(line, "--unit") {
-			t.Fatalf("scope names its unit: %s", line)
-		}
+			for _, run := range runs {
+				stderr, prompt, keep, addr, tmpdir := c.run(t, sh.path, run.name, run.out)
+				if stderr != "" {
+					t.Fatalf("%s: unexpected stderr:\n%s", run.name, stderr)
+				}
+				if prompt != "brief" || keep != "kept" || addr != run.name {
+					t.Fatalf("%s: prompt=%q keep=%q addr=%q", run.name, prompt, keep, addr)
+				}
+				wantTmp := filepath.Join(c.home, filepath.FromSlash(state.TempDirRel), suffixOf(t, run.name))
+				if tmpdir != wantTmp {
+					t.Fatalf("%s: TMPDIR = %q, want %q", run.name, tmpdir, wantTmp)
+				}
+				if info, err := os.Stat(wantTmp); err != nil || !info.IsDir() {
+					t.Fatalf("%s: TMPDIR directory %s: info=%v err=%v", run.name, wantTmp, info, err)
+				}
+			}
+
+			systemctlLog := readFileString(t, filepath.Join(c.root, "systemctl.log"))
+			lines := nonEmptyLines(systemctlLog)
+			wantSet := "--user set-property --runtime recado-subagents.slice MemoryMax=60% MemorySwapMax=2G"
+			if len(lines) != 2 {
+				t.Fatalf("systemctl calls = %d, want 2:\n%s", len(lines), systemctlLog)
+			}
+			for _, line := range lines {
+				if line != wantSet {
+					t.Fatalf("systemctl call = %q, want %q", line, wantSet)
+				}
+			}
+
+			runLog := readFileString(t, filepath.Join(c.root, "systemd-run.log"))
+			var scopes []string
+			for _, line := range nonEmptyLines(runLog) {
+				if strings.Contains(line, "--property=OOMPolicy=continue") && strings.Contains(line, c.agent) {
+					scopes = append(scopes, line)
+				}
+			}
+			if len(scopes) != 2 {
+				t.Fatalf("systemd-run scopes = %d, want 2; log:\n%s", len(scopes), runLog)
+			}
+			for _, line := range scopes {
+				for _, want := range []string{
+					"--user",
+					"--scope",
+					"--quiet",
+					"--collect",
+					"--slice=recado-subagents.slice",
+					"--property=OOMPolicy=continue",
+					c.agent,
+				} {
+					if !strings.Contains(line, want) {
+						t.Fatalf("scope line missing %q: %s", want, line)
+					}
+				}
+				if strings.Contains(line, "--unit") {
+					t.Fatalf("scope names its unit: %s", line)
+				}
+			}
+		})
 	}
 }
 
@@ -191,35 +222,39 @@ for arg in "$@"; do
 done
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --user|--scope|--quiet|--collect|--slice=*|--property=OOMPolicy=continue) shift ;;
         --) shift; break ;;
-        -*) shift ;;
-        *) break ;;
+        *) printf '%s\n' "systemd-run: unrecognized option '$1'" >&2; exit 1 ;;
     esac
 done
 [ "$#" -gt 0 ] || exit 2
 exec "$@"
 `
-	c := newChildScriptCase(t, existingScope, systemctlStub)
-	stderr, prompt, keep, addr, _ := c.run(t, name, "out")
-	if stderr != "" {
-		t.Fatalf("unexpected stderr:\n%s", stderr)
-	}
-	if prompt != "brief" || keep != "kept" || addr != name {
-		t.Fatalf("prompt=%q keep=%q addr=%q", prompt, keep, addr)
-	}
-	runLog := readFileString(t, filepath.Join(c.root, "systemd-run.log"))
-	scopeLine := ""
-	for _, line := range nonEmptyLines(runLog) {
-		if strings.Contains(line, c.agent) {
-			scopeLine = line
-			break
-		}
-	}
-	if scopeLine == "" {
-		t.Fatalf("agent did not run in a scope; log:\n%s", runLog)
-	}
-	if strings.Contains(scopeLine, "--unit") {
-		t.Fatalf("scope names its unit: %s", scopeLine)
+	for _, sh := range childScriptShells(t) {
+		t.Run(sh.name, func(t *testing.T) {
+			c := newChildScriptCase(t, existingScope, systemctlStub)
+			stderr, prompt, keep, addr, _ := c.run(t, sh.path, name, "out")
+			if stderr != "" {
+				t.Fatalf("unexpected stderr:\n%s", stderr)
+			}
+			if prompt != "brief" || keep != "kept" || addr != name {
+				t.Fatalf("prompt=%q keep=%q addr=%q", prompt, keep, addr)
+			}
+			runLog := readFileString(t, filepath.Join(c.root, "systemd-run.log"))
+			scopeLine := ""
+			for _, line := range nonEmptyLines(runLog) {
+				if strings.Contains(line, c.agent) {
+					scopeLine = line
+					break
+				}
+			}
+			if scopeLine == "" {
+				t.Fatalf("agent did not run in a scope; log:\n%s", runLog)
+			}
+			if strings.Contains(scopeLine, "--unit") {
+				t.Fatalf("scope names its unit: %s", scopeLine)
+			}
+		})
 	}
 }
 
@@ -260,25 +295,29 @@ exec "$@"
 			systemctlStub,
 		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			c := newChildScriptCase(t, tc.systemdRun, tc.systemctl)
-			start := time.Now()
-			stderr, prompt, keep, addr, _ := c.run(t, name, "out")
-			elapsed := time.Since(start)
-			if elapsed >= 12*time.Second {
-				t.Fatalf("childScript took %s with a manager that never answers, want under 12s", elapsed)
-			}
-			if prompt != "brief" || keep != "kept" || addr != name {
-				t.Fatalf("fallback agent did not run as today: prompt=%q keep=%q addr=%q", prompt, keep, addr)
-			}
-			lines := nonEmptyLines(stderr)
-			if len(lines) != 1 {
-				t.Fatalf("stderr lines = %d, want exactly one warning:\n%s", len(lines), stderr)
-			}
-			if !strings.Contains(lines[0], "warning") || !strings.Contains(lines[0], "systemd") {
-				t.Fatalf("warning = %q", lines[0])
+	for _, sh := range childScriptShells(t) {
+		t.Run(sh.name, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					c := newChildScriptCase(t, tc.systemdRun, tc.systemctl)
+					start := time.Now()
+					stderr, prompt, keep, addr, _ := c.run(t, sh.path, name, "out")
+					elapsed := time.Since(start)
+					if elapsed >= 12*time.Second {
+						t.Fatalf("childScript took %s with a manager that never answers, want under 12s", elapsed)
+					}
+					if prompt != "brief" || keep != "kept" || addr != name {
+						t.Fatalf("fallback agent did not run as today: prompt=%q keep=%q addr=%q", prompt, keep, addr)
+					}
+					lines := nonEmptyLines(stderr)
+					if len(lines) != 1 {
+						t.Fatalf("stderr lines = %d, want exactly one warning:\n%s", len(lines), stderr)
+					}
+					if !strings.Contains(lines[0], "warning") || !strings.Contains(lines[0], "systemd") {
+						t.Fatalf("warning = %q", lines[0])
+					}
+				})
 			}
 		})
 	}
@@ -298,41 +337,45 @@ func TestChildScriptFallsBackWithoutWorkingSystemd(t *testing.T) {
 		{"user manager fails", systemdRunStub, systemctlStub, []string{"systemctl-fail"}, false, false},
 		{"timeout missing", systemdRunStub, systemctlStub, nil, true, false},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			c := newChildScriptCase(t, tc.systemdRun, tc.systemctl)
-			for _, flag := range tc.flags {
-				writeAttachment(t, c.root, flag, "")
-			}
-			if tc.noTimeout {
-				if err := os.Remove(filepath.Join(c.bin, "timeout")); err != nil {
-					t.Fatalf("remove timeout: %v", err)
-				}
-			}
-			const name = "subagent-build-fallback"
-			stderr, prompt, keep, addr, tmpdir := c.run(t, name, "out")
-			if prompt != "brief" || keep != "kept" || addr != name {
-				t.Fatalf("fallback agent did not run as today: prompt=%q keep=%q addr=%q", prompt, keep, addr)
-			}
-			wantTmp := filepath.Join(c.home, filepath.FromSlash(state.TempDirRel), suffixOf(t, name))
-			if tmpdir != wantTmp {
-				t.Fatalf("fallback TMPDIR = %q, want %q", tmpdir, wantTmp)
-			}
-			lines := nonEmptyLines(stderr)
-			if len(lines) != 1 {
-				t.Fatalf("stderr lines = %d, want exactly one warning:\n%s", len(lines), stderr)
-			}
-			if !strings.Contains(lines[0], "warning") || !strings.Contains(lines[0], "systemd") {
-				t.Fatalf("warning = %q", lines[0])
-			}
-			runLogPath := filepath.Join(c.root, "systemd-run.log")
-			if tc.wantRunCall {
-				runLog := readFileString(t, runLogPath)
-				if !strings.Contains(runLog, "-- /bin/sh -c true") {
-					t.Fatalf("systemd-run probe was not called:\n%s", runLog)
-				}
-			} else if data, err := os.ReadFile(runLogPath); err == nil && strings.TrimSpace(string(data)) != "" {
-				t.Fatalf("systemd-run was called on fallback:\n%s", data)
+	for _, sh := range childScriptShells(t) {
+		t.Run(sh.name, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					c := newChildScriptCase(t, tc.systemdRun, tc.systemctl)
+					for _, flag := range tc.flags {
+						writeAttachment(t, c.root, flag, "")
+					}
+					if tc.noTimeout {
+						if err := os.Remove(filepath.Join(c.bin, "timeout")); err != nil {
+							t.Fatalf("remove timeout: %v", err)
+						}
+					}
+					const name = "subagent-build-fallback"
+					stderr, prompt, keep, addr, tmpdir := c.run(t, sh.path, name, "out")
+					if prompt != "brief" || keep != "kept" || addr != name {
+						t.Fatalf("fallback agent did not run as today: prompt=%q keep=%q addr=%q", prompt, keep, addr)
+					}
+					wantTmp := filepath.Join(c.home, filepath.FromSlash(state.TempDirRel), suffixOf(t, name))
+					if tmpdir != wantTmp {
+						t.Fatalf("fallback TMPDIR = %q, want %q", tmpdir, wantTmp)
+					}
+					lines := nonEmptyLines(stderr)
+					if len(lines) != 1 {
+						t.Fatalf("stderr lines = %d, want exactly one warning:\n%s", len(lines), stderr)
+					}
+					if !strings.Contains(lines[0], "warning") || !strings.Contains(lines[0], "systemd") {
+						t.Fatalf("warning = %q", lines[0])
+					}
+					runLogPath := filepath.Join(c.root, "systemd-run.log")
+					if tc.wantRunCall {
+						runLog := readFileString(t, runLogPath)
+						if !strings.Contains(runLog, "-- /bin/sh -c true") {
+							t.Fatalf("systemd-run probe was not called:\n%s", runLog)
+						}
+					} else if data, err := os.ReadFile(runLogPath); err == nil && strings.TrimSpace(string(data)) != "" {
+						t.Fatalf("systemd-run was called on fallback:\n%s", data)
+					}
+				})
 			}
 		})
 	}
