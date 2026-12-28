@@ -29,6 +29,7 @@ type Service struct {
 	CheckPeer       PeerChecker       // refuses an unsendable message before it is held
 	Warn            io.Writer         // receives damaged held entry warnings
 	PeerSendWindow  time.Duration     // bounds a Peer send; zero uses 3 seconds
+	OnHeld          func()            // told that a send left its message held
 	Now             func() time.Time  // defaults to time.Now; tests inject a clock
 }
 
