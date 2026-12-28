@@ -347,9 +347,9 @@ switch (scenario) {
 		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
 		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
 		if (scenario !== "steeredWaiting") {
-			await fire("message_start", ctx, {
-				message: { role: "user", content: [{ type: "text", text: sends[0].text }] },
-			});
+			const message = { role: "user", content: [{ type: "text", text: sends[0].text }] };
+			await fire("message_start", ctx, { message });
+			await fire("message_end", ctx, { message });
 		}
 		if (scenario === "steeredTaken") {
 			await fire("message_end", ctx, {
@@ -383,9 +383,9 @@ switch (scenario) {
 		}
 		await waitFor(() => sends.length === 3, "the busy session to take three steered messages");
 		for (const msg of sends) {
-			await fire("message_start", ctx, {
-				message: { role: "user", content: [{ type: "text", text: msg.text }] },
-			});
+			const message = { role: "user", content: [{ type: "text", text: msg.text }] };
+			await fire("message_start", ctx, { message });
+			await fire("message_end", ctx, { message });
 		}
 		const before = sent.map((msg) => recado("status", msg.short).trim());
 		await fire("message_end", ctx, {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/vieitesss/recado/internal/harness"
+	"github.com/vieitesss/recado/internal/store"
 )
 
 func newOpenCodeApp(t *testing.T) *app {
@@ -37,6 +38,49 @@ func TestOpenCodeHooksRecordAndKeepModel(t *testing.T) {
 	mustExec(t, a, "", "hook", "opencode", "turn-end")
 	if got := claudeEntry(t, a, "worker").Model; got != "model-b" {
 		t.Errorf("model after a hook without a model = %q, want it kept", got)
+	}
+}
+
+func TestLateHookFromReplacedProcessKeepsNewModel(t *testing.T) {
+	a, _ := newTestApp(t, false)
+	newPID, oldPID := startProcess(t), startProcess(t)
+	as := func(pid int) {
+		t.Setenv("RECADO_ADDR", "worker")
+		t.Setenv("RECADO_PID", fmt.Sprintf("%d", pid))
+	}
+
+	as(newPID)
+	mustExec(t, a, "", "hook", "fake", "session-start", "--model", "model-b")
+	if got := claudeEntry(t, a, "worker").Model; got != "model-b" {
+		t.Fatalf("model after start = %q, want the new process's model", got)
+	}
+
+	as(oldPID)
+	mustExec(t, a, "", "hook", "fake", "turn-end", "--model", "model-stale")
+	if got := claudeEntry(t, a, "worker").Model; got != "model-b" {
+		t.Errorf("model after a late hook from the replaced process = %q, want model-b kept", got)
+	}
+}
+
+func TestRecordHookModelKeepsAnEntryOfAnotherHarness(t *testing.T) {
+	a := newOpenCodeApp(t)
+	pid := startProcess(t)
+	st, err := a.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(store.Agent{ID: "worker", Harness: "pi", PID: pid, Model: "own-model", State: store.AgentIdle}); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := a.service()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recordHookModel(svc, &harness.OpenCode{Home: t.TempDir()}, "worker", "other-model", pid); err != nil {
+		t.Fatalf("recordHookModel = %v, want no error", err)
+	}
+	if got := claudeEntry(t, a, "worker").Model; got != "own-model" {
+		t.Errorf("model = %q, want own-model kept: another harness owns the entry", got)
 	}
 }
 
