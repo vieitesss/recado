@@ -11,7 +11,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vieitesss/recado/internal/addr"
@@ -29,12 +31,14 @@ const (
 )
 
 // Result is what Client.Send came to. Code and Reason are set for Refused; Err
-// is the cause for TryAgain.
+// is the cause for TryAgain. Ambiguous says the request was sent but no answer
+// arrived, so the Peer may have stored the message.
 type Result struct {
-	Outcome Outcome
-	Code    string
-	Reason  string
-	Err     error
+	Outcome   Outcome
+	Code      string
+	Reason    string
+	Err       error
+	Ambiguous bool
 }
 
 // Client sends envelopes to one pinned Peer over mutual TLS.
@@ -42,15 +46,51 @@ type Client struct {
 	Key    *Key
 	SelfID string
 	Log    io.Writer
+	// DialTimeout bounds opening the connection. Zero uses 10 seconds.
+	DialTimeout time.Duration
+	// RequestTimeout bounds the whole send, including one retry. Zero uses 60
+	// seconds.
+	RequestTimeout time.Duration
 
 	logMu sync.Mutex
 }
 
-const maxResponseBytes = 1 << 20
+const (
+	maxResponseBytes      = 1 << 20
+	defaultDialTimeout    = 10 * time.Second
+	defaultRequestTimeout = 60 * time.Second
+)
 
 // Send hands env to p and reports whether it is stored, finally refused, or
-// should be tried again. The caller's context limits the whole request.
+// should be tried again. The caller's context limits the whole request. When
+// the connection breaks after the request was sent, it retries once with the
+// same id and marks a final result Ambiguous: the Peer drops a repeat.
 func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope) Result {
+	timeout := c.RequestTimeout
+	if timeout <= 0 {
+		timeout = defaultRequestTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res := c.attempt(ctx, p, env)
+	if res.Outcome != TryAgain || !res.Ambiguous || ctx.Err() != nil {
+		return res
+	}
+	retry := c.attempt(ctx, p, env)
+	switch retry.Outcome {
+	case Stored, Refused:
+		return retry
+	}
+	retry.Ambiguous = true
+	if retry.Err == nil {
+		retry.Err = res.Err
+	} else if res.Err != nil {
+		retry.Err = fmt.Errorf("%w (after %v)", retry.Err, res.Err)
+	}
+	return retry
+}
+
+func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envelope) Result {
 	wire := wireEnvelope(env, c.SelfID, p.ID)
 	body, err := json.Marshal(wire)
 	if err != nil {
@@ -71,7 +111,12 @@ func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope
 	if err != nil {
 		return Result{Outcome: TryAgain, Err: err}
 	}
+	dialTimeout := c.DialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = defaultDialTimeout
+	}
 	var dialer net.Dialer
+	dialer.Timeout = dialTimeout
 	tr := &http.Transport{
 		ForceAttemptHTTP2:     false,
 		ExpectContinueTimeout: time.Second,
@@ -104,7 +149,15 @@ func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope
 			return http.ErrUseLastResponse
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+p.Address+messagePath, bytes.NewReader(body))
+	var wrote atomic.Bool
+	trace := &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				wrote.Store(true)
+			}
+		},
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, "https://"+p.Address+messagePath, bytes.NewReader(body))
 	if err != nil {
 		return Result{Outcome: TryAgain, Err: err}
 	}
@@ -117,12 +170,12 @@ func (c *Client) Send(ctx context.Context, p machine.Peer, env envelope.Envelope
 		} else if !errors.Is(err, ErrUnreachable) {
 			err = fmt.Errorf("%w: %w", ErrUnreachable, err)
 		}
-		return Result{Outcome: TryAgain, Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
+		return Result{Outcome: TryAgain, Ambiguous: wrote.Load(), Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return Result{Outcome: TryAgain, Err: fmt.Errorf("read answer from peer %q: %w", p.Name, err)}
+		return Result{Outcome: TryAgain, Ambiguous: resp.StatusCode == http.StatusOK, Err: fmt.Errorf("read answer from peer %q: %w", p.Name, err)}
 	}
 	if resp.StatusCode == http.StatusOK {
 		var ack ackResponse
