@@ -1027,7 +1027,11 @@ exit 0
 	writeTemplateExe(filepath.Join(binDir, "claude"), claudeStub)
 	writeTemplateExe(filepath.Join(binDir, "opencode"), opencodeStub)
 	writeTemplateExe(filepath.Join(binDir, "ssh"), sshStub)
-	writeTemplateExe(filepath.Join(binDir, "systemd-run"), `#!/bin/sh
+	writeTemplateExe(filepath.Join(binDir, "systemd-run"), systemdRunStub)
+	writeTemplateExe(filepath.Join(binDir, "systemctl"), systemctlStub)
+}
+
+const systemdRunStub = `#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$FIXTURE_DIR/systemd-run.log"
 if [ -f "$FIXTURE_DIR/systemd-run-fail" ]; then exit 1; fi
@@ -1040,14 +1044,14 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$#" -gt 0 ] || exit 2
 exec "$@"
-`)
-	writeTemplateExe(filepath.Join(binDir, "systemctl"), `#!/bin/sh
+`
+
+const systemctlStub = `#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$FIXTURE_DIR/systemctl.log"
 if [ -f "$FIXTURE_DIR/systemctl-fail" ]; then exit 1; fi
 exit 0
-`)
-}
+`
 
 func writePlaceStubTemplates(binDir, remoteBinDir string) {
 	writeTemplateExe(filepath.Join(binDir, "uname"), `#!/bin/sh
