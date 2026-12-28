@@ -61,9 +61,9 @@ func (s *Service) Hook(agent store.Agent, plan harness.HookPlan, out io.Writer, 
 	var err error
 	switch plan.Event {
 	case "session-start":
-		h, err = s.started(agent, plan.KeepSession, plan.KeepStored, plan.Configure)
+		h, err = s.started(agent, plan.KeepSession, plan.KeepStored, plan.ReplaceQueued, plan.Configure)
 	case "turn-start":
-		h, err = s.turnBegan(agent, plan.Process, plan.ThreadID, plan.TurnPrompt, plan.Configure)
+		h, err = s.turnBegan(agent, plan.Process, plan.ThreadID, plan.TurnPrompt, plan.DeferRead, plan.Configure)
 	case "turn-end":
 		h, err = s.turnEnded(agent, plan.Process, plan.ThreadID, plan.TurnEnd, plan.Configure)
 	default:
@@ -277,7 +277,7 @@ func (s *Service) retirePrior(agent store.Agent) error {
 // recorded. Without a reported model, a start in the same process keeps the
 // recorded model and another process leaves it empty. The creator stays with
 // the agent until a start reports one.
-func (s *Service) registerLocked(agent store.Agent, goesOn bool) error {
+func (s *Service) registerLocked(agent store.Agent, goesOn, replaceQueued bool) error {
 	old, err := s.Store.Lookup(agent.ID)
 	switch {
 	case err == nil:
@@ -291,7 +291,7 @@ func (s *Service) registerLocked(agent store.Agent, goesOn bool) error {
 		if agent.LaunchedBy == "" {
 			agent.LaunchedBy = old.LaunchedBy
 		}
-		if restarted {
+		if restarted || replaceQueued {
 			if err := s.Store.ReleaseQueued(agent.ID); err != nil {
 				return err
 			}

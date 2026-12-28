@@ -45,7 +45,7 @@ function hookFailure(err: ExecFileException, stderr: string): string {
 
 type pending = { id?: string; text: string };
 
-function hook(event: string, sock?: string, model?: string, message?: string): Promise<pending[]> {
+function hook(event: string, sock?: string, model?: string, message?: string, extraEnv?: Record<string, string>): Promise<pending[]> {
 	const args = ["hook", "pi", event, "--json"];
 	if (sock) args.push("--endpoint", sock);
 	if (model) args.push("--model", model);
@@ -53,8 +53,9 @@ function hook(event: string, sock?: string, model?: string, message?: string): P
 	if (launcherAddr !== undefined) args.push("--launched");
 	// The child may push a backlog to this very socket while draining. Keep
 	// the event loop free to acknowledge it before the child can exit.
+	const env = { ...process.env, RECADO_PI_REPORTS_READ: "1", ...extraEnv };
 	return new Promise((resolve, reject) => {
-		execFile("recado", args, { encoding: "utf8", timeout: hookTimeout }, (err, stdout, stderr) => {
+		execFile("recado", args, { encoding: "utf8", timeout: hookTimeout, env }, (err, stdout, stderr) => {
 			if (err) return reject(new Error(hookFailure(err, stderr)));
 			try {
 				resolve(JSON.parse(stdout).pending ?? []);
@@ -151,19 +152,22 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	async function report(ctx: ExtensionContext, event: string, endpoint?: string) {
+	async function report(ctx: ExtensionContext, event: string, endpoint?: string, reason?: string) {
 		const model = ctx.model && typeof ctx.model.id === "string" ? ctx.model.id : undefined;
+		const extra = reason ? { RECADO_PI_SESSION_REASON: reason } : undefined;
 		try {
-			for (const msg of await hook(event, endpoint, model)) enqueue(msg);
+			for (const msg of await hook(event, endpoint, model, undefined, extra)) enqueue(msg);
 		} catch (err) {
 			ctx.ui.notify(`recado: hook ${event} failed: ${(err as Error).message}`, "error");
 		}
 		flush(ctx);
 	}
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		openPrompts = 0;
 		pendingRead.clear();
+		queued.length = 0;
+		submitted.clear();
 		process.env.RECADO_ADDR = agentID(ctx);
 		process.env.RECADO_HARNESS = "pi";
 		const dir = path.join(stateDir(), "run");
@@ -215,7 +219,8 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(`recado: cannot listen on ${sock}: ${err}`, "error");
 			return;
 		}
-		await report(ctx, "session-start", sock);
+		const reason = typeof event?.reason === "string" ? event.reason : undefined;
+		await report(ctx, "session-start", sock, reason);
 	});
 
 	pi.on("agent_start", (_event, ctx) => {
@@ -260,6 +265,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		openPrompts = 0;
 		pendingRead.clear();
+		queued.length = 0;
+		submitted.clear();
 		if (launcherAddr === undefined) delete process.env.RECADO_ADDR;
 		else process.env.RECADO_ADDR = launcherAddr;
 		if (startHarness === undefined) delete process.env.RECADO_HARNESS;
