@@ -435,6 +435,28 @@ func TestListShortensHostileLastMessageText(t *testing.T) {
 	}
 }
 
+func TestShortTextStaysFastOnAHugeBody(t *testing.T) {
+	huge := strings.Repeat("a", 32*1024*1024)
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"one huge line", huge, strings.Repeat("a", 119) + "…"},
+		{"huge second line", "first\n" + huge, "first"},
+	} {
+		start := time.Now()
+		got := agents.ShortText(tc.body)
+		elapsed := time.Since(start)
+		if got != tc.want {
+			t.Errorf("%s: ShortText returned %d runes %q, want %q", tc.name, utf8.RuneCountInString(got), string([]rune(got)[:min(utf8.RuneCountInString(got), 20)]), tc.want)
+		}
+		if elapsed > 100*time.Millisecond {
+			t.Errorf("%s: ShortText took %s on a 32 MB body, want at most 100ms", tc.name, elapsed)
+		}
+	}
+}
+
 func snapshotTree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
