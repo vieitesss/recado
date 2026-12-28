@@ -260,18 +260,9 @@ func (b *switchbed) forgetRecordedPID() {
 }
 
 // stopSetupRelays stops, when the test ends, the relay setup started in this
-// state directory, if it runs the new binary.
+// state directory, which runs the new binary.
 func (b *switchbed) stopSetupRelays() {
-	b.t.Cleanup(func() {
-		pid := recordedPID(b.lockPath())
-		if pid > 0 {
-			got := commandLine(pid)
-			if strings.HasPrefix(got, b.newBin+" ") || strings.HasPrefix(got, resolvedPath(b.newBin)+" ") {
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
-				b.waitFor("the new relay to stop", func() bool { return relayLockFree(b.lockPath()) })
-			}
-		}
-	})
+	stopAtCleanup(b.t, b.newBin)
 }
 
 // replacedRelay checks that the relay of this state directory is now another
@@ -719,7 +710,7 @@ func TestSetupSignalsOnlyItsOwnRelay(t *testing.T) {
 		}
 		fresh := b.replacedRelay(old.Process.Pid)
 		_ = syscall.Kill(-fresh, syscall.SIGKILL)
-		b.waitFor("the new relay to stop", func() bool { return relayLockFree(b.lockPath()) })
+		waitForExit(t, b.newBin, filepath.Join(b.state, "relay", "rpi.log"))
 	}
 }
 

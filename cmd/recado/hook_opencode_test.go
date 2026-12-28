@@ -13,7 +13,9 @@ import (
 func TestOpenCodeHooksAnswerWithStdinLeftOpen(t *testing.T) {
 	bin := builtRecado(t)
 	state := t.TempDir()
-	env := append(hermeticEnv(), "RECADO_STATE_DIR="+state, "RECADO_HARNESS=opencode", "RECADO_ADDR=ses_open")
+	// The config is the test's own, so the hook starts no Relay or Peer listener
+	// for the user's Machines.
+	env := append(hermeticEnv(), "RECADO_STATE_DIR="+state, "XDG_CONFIG_HOME="+t.TempDir(), "RECADO_HARNESS=opencode", "RECADO_ADDR=ses_open")
 	for _, event := range []string{"session-start", "turn-start", "turn-end"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		cmd := osExec.CommandContext(ctx, bin, "hook", "opencode", event, "--json")
