@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 
@@ -18,23 +19,45 @@ func (a *app) machineRegistry() (*machine.Registry, error) {
 
 func (a *app) newMachineCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "machine", Short: "Manage remote machines"}
-	cmd.AddCommand(&cobra.Command{
+	var as string
+	add := &cobra.Command{
 		Use: "add NAME KIND TARGET", Short: "Add a machine", Args: cobra.ExactArgs(3),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			r, err := a.machineRegistry()
 			if err != nil {
 				return err
 			}
-			if err := r.Add(args[0], args[1], args[2]); err != nil {
+			if as != "" {
+				if err := machine.ValidatePeerName(as); err != nil {
+					return usagef("--as: %v", err)
+				}
+			}
+			if err := ensureMachine(r, args[0], args[1], args[2]); err != nil {
 				return err
 			}
 			a.enrollMachineForCaller(args[0])
+			if err := a.tryPinMachine(cmd, r, args[0], args[1], args[2], as); err != nil {
+				return err
+			}
+			peer := false
+			if _, err := r.LookupPeer(args[0]); err == nil {
+				peer = true
+			} else if !errors.Is(err, machine.ErrUnknownPeer) {
+				return err
+			}
 			if jsonFlag(cmd) {
-				return printJSON(cmd.OutOrStdout(), machine.Machine{Name: args[0], Kind: args[1], Target: args[2]})
+				return printJSON(cmd.OutOrStdout(), struct {
+					Name   string `json:"name"`
+					Kind   string `json:"kind"`
+					Target string `json:"target"`
+					Peer   bool   `json:"peer"`
+				}{args[0], args[1], args[2], peer})
 			}
 			return nil
 		}),
-	}, &cobra.Command{
+	}
+	add.Flags().StringVar(&as, "as", "", "name for this machine on the other side")
+	cmd.AddCommand(add, &cobra.Command{
 		Use: "rm NAME", Short: "Remove a machine", Args: cobra.ExactArgs(1),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			r, err := a.machineRegistry()
@@ -102,5 +125,6 @@ func (a *app) newMachineCmd() *cobra.Command {
 			return t.Flush()
 		}),
 	})
+	cmd.AddCommand(a.newMachineIdentifyCmd(), a.newMachinePinCmd())
 	return cmd
 }

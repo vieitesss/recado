@@ -43,6 +43,37 @@ func validatePeerName(name string) error {
 	return nil
 }
 
+// ValidatePeerName checks that name can name a Peer here.
+func ValidatePeerName(name string) error { return validatePeerName(name) }
+
+// PeerNameFromHostname returns the short hostname, lowercased and made a
+// valid Peer name.
+func PeerNameFromHostname(host string) (string, error) {
+	if i := strings.IndexByte(host, '.'); i >= 0 {
+		host = host[:i]
+	}
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(host) {
+		valid := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if valid {
+			b.WriteRune(r)
+			dash = r == '-'
+			continue
+		}
+		if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	name := strings.TrimLeft(b.String(), "-._")
+	name = strings.TrimRight(name, "-")
+	if err := validatePeerName(name); err != nil {
+		return "", fmt.Errorf("hostname %q does not make a valid name: %v", host, err)
+	}
+	return name, nil
+}
+
 func validatePeerID(id string) error {
 	if _, err := addr.Parse("recado+upstream://" + id + "/agent"); err != nil {
 		return fmt.Errorf("invalid peer id %q", id)
@@ -91,6 +122,23 @@ func validatePeer(p Peer) error {
 		return fmt.Errorf("invalid peer key fingerprint %q for peer %q", p.Key, p.Name)
 	}
 	return nil
+}
+
+// ValidatePeer checks p as the registry does for a Peer and returns p with its
+// address normalized. It reads and writes no registry.
+func ValidatePeer(p Peer) (Peer, error) {
+	if len(p.Name) > maxNameLen {
+		return Peer{}, fmt.Errorf("%w: machine name too long (%d bytes; at most %d fit its relay state files)", ErrInvalidPeer, len(p.Name), maxNameLen)
+	}
+	norm, err := normalizePeerAddress(p.Address)
+	if err != nil {
+		return Peer{}, fmt.Errorf("%w: %v", ErrInvalidPeer, err)
+	}
+	p.Address = norm
+	if err := validatePeer(p); err != nil {
+		return Peer{}, fmt.Errorf("%w: %v", ErrInvalidPeer, err)
+	}
+	return p, nil
 }
 
 func normalizePort(port string) (string, error) {
@@ -282,25 +330,48 @@ func checkPeerConflicts(c contents, p Peer, replacing bool) error {
 // SetPeer adds a Peer, replacing the one with the same name. It normalizes the
 // address to include the port.
 func (r *Registry) SetPeer(p Peer) error {
+	return r.putPeer(p, false)
+}
+
+// PinPeer adds a Peer, replacing one with the same name and id, but refuses a
+// name that already belongs to a different machine.
+func (r *Registry) PinPeer(p Peer) error {
+	return r.putPeer(p, true)
+}
+
+// CheckPeerConflicts reports whether this registry would refuse p as a Peer
+// because of an existing entry, as SetPeer would. It writes nothing.
+func (r *Registry) CheckPeerConflicts(p Peer) error {
+	c, err := r.read()
+	if err != nil {
+		return err
+	}
+	if err := checkPeerConflicts(c, p, true); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidPeer, err)
+	}
+	return nil
+}
+
+func (r *Registry) putPeer(p Peer, refuseOtherOwner bool) error {
 	lock, err := r.lock()
 	if err != nil {
 		return err
 	}
 	defer store.Unlock(lock)
-	if len(p.Name) > maxNameLen {
-		return fmt.Errorf("%w: machine name too long (%d bytes; at most %d fit its relay state files)", ErrInvalidPeer, len(p.Name), maxNameLen)
-	}
-	norm, err := normalizePeerAddress(p.Address)
+	p, err = ValidatePeer(p)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidPeer, err)
-	}
-	p.Address = norm
-	if err := validatePeer(p); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidPeer, err)
+		return err
 	}
 	c, err := r.read()
 	if err != nil {
 		return err
+	}
+	if refuseOtherOwner {
+		for _, q := range c.peers {
+			if q.Name == p.Name && q.ID != p.ID {
+				return fmt.Errorf("%w: peer name %q already belongs to machine %q", ErrInvalidPeer, p.Name, q.ID)
+			}
+		}
 	}
 	if err := checkPeerConflicts(c, p, true); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidPeer, err)

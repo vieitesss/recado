@@ -29,6 +29,9 @@ type Client struct {
 	// Stderr, when set, receives the remote command's stderr after it succeeds.
 	// A failed command reports its stderr in the error instead.
 	Stderr io.Writer
+	// IdentifyTimeout bounds asking another recado for its identity; zero uses
+	// IdentifyTimeout.
+	IdentifyTimeout time.Duration
 }
 
 func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
