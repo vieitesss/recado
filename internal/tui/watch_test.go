@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -25,6 +26,36 @@ func newLineSink() *lineSink { return &lineSink{ch: make(chan string, 256)} }
 func (s *lineSink) Write(p []byte) (int, error) {
 	s.ch <- string(p)
 	return len(p), nil
+}
+
+type gatedWriter struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+
+	mu    sync.Mutex
+	lines []string
+}
+
+func newGatedWriter() *gatedWriter {
+	return &gatedWriter{started: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (w *gatedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.lines = append(w.lines, string(p))
+	w.mu.Unlock()
+	w.once.Do(func() {
+		close(w.started)
+		<-w.release
+	})
+	return len(p), nil
+}
+
+func (w *gatedWriter) written() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.lines...)
 }
 
 type lockedBuffer struct {
@@ -542,6 +573,136 @@ func TestWatchRemoteStdinLineReadsAtOnceWhenOld(t *testing.T) {
 	if err := r.stop(); err != nil {
 		t.Errorf("Watch: %v", err)
 	}
+}
+
+func TestWatchStopsPromptlyWhileWriteIsBlocked(t *testing.T) {
+	out := newGatedWriter()
+	releaseOnce := sync.Once{}
+	release := func() { releaseOnce.Do(func() { close(out.release) }) }
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	stopped := make(chan struct{})
+	var stopOnce sync.Once
+	stop := func() { stopOnce.Do(func() { close(stopped) }) }
+	m := watchModel(fixedSource([]agents.Agent{liveAgent("one", "/home/me/one", "busy", 1)}, nil), nil)
+	done := make(chan error, 1)
+	go func() {
+		done <- Watch(ctx, m, strings.NewReader(""), out, io.Discard, WatchOptions{
+			LocalInterval: time.Hour, RemoteInterval: time.Hour, RetryInterval: time.Hour, Heartbeat: time.Hour, Stop: stop,
+		})
+	}()
+	select {
+	case <-out.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Watch never wrote its first snapshot")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Watch: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Watch did not return while a write was blocked")
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Error("Watch returned without stopping its sources")
+	}
+}
+
+func TestWatchKeepsOnlyLatestSnapshotWhileWriteIsBlocked(t *testing.T) {
+	var calls atomic.Int32
+	source := func(bool) ([]agents.Agent, []error, error) {
+		n := int(calls.Add(1))
+		if n > 4 {
+			n = 4
+		}
+		return []agents.Agent{liveAgent(fmt.Sprintf("a%d", n), "/home/me/a", "busy", 1)}, nil, nil
+	}
+	out := newGatedWriter()
+	releaseOnce := sync.Once{}
+	release := func() { releaseOnce.Do(func() { close(out.release) }) }
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	m := watchModel(source, nil)
+	done := make(chan error, 1)
+	go func() {
+		done <- Watch(ctx, m, strings.NewReader(""), out, io.Discard, WatchOptions{
+			LocalInterval: 5 * time.Millisecond, Heartbeat: time.Hour,
+		})
+	}()
+	select {
+	case <-out.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Watch never wrote its first snapshot")
+	}
+	waitUntil(t, 2*time.Second, "leaves to change while the write is blocked", func() bool {
+		return calls.Load() >= 5
+	})
+	release()
+	waitUntil(t, 2*time.Second, "latest snapshot after the blocked write", func() bool {
+		return len(out.written()) >= 2
+	})
+	lines := out.written()
+	if len(lines) != 2 {
+		t.Fatalf("wrote %d snapshots while blocked, want the first and the latest only: %q", len(lines), lines)
+	}
+	s, _ := decodeSnapshotLine(t, lines[1])
+	if len(s.Machines) != 1 || len(s.Machines[0].Agents) != 1 || s.Machines[0].Agents[0].ID != "a4" {
+		t.Fatalf("snapshot after blocked write = %+v, want latest agent a4", s)
+	}
+	select {
+	case <-done:
+		t.Fatal("Watch stopped on its own")
+	default:
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Watch: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Watch did not stop")
+	}
+}
+
+func TestSetRemoteIntervalWaitsForFreshMachineThenReadsWhenStale(t *testing.T) {
+	now := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	m := watchModel(fixedSource(nil, nil), nil, Remote{Machine: "pi", Source: fixedSource(nil, nil)})
+	m.now = func() time.Time { return now }
+	v := m.machines[1]
+	v.loaded = true
+	v.readAt = now.Add(-2 * time.Second)
+	var delays []time.Duration
+	m.tick = func(d time.Duration, _ func(time.Time) tea.Msg) tea.Cmd {
+		delays = append(delays, d)
+		return func() tea.Msg { return nil }
+	}
+	cmds := m.setRemoteInterval(10 * time.Second)
+	if len(cmds) != 1 || len(delays) != 1 || delays[0] != 8*time.Second {
+		t.Fatalf("fresh machine: cmds=%d delays=%v, want one tick in 8s and no immediate read", len(cmds), delays)
+	}
+
+	delays = nil
+	v.readAt = now.Add(-10 * time.Second)
+	cmds = m.setRemoteInterval(10 * time.Second)
+	if len(cmds) != 1 || len(delays) != 0 {
+		t.Fatalf("stale machine: cmds=%d delays=%v, want an immediate read and no new tick", len(cmds), delays)
+	}
+	if msg := cmds[0](); !isLoadMsg(msg) {
+		t.Fatalf("stale machine command returned %T, want loadMsg", msg)
+	}
+}
+
+func isLoadMsg(msg tea.Msg) bool {
+	_, ok := msg.(loadMsg)
+	return ok
 }
 
 func TestWatchFailingMachineKeepsRetryInterval(t *testing.T) {
