@@ -73,6 +73,54 @@ func (s *Store) MailboxContainsContext(ctx context.Context, id, msgID string) (b
 	return contains, err
 }
 
+// readMailboxContext reads agent id's mailbox read-only and gives the file's
+// path and contents to scan under its shared lock. When a writer holds the
+// lock, it first reads the unlocked contents and calls want on them; only then
+// does it wait for the shared lock, until ctx ends. It reports whether scan
+// ran.
+func (s *Store) readMailboxContext(ctx context.Context, id string, want func([]byte) bool, scan func(path string, data []byte)) (read bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	path := s.MailboxPath(id)
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	free, err := tryLockShared(f)
+	if err != nil {
+		return false, fmt.Errorf("lock %s: %w", path, err)
+	}
+	if free {
+		defer Unlock(f)
+	} else {
+		data, err := io.ReadAll(f)
+		if err != nil {
+			return false, err
+		}
+		if !want(data) {
+			return false, nil
+		}
+		if err := lockSharedContext(ctx, f, path); err != nil {
+			return false, err
+		}
+		defer Unlock(f)
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return false, err
+		}
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return false, err
+	}
+	scan(path, data)
+	return true, nil
+}
+
 // MailboxIDsContext adds the ids in agent id's mailbox to ids once its lock is
 // free. A writer-held mailbox is not read or waited on unless it appears to
 // hold msgID; then it waits for the shared lock until ctx ends, so an unsynced
@@ -80,59 +128,60 @@ func (s *Store) MailboxContainsContext(ctx context.Context, id, msgID string) (b
 // and whether the mailbox was read under its lock. Callers must not already
 // hold that mailbox's lock.
 func (s *Store) MailboxIDsContext(ctx context.Context, id, msgID string, ids map[string]string, damaged func(error)) (contains, read bool, err error) {
-	if err := ctx.Err(); err != nil {
-		return false, false, err
-	}
-	path := s.MailboxPath(id)
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, false, nil
-	}
+	read, err = s.readMailboxContext(ctx, id,
+		func(data []byte) bool { return msgID != "" && mailboxHasID(data, msgID) },
+		func(path string, data []byte) {
+			bad := 0
+			for message := range mailboxLines(data) {
+				if !message.ok {
+					bad++
+					continue
+				}
+				ids[message.id] = path
+				if message.id == msgID {
+					contains = true
+				}
+			}
+			if bad > 0 && damaged != nil {
+				damaged(fmt.Errorf("%s: %d unreadable lines", path, bad))
+			}
+		})
 	if err != nil {
 		return false, false, err
 	}
-	defer f.Close()
-	free, err := tryLockShared(f)
+	return contains, read, nil
+}
+
+// MailboxSenderContext returns the sender of the message msgID stored in agent
+// id's mailbox, reading only the mailbox and skipping lines it cannot read. It
+// waits for the mailbox's shared lock, until ctx ends, only when msgID appears.
+// Callers must not already hold that mailbox's lock.
+func (s *Store) MailboxSenderContext(ctx context.Context, id, msgID string) (addr.Address, bool, error) {
+	var from addr.Address
+	var found bool
+	_, err := s.readMailboxContext(ctx, id,
+		func(data []byte) bool { return msgID != "" && mailboxHasID(data, msgID) },
+		func(_ string, data []byte) {
+			for line := range mailboxRawLines(data) {
+				var message struct {
+					ID   string `json:"id"`
+					From string `json:"from"`
+				}
+				if json.Unmarshal(line, &message) != nil || message.ID != msgID {
+					continue
+				}
+				parsed, err := addr.Parse(message.From)
+				if err != nil {
+					continue
+				}
+				from, found = parsed, true
+				return
+			}
+		})
 	if err != nil {
-		return false, false, fmt.Errorf("lock %s: %w", path, err)
+		return addr.Address{}, false, err
 	}
-	if free {
-		defer Unlock(f)
-	} else {
-		data, err := io.ReadAll(f)
-		if err != nil {
-			return false, false, err
-		}
-		if msgID == "" || !mailboxHasID(data, msgID) {
-			return false, false, nil
-		}
-		if err := lockSharedContext(ctx, f, path); err != nil {
-			return false, false, err
-		}
-		defer Unlock(f)
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return false, false, err
-		}
-	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return false, false, err
-	}
-	bad := 0
-	for message := range mailboxLines(data) {
-		if !message.ok {
-			bad++
-			continue
-		}
-		ids[message.id] = path
-		if message.id == msgID {
-			contains = true
-		}
-	}
-	if bad > 0 && damaged != nil {
-		damaged(fmt.Errorf("%s: %d unreadable lines", path, bad))
-	}
-	return contains, true, nil
+	return from, found, nil
 }
 
 func lockSharedContext(ctx context.Context, f *os.File, path string) error {
@@ -169,11 +218,10 @@ type mailboxLine struct {
 	ok bool
 }
 
-// mailboxLines yields each complete non-blank line's message id, marking a
-// line unreadable when it is not a message with an id. A trailing partial line
-// is left out.
-func mailboxLines(data []byte) iter.Seq[mailboxLine] {
-	return func(yield func(mailboxLine) bool) {
+// mailboxRawLines yields each complete non-blank line of a mailbox file,
+// leaving out a trailing partial line.
+func mailboxRawLines(data []byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
 		for {
 			line, rest, whole := bytes.Cut(data, []byte("\n"))
 			if !whole {
@@ -183,6 +231,19 @@ func mailboxLines(data []byte) iter.Seq[mailboxLine] {
 			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}
+			if !yield(line) {
+				return
+			}
+		}
+	}
+}
+
+// mailboxLines yields each complete non-blank line's message id, marking a
+// line unreadable when it is not a message with an id. A trailing partial line
+// is left out.
+func mailboxLines(data []byte) iter.Seq[mailboxLine] {
+	return func(yield func(mailboxLine) bool) {
+		for line := range mailboxRawLines(data) {
 			var message struct {
 				ID string `json:"id"`
 			}

@@ -1,0 +1,315 @@
+package peer
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/vieitesss/recado/internal/addr"
+	"github.com/vieitesss/recado/internal/deliver"
+	"github.com/vieitesss/recado/internal/envelope"
+	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/store"
+)
+
+// Server receives messages from pinned Peers over mutual TLS. Pinned Peers are
+// read again for each request, so pinning or removing one needs no restart.
+type Server struct {
+	Service  *deliver.Service
+	Machines *machine.Registry
+	Key      *Key
+	Log      io.Writer
+	// HeaderTimeout bounds how long a Peer may take to send request headers.
+	// Zero uses defaultHeaderTimeout.
+	HeaderTimeout time.Duration
+	// BodyTimeout bounds how long a Peer may take to send a request body.
+	// Zero uses defaultBodyTimeout.
+	BodyTimeout time.Duration
+
+	logMu sync.Mutex
+}
+
+// HTTPServer returns an HTTP server that serves s with mutual TLS and the
+// server's read timeouts.
+func (s *Server) HTTPServer() *http.Server {
+	header := s.HeaderTimeout
+	if header <= 0 {
+		header = defaultHeaderTimeout
+	}
+	body := s.BodyTimeout
+	if body <= 0 {
+		body = defaultBodyTimeout
+	}
+	return &http.Server{
+		Handler:           s,
+		TLSConfig:         s.TLSConfig(),
+		ReadHeaderTimeout: header,
+		ReadTimeout:       header + body,
+	}
+}
+
+// TLSConfig returns the server's TLS 1.3-only configuration. Each new
+// connection checks the client certificate fingerprint against the Peers pinned
+// now.
+func (s *Server) TLSConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion:             tls.VersionTLS13,
+		MaxVersion:             tls.VersionTLS13,
+		Certificates:           []tls.Certificate{s.Key.Certificate()},
+		ClientAuth:             tls.RequireAnyClientCert,
+		SessionTicketsDisabled: true,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("peer presented no certificate")
+			}
+			cert, err := x509.ParseCertificate(rawCerts[0])
+			if err != nil {
+				return fmt.Errorf("peer certificate: %w", err)
+			}
+			fp, err := Fingerprint(cert)
+			if err != nil {
+				return err
+			}
+			peers, err := s.Machines.ListPeers()
+			if err != nil {
+				return fmt.Errorf("read pinned peers: %w", err)
+			}
+			for _, p := range peers {
+				if p.Key == fp {
+					return nil
+				}
+			}
+			return fmt.Errorf("%w: certificate fingerprint %s is not pinned", ErrKey, fp)
+		},
+	}
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != messagePath {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	peerInfo, err := s.peerForRequest(r)
+	if err != nil {
+		if errors.Is(err, errNotPinned) {
+			s.logf("refused %s: certificate is not pinned\n", refusedSender)
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxEnvelopeBytes))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			s.refuse(w, http.StatusRequestEntityTooLarge, refusedTooLarge,
+				fmt.Sprintf("message is over the %d byte limit", MaxEnvelopeBytes),
+				peerInfo, "", "", "", true)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	env, err := envelope.Decode(body)
+	if err != nil {
+		s.refuse(w, http.StatusUnprocessableEntity, refusedInvalid, err.Error(), peerInfo, "", "", "", true)
+		return
+	}
+	fromAgent, toAgent := env.From.Agent, env.To.Agent
+	if !env.From.Upstream || env.From.Machine != peerInfo.ID {
+		s.logf("from mismatch: peer %q (%q) from %q to %q id %q\n",
+			peerInfo.Name, peerInfo.ID, env.From.String(), env.To.String(), env.ID)
+		writeRefusal(w, http.StatusForbidden, refusedSender, "from does not match the authenticated peer")
+		return
+	}
+	env.From = addr.Local(fromAgent)
+	selfID, err := s.Machines.SelfID()
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	ctx := r.Context()
+	route := deliver.Route{
+		AcceptedUpstream: []string{selfID},
+		AlreadyDealt: func(id string) (string, error) {
+			return messageHolder(ctx, s.Service.Store, id)
+		},
+		Context: ctx,
+	}
+	ans := s.Service.Accept(env, peerInfo.Name, route)
+	switch ans.Outcome {
+	case deliver.Accepted:
+		writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
+	case deliver.AlreadyHad:
+		from, err := storedSender(ctx, s.Service.Store, ans.File, env.ID)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if !samePeerSender(from, peerInfo) {
+			s.refuse(w, http.StatusUnprocessableEntity, refusedInvalid,
+				"message id is already used by another message",
+				peerInfo, fromAgent, toAgent, env.ID, true)
+			return
+		}
+		if err := syncStored(s.Service.Store, ans.File); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
+	case deliver.Refused, deliver.TryLater:
+		if ans.Stored && ans.Agent != "" {
+			if err := syncStored(s.Service.Store, s.Service.Store.MailboxPath(ans.Agent)); err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
+			return
+		}
+		if ans.Outcome == deliver.Refused {
+			status, code := refusalFor(ans.Refusal)
+			s.refuse(w, status, code, ans.Reason, peerInfo, fromAgent, toAgent, env.ID, true)
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	default:
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+}
+
+var errNotPinned = errors.New("peer certificate is not pinned")
+
+func (s *Server) peerForRequest(r *http.Request) (machine.Peer, error) {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return machine.Peer{}, errNotPinned
+	}
+	fp, err := Fingerprint(r.TLS.PeerCertificates[0])
+	if err != nil {
+		return machine.Peer{}, errNotPinned
+	}
+	peers, err := s.Machines.ListPeers()
+	if err != nil {
+		return machine.Peer{}, err
+	}
+	for _, p := range peers {
+		if p.Key == fp {
+			return p, nil
+		}
+	}
+	return machine.Peer{}, errNotPinned
+}
+
+func refusalFor(refusal deliver.Refusal) (int, string) {
+	switch refusal {
+	case deliver.RefusedRecipient:
+		return http.StatusUnprocessableEntity, refusedRecipient
+	case deliver.RefusedAttachment:
+		return http.StatusUnprocessableEntity, refusedInvalid
+	case deliver.RefusedRoute:
+		return http.StatusUnprocessableEntity, refusedInvalid
+	default:
+		return http.StatusUnprocessableEntity, refusedInvalid
+	}
+}
+
+// messageHolder returns the file that already holds id in any mailbox, or ""
+// when none does. It runs before the recipient is resolved and never waits on
+// an unrelated locked mailbox.
+func messageHolder(ctx context.Context, st *store.Store, id string) (string, error) {
+	ids, locked, err := st.MessageIDsWithLocked(func(error) {})
+	if err != nil {
+		return "", err
+	}
+	if file := ids[id]; file != "" {
+		return file, nil
+	}
+	for _, mailbox := range locked {
+		if _, _, err := st.MailboxIDsContext(ctx, mailbox, id, ids, nil); err != nil {
+			return "", err
+		}
+		if file := ids[id]; file != "" {
+			return file, nil
+		}
+	}
+	return "", nil
+}
+
+func samePeerSender(from addr.Address, p machine.Peer) bool {
+	if from.Upstream {
+		return from.Machine == p.ID
+	}
+	return from.Machine == p.Name
+}
+
+func storedSender(ctx context.Context, st *store.Store, file, id string) (addr.Address, error) {
+	if file == "" {
+		return addr.Address{}, fmt.Errorf("stored file for message %s is unknown", id)
+	}
+	agent := filepath.Base(filepath.Dir(file))
+	from, found, err := st.MailboxSenderContext(ctx, agent, id)
+	if err != nil {
+		return addr.Address{}, err
+	}
+	if !found {
+		return addr.Address{}, fmt.Errorf("message %s is not in %s", id, file)
+	}
+	return from, nil
+}
+
+func syncStored(st *store.Store, file string) error {
+	if file == "" {
+		return nil
+	}
+	err := st.SyncStored(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (s *Server) refuse(w http.ResponseWriter, status int, code, reason string, p machine.Peer, fromAgent, toAgent, id string, log bool) {
+	if log {
+		s.logf("refused %s: peer %q (%q) agent %q to %q id %q\n",
+			code, p.Name, p.ID, fromAgent, toAgent, id)
+	}
+	writeRefusal(w, status, code, reason)
+}
+
+func (s *Server) logf(format string, args ...any) {
+	if s.Log == nil {
+		return
+	}
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	fmt.Fprintf(s.Log, format, args...)
+}
+
+func writeRefusal(w http.ResponseWriter, status int, code, reason string) {
+	writeJSON(w, status, refusalResponse{Refused: code, Reason: reason})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+}
