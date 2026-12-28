@@ -3,6 +3,8 @@ package tui
 import (
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -293,5 +295,190 @@ func TestLaunchRecordValuesAreCleanedLikeOtherDetailLines(t *testing.T) {
 		if !strings.Contains(content, want) {
 			t.Errorf("detail missing cleaned value %q:\n%s", want, content)
 		}
+	}
+}
+
+// startCmds runs cmd and any commands in a BatchMsg concurrently, sending their
+// messages to out like the Bubble Tea event loop does.
+func startCmds(cmd tea.Cmd, out chan<- tea.Msg) {
+	if cmd == nil {
+		return
+	}
+	go func() {
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range batch {
+				startCmds(c, out)
+			}
+			return
+		}
+		if msg != nil {
+			out <- msg
+		}
+	}()
+}
+
+func waitForMsg[T any](t *testing.T, msgs <-chan tea.Msg, what string, timeout time.Duration) T {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case msg := <-msgs:
+			if got, ok := msg.(T); ok {
+				return got
+			}
+		case <-timer.C:
+			var zero T
+			t.Fatalf("timed out after %s waiting for %s", timeout, what)
+			return zero
+		}
+	}
+}
+
+func waitForSignal(t *testing.T, ch <-chan struct{}, what string, timeout time.Duration) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(timeout):
+		t.Fatalf("timed out after %s waiting for %s", timeout, what)
+	}
+}
+
+func TestStuckRecordsReadDoesNotHoldUpLocalRefresh(t *testing.T) {
+	var listMu sync.Mutex
+	list := []agents.Agent{liveAgent("alice", "/work/alice", "waiting", 1)}
+	source := func() ([]agents.Agent, []error, error) {
+		listMu.Lock()
+		defer listMu.Unlock()
+		return append([]agents.Agent(nil), list...), nil, nil
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enteredOnce, releaseOnce sync.Once
+	releaseRead := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseRead()
+	var calls atomic.Int32
+	records := func() ([]LaunchRecord, error) {
+		calls.Add(1)
+		enteredOnce.Do(func() { close(entered) })
+		<-release
+		return nil, nil
+	}
+
+	m := testModelWithRecords(source, records)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	msgs := make(chan tea.Msg, 16)
+
+	startCmds(m.Init(), msgs)
+	load := waitForMsg[loadMsg](t, msgs, "initial local load", 2*time.Second)
+	_, cmd := m.Update(load)
+	startCmds(cmd, msgs)
+	waitForSignal(t, entered, "stuck records read to start", 2*time.Second)
+
+	listMu.Lock()
+	list = append(list, liveAgent("bob", "/work/bob", "waiting", 1))
+	listMu.Unlock()
+
+	tick := waitForMsg[tickMsg](t, msgs, "next local refresh timer", 4*time.Second)
+	_, refresh := m.Update(tick)
+	if refresh == nil {
+		t.Fatal("local refresh timer did not start a list read")
+	}
+	m.Update(refresh())
+	if content := viewText(m); !strings.Contains(content, "bob") {
+		t.Errorf("agent list did not refresh while the records read was stuck:\n%s", content)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("records reads = %d while the first was in flight, want 1", got)
+	}
+}
+
+func TestRecordsReadNeverOverlapsAndResumes(t *testing.T) {
+	first := launchRecord("local", "one", "first")
+	second := launchRecord("local", "one", "second")
+	third := launchRecord("local", "one", "third")
+
+	var calls atomic.Int32
+	secondStarted := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseSecond) }) }
+	defer release()
+	thirdStarted := make(chan struct{})
+	var thirdOnce sync.Once
+	records := func() ([]LaunchRecord, error) {
+		switch calls.Add(1) {
+		case 1:
+			return []LaunchRecord{first}, nil
+		case 2:
+			close(secondStarted)
+			<-releaseSecond
+			return []LaunchRecord{second}, nil
+		default:
+			thirdOnce.Do(func() { close(thirdStarted) })
+			return []LaunchRecord{third}, nil
+		}
+	}
+
+	m := testModelWithRecords(fixedSource([]agents.Agent{detailAgent(1, nil)}, nil), records)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	msgs := make(chan tea.Msg, 64)
+
+	startCmds(m.Init(), msgs)
+	load := waitForMsg[loadMsg](t, msgs, "initial local load", 2*time.Second)
+	_, cmd := m.Update(load)
+	startCmds(cmd, msgs)
+	m.Update(waitForMsg[recordsMsg](t, msgs, "first records read", 2*time.Second))
+	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if content := viewText(m); !strings.Contains(content, "Item: first") {
+		t.Fatalf("detail did not show the first record:\n%s", content)
+	}
+
+	refresh := func() {
+		t.Helper()
+		_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+		if load == nil {
+			t.Fatal("r did not start a local refresh")
+		}
+		_, cmd := m.Update(load())
+		if cmd == nil {
+			t.Fatal("local refresh returned no command")
+		}
+		startCmds(cmd, msgs)
+	}
+
+	refresh()
+	waitForSignal(t, secondStarted, "second records read to start", 2*time.Second)
+	for i := 0; i < 3; i++ {
+		refresh()
+	}
+	if content := viewText(m); !strings.Contains(content, "Item: first") {
+		t.Errorf("detail dropped its record while the next read was running:\n%s", content)
+	}
+	select {
+	case <-thirdStarted:
+		t.Fatal("a local refresh started another records read while one was in flight")
+	case <-time.After(500 * time.Millisecond):
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("records reads = %d while the second was in flight, want 2", got)
+	}
+
+	release()
+	m.Update(waitForMsg[recordsMsg](t, msgs, "second records read", 2*time.Second))
+	if content := viewText(m); !strings.Contains(content, "Item: second") {
+		t.Errorf("detail did not update after the records read finished:\n%s", content)
+	}
+
+	refresh()
+	waitForSignal(t, thirdStarted, "records read after the previous finished", 2*time.Second)
+	m.Update(waitForMsg[recordsMsg](t, msgs, "third records read", 2*time.Second))
+	if content := viewText(m); !strings.Contains(content, "Item: third") {
+		t.Errorf("detail did not pick up the records read after the previous finished:\n%s", content)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Errorf("records reads = %d, want 3", got)
 	}
 }
