@@ -19,17 +19,17 @@ func detailAgent(unread int, last *agents.LastMessage) agents.Agent {
 	return a
 }
 
-func TestEnterOpensDetailWithAgentFields(t *testing.T) {
+func TestDOpensDetailWithAgentFields(t *testing.T) {
 	last := &agents.LastMessage{From: "recado://local/boss", Time: ago(5), Text: "hello there"}
 	m := testModel(fixedSource([]agents.Agent{detailAgent(2, last)}, nil))
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
 	loadOnce(t, m)
 
-	if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil {
-		t.Fatal("enter returned a command")
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"}); cmd != nil {
+		t.Fatal("d returned a command")
 	}
 	if !m.detail {
-		t.Fatal("enter did not open the detail view")
+		t.Fatal("d did not open the detail view")
 	}
 	content := viewText(m)
 	wantLines := []string{
@@ -70,6 +70,38 @@ func TestEnterOpensDetailWithAgentFields(t *testing.T) {
 	}
 }
 
+func TestEnterChangesNothingInEitherView(t *testing.T) {
+	one := liveAgent("one", "/home/me/dotfiles", "idle", 1)
+	two := liveAgent("two", "/home/me/site", "idle", 1)
+	m := testModel(fixedSource([]agents.Agent{one, two}, nil))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	loadOnce(t, m)
+	m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+
+	listBefore := viewText(m)
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil {
+		t.Fatal("enter on the list returned a command")
+	}
+	if m.detail {
+		t.Fatal("enter on the list opened the detail view")
+	}
+	if viewText(m) != listBefore {
+		t.Errorf("enter on the list changed the view:\nbefore:\n%s\nafter:\n%s", listBefore, viewText(m))
+	}
+
+	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	detailBefore := viewText(m)
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd != nil {
+		t.Fatal("enter in the detail view returned a command")
+	}
+	if !m.detail {
+		t.Fatal("enter in the detail view closed it")
+	}
+	if viewText(m) != detailBefore {
+		t.Errorf("enter in the detail view changed the view:\nbefore:\n%s\nafter:\n%s", detailBefore, viewText(m))
+	}
+}
+
 func TestDetailShowsDashForFieldsOlderRecadoOmits(t *testing.T) {
 	a := liveAgent("old", "/home/me/dotfiles", "idle", 1)
 	a.Name = ""
@@ -78,7 +110,7 @@ func TestDetailShowsDashForFieldsOlderRecadoOmits(t *testing.T) {
 	m := testModel(fixedSource([]agents.Agent{a}, nil))
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
 	loadOnce(t, m)
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 
 	content := viewText(m)
 	for _, want := range []string{
@@ -104,7 +136,7 @@ func TestDetailKeepsRefreshingAndSaysWhenAgentDisappears(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
 	current = []agents.Agent{detailAgent(1, &agents.LastMessage{From: "recado://local/boss", Time: ago(1), Text: "one"})}
 	loadOnce(t, m)
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if !m.detail || !strings.Contains(viewText(m), "Last message text: one") {
 		t.Fatalf("detail not showing the first message:\n%s", viewText(m))
 	}
@@ -154,7 +186,7 @@ func TestDetailKeysAndHostileTextFitTheWindow(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
 	loadOnce(t, m)
 
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	content := viewText(m)
 	lines := strings.Split(content, "\n")
 	if len(lines) != 12 {
@@ -175,7 +207,6 @@ func TestDetailKeysAndHostileTextFitTheWindow(t *testing.T) {
 		{Code: 'q', Text: "q"},
 		{Code: 'c', Mod: tea.ModCtrl},
 	} {
-		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // reopen detail after esc? already open
 		_, cmd := m.Update(key)
 		if cmd == nil {
 			t.Errorf("key %v in detail did not quit", key)

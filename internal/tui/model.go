@@ -92,7 +92,7 @@ const (
 	retryInterval   = time.Minute // while a remote Machine fails
 	remoteTimeout   = 10 * time.Second
 
-	keysLine       = "↑↓/jk move  Enter detail  r refresh  q/esc/ctrl+c quit"
+	keysLine       = "↑↓/jk move  d detail  r refresh  q/esc/ctrl+c quit"
 	detailKeysLine = "esc back  q/ctrl+c quit"
 )
 
@@ -229,7 +229,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, tea.Quit
-		case "enter":
+		case "d":
 			if !m.detail {
 				if address := m.selectedAddress(); address != "" {
 					m.detail = true

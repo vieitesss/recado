@@ -25,7 +25,7 @@ func TestTuiHelpNamesTheDetailKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Enter", "detail", "esc", "ctrl+c"} {
+	for _, want := range []string{"d opens", "detail", "esc", "ctrl+c"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("tui help missing %q:\n%s", want, out)
 		}
