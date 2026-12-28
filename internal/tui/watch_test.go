@@ -296,6 +296,36 @@ func TestWatchStartSnapshotIsPrintedBeforeLaterUpdates(t *testing.T) {
 	}
 }
 
+func TestWatchPrintsEveryChangedSnapshotWithOneCPU(t *testing.T) {
+	prev := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(prev)
+	var calls atomic.Int32
+	source := func(bool) ([]agents.Agent, []error, error) {
+		n := int(calls.Add(1))
+		if n > 5 {
+			n = 5
+		}
+		return []agents.Agent{liveAgent(fmt.Sprintf("a%d", n), "/home/me/a", "busy", 1)}, nil, nil
+	}
+	m := watchModel(source, nil)
+	r := startWatch(t, m, strings.NewReader(""), WatchOptions{
+		LocalInterval: 10 * time.Millisecond, Heartbeat: time.Hour,
+	})
+	first, _ := r.waitFor(time.Second, "initial snapshot", func(s snapshot) bool { return s.V == 1 })
+	if first.Machines[0].Status != "connecting" {
+		t.Fatalf("first snapshot machine status = %q, want connecting", first.Machines[0].Status)
+	}
+	for i := 1; i <= 5; i++ {
+		want := fmt.Sprintf("a%d", i)
+		s, _ := r.waitFor(2*time.Second, "snapshot for "+want, func(s snapshot) bool {
+			return s.Machines[0].Status == "ok"
+		})
+		if len(s.Machines[0].Agents) != 1 || s.Machines[0].Agents[0].ID != want {
+			t.Fatalf("snapshot %d machine = %+v, want agent %s", i, s.Machines[0], want)
+		}
+	}
+}
+
 func TestWatchGoneAgentHasNoSinceAndFollowsLiveSiblings(t *testing.T) {
 	parent := agents.Agent{
 		ID: "parent", Address: "recado://local/parent", Name: "parent",
