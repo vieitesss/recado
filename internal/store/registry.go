@@ -390,12 +390,36 @@ func (s *Store) List(archived func(id string) bool) (agents []Agent, damaged []e
 	return agents, damaged, nil
 }
 
+// readDirStable returns path's entries, read across no change to the
+// directory. Rewriting an entry renames over it under the shared registry
+// lock, so it can run beside a directory read; a read racing with that rename
+// can skip the entry. Read again until the directory is unchanged meanwhile.
+func readDirStable(path string) ([]os.DirEntry, error) {
+	for {
+		before, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return nil, err
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if os.SameFile(before, after) && before.ModTime().Equal(after.ModTime()) {
+			return entries, nil
+		}
+	}
+}
+
 // entryIDs are the ids List reads, in file name order. A registry that is not
 // there has none.
 func (s *Store) entryIDs(archived func(id string) bool) ([]string, error) {
 	var files []string
 	collect := func(dir string, accept func(string) bool) error {
-		entries, err := os.ReadDir(filepath.Join(s.root, filepath.FromSlash(dir)))
+		entries, err := readDirStable(filepath.Join(s.root, filepath.FromSlash(dir)))
 		if errors.Is(err, os.ErrNotExist) || dir == archiveDir && s.noArchive(err) {
 			return nil
 		}
