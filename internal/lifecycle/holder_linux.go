@@ -1,4 +1,4 @@
-package relay
+package lifecycle
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"syscall"
 )
 
-func processUID(pid int) (int, bool) {
+func ProcessUID(pid int) (int, bool) {
 	info, err := os.Stat("/proc/" + strconv.Itoa(pid))
 	if err != nil {
 		return 0, false
@@ -23,7 +23,7 @@ func processUID(pid int) (int, bool) {
 	return int(stat.Uid), true
 }
 
-func processArgs(pid int) ([]string, bool) {
+func ProcessArgs(pid int) ([]string, bool) {
 	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
 	if err != nil || len(data) == 0 {
 		return nil, false
@@ -31,7 +31,7 @@ func processArgs(pid int) ([]string, bool) {
 	return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00"), true
 }
 
-func processEnv(pid int) ([]string, bool) {
+func ProcessEnv(pid int) ([]string, bool) {
 	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
 	if err != nil {
 		return nil, false
@@ -71,16 +71,16 @@ func threadsStopped(pid int) (bool, error) {
 	return true, nil
 }
 
-// holdsLock reports whether process pid holds the exclusive flock on lockPath,
+// HoldsLock reports whether process pid holds the exclusive flock on lockPath,
 // not merely has the file open.
-func holdsLock(pid int, lockPath string) bool {
-	held, err := holdsAnyLock(pid, []string{lockPath})
+func HoldsLock(pid int, lockPath string) bool {
+	held, err := HoldsAnyLock(pid, []string{lockPath})
 	return held && err == nil
 }
 
-// holdsAnyLock reports whether process pid holds the exclusive flock on any of
+// HoldsAnyLock reports whether process pid holds the exclusive flock on any of
 // paths. A path that does not exist is not held.
-func holdsAnyLock(pid int, paths []string) (bool, error) {
+func HoldsAnyLock(pid int, paths []string) (bool, error) {
 	var wanted []fs.FileInfo
 	for _, path := range paths {
 		info, err := os.Stat(path)
@@ -127,10 +127,10 @@ func holdsAnyLock(pid int, paths []string) (bool, error) {
 // lockOpeners returns the processes that may have lockPath open: here all of
 // them, since holdsLock is cheap enough to ask of each.
 func lockOpeners(string) ([]int, error) {
-	return processPIDs()
+	return ProcessPIDs()
 }
 
-func processPIDs() ([]int, error) {
+func ProcessPIDs() ([]int, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err

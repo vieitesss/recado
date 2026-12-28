@@ -1,4 +1,4 @@
-package relay
+package lifecycle
 
 import (
 	"bytes"
@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -24,13 +23,39 @@ const (
 	relayBeatEnv   = "RECADO_TEST_RELAY_BEAT"
 )
 
+func streamStore(t testing.TB) *store.Store {
+	t.Helper()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func paths(root, machine string) (string, error) {
+	dir := filepath.Join(root, "relay")
+	if err := os.MkdirAll(dir, store.DirMode); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, machine), nil
+}
+
+// testInstance is the rpi relay instance the moved tests act on.
+func testInstance(base string) Instance {
+	return Instance{
+		LockPath: base + ".lock",
+		Args:     []string{"relay", "rpi"},
+		Busy:     func(int, bool) (bool, error) { return false, nil },
+	}
+}
+
 func TestMain(m *testing.M) {
 	if lockPath := os.Getenv(relayHelperEnv); lockPath != "" {
 		lock, err := store.LockFile(lockPath, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
 		if err != nil {
 			os.Exit(2)
 		}
-		if err := writeRecord(lock); err != nil {
+		if err := WriteRecord(lock); err != nil {
 			os.Exit(2)
 		}
 		if os.Getenv(busyThreadsEnv) != "" {
@@ -122,10 +147,11 @@ func TestReplacementThawsAndLooksAgainWhenFreezeTimesOut(t *testing.T) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
+	inst := testInstance(base)
 	pid := cmd.Process.Pid
 	if err := waitFor(10*time.Second, func() (bool, error) {
-		held, err := lockHeld(lockPath)
-		return held && isRelay(pid, "rpi", lockPath), err
+		held, err := LockHeld(lockPath)
+		return held && inst.isProcess(pid), err
 	}); err != nil {
 		t.Fatalf("the helper never became the relay: %v", err)
 	}
@@ -133,7 +159,7 @@ func TestReplacementThawsAndLooksAgainWhenFreezeTimesOut(t *testing.T) {
 	oldFreeze := freezeProcess
 	t.Cleanup(func() { freezeProcess = oldFreeze })
 	calls := 0
-	freezeProcess = func(pid int) (func(), error) {
+	freezeProcess = func(pid int, _ time.Duration) (func(), error) {
 		calls++
 		if calls == 2 {
 			if err := waitFor(freezeWait, func() (bool, error) {
@@ -143,15 +169,15 @@ func TestReplacementThawsAndLooksAgainWhenFreezeTimesOut(t *testing.T) {
 				t.Error("the replacement did not thaw the relay before looking again")
 			}
 		}
-		thaw, err := freeze(pid)
+		thaw, err := freeze(pid, freezeWait)
 		if calls == 1 && err == nil {
 			return thaw, errTimeout
 		}
 		return thaw, err
 	}
-	r := Relay{Delivery: &deliver.Service{Store: st}, StopWait: 10 * time.Second}
-	end, err := r.stop("rpi", base, pid)
-	if err != nil || end != killed {
+	inst.StopWait = 10 * time.Second
+	end, err := inst.Stop(pid)
+	if err != nil || end != EndingKilled {
 		t.Fatalf("stop = %v, %v; want killed", end, err)
 	}
 	if calls != 2 {
@@ -176,10 +202,11 @@ func startRelayHelper(t *testing.T, lockPath string) *exec.Cmd {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
+	inst := Instance{LockPath: lockPath, Args: []string{"relay", "rpi"}}
 	pid := cmd.Process.Pid
 	if err := waitFor(10*time.Second, func() (bool, error) {
-		recorded, start := readRecord(lockPath)
-		return recorded == pid && start != "" && store.ProcessStartID(pid) == start && isRelay(pid, "rpi", lockPath), nil
+		recorded, start := ReadRecord(lockPath)
+		return recorded == pid && start != "" && store.ProcessStartID(pid) == start && inst.isProcess(pid), nil
 	}); err != nil {
 		t.Fatalf("the helper never became the recorded relay: %v", err)
 	}
@@ -190,14 +217,14 @@ func startRelayHelper(t *testing.T, lockPath string) *exec.Cmd {
 // Relay and the searches that look for it among lock file openers.
 func countIdentification(t *testing.T) (checks, openers func() int) {
 	t.Helper()
-	oldCheck, oldOpeners := checkRelay, listLockOpeners
+	oldCheck, oldOpeners := checkProcess, listLockOpeners
 	t.Cleanup(func() {
-		checkRelay, listLockOpeners = oldCheck, oldOpeners
+		checkProcess, listLockOpeners = oldCheck, oldOpeners
 	})
 	c, o := 0, 0
-	checkRelay = func(pid int, machine, lockPath string) bool {
+	checkProcess = func(i Instance, pid int) bool {
 		c++
-		return oldCheck(pid, machine, lockPath)
+		return oldCheck(i, pid)
 	}
 	listLockOpeners = func(lockPath string) ([]int, error) {
 		o++
@@ -206,9 +233,10 @@ func countIdentification(t *testing.T) (checks, openers func() int) {
 	return func() int { return c }, func() int { return o }
 }
 
-// Enroll asks the lock record whether its Relay is stopped before identifying
-// it, so a send beside a running Relay does not pay for the identification.
-func TestEnrollBesideARunningRelayNeverIdentifiesIt(t *testing.T) {
+// ThawFromRecord asks the lock record whether its process is stopped before
+// identifying it, so a command beside a running process does not pay for the
+// identification.
+func TestThawFromRecordBesideARunningRelayNeverIdentifiesIt(t *testing.T) {
 	st := streamStore(t)
 	base, err := paths(st.Root(), "rpi")
 	if err != nil {
@@ -219,18 +247,15 @@ func TestEnrollBesideARunningRelayNeverIdentifiesIt(t *testing.T) {
 	}
 	_ = startRelayHelper(t, base+".lock")
 	checks, openers := countIdentification(t)
-	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
-	if err := r.Enroll("rpi", "manager"); err != nil {
-		t.Fatal(err)
-	}
+	testInstance(base).ThawFromRecord()
 	if checks() != 0 || openers() != 0 {
-		t.Fatalf("Enroll beside a running Relay identified it: isRelay %d, lockOpeners %d", checks(), openers())
+		t.Fatalf("ThawFromRecord beside a running Relay identified it: isProcess %d, lockOpeners %d", checks(), openers())
 	}
 }
 
-// Enroll still thaws a Relay whose record says it is stopped, after identifying
-// it under the freeze lock.
-func TestEnrollThawsAStoppedRelayFromItsRecord(t *testing.T) {
+// ThawFromRecord still thaws a process whose record says it is stopped, after
+// identifying it under the freeze lock.
+func TestThawFromRecordThawsAStoppedRelayFromItsRecord(t *testing.T) {
 	st := streamStore(t)
 	base, err := paths(st.Root(), "rpi")
 	if err != nil {
@@ -248,27 +273,24 @@ func TestEnrollThawsAStoppedRelayFromItsRecord(t *testing.T) {
 		t.Fatalf("the helper never stopped: %v", err)
 	}
 	checks, openers := countIdentification(t)
-	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
-	if err := r.Enroll("rpi", "manager"); err != nil {
-		t.Fatal(err)
-	}
+	testInstance(base).ThawFromRecord()
 	if err := waitFor(10*time.Second, func() (bool, error) {
 		stopped, err := threadsStopped(pid)
 		return !stopped, err
 	}); err != nil {
-		t.Fatalf("Enroll did not thaw the stopped Relay: %v", err)
+		t.Fatalf("ThawFromRecord did not thaw the stopped Relay: %v", err)
 	}
 	if checks() == 0 {
-		t.Error("Enroll thawed a Relay without identifying it")
+		t.Error("ThawFromRecord thawed a Relay without identifying it")
 	}
 	if openers() != 0 {
-		t.Errorf("Enroll searched with lockOpeners %d times", openers())
+		t.Errorf("ThawFromRecord searched with lockOpeners %d times", openers())
 	}
 }
 
 // A setup killed after it marked the Relay it was freezing can die before every
-// thread of the Relay has stopped. Enroll still has to thaw it.
-func TestEnrollThawsARelayAFreezeLeftStopping(t *testing.T) {
+// thread of the Relay has stopped. ThawFromRecord still has to thaw it.
+func TestThawFromRecordThawsARelayAFreezeLeftStopping(t *testing.T) {
 	st := streamStore(t)
 	base, err := paths(st.Root(), "rpi")
 	if err != nil {
@@ -296,13 +318,14 @@ func TestEnrollThawsARelayAFreezeLeftStopping(t *testing.T) {
 		_ = helper.Process.Kill()
 		_ = helper.Wait()
 	})
+	inst := testInstance(base)
 	pid := helper.Process.Pid
 	var start string
 	if err := waitFor(10*time.Second, func() (bool, error) {
-		recorded, recordedStart := readRecord(lockPath)
+		recorded, recordedStart := ReadRecord(lockPath)
 		start = recordedStart
 		_, beatErr := os.ReadFile(beatPath)
-		return recorded == pid && recordedStart != "" && store.ProcessStartID(pid) == recordedStart && isRelay(pid, "rpi", lockPath) && beatErr == nil, nil
+		return recorded == pid && recordedStart != "" && store.ProcessStartID(pid) == recordedStart && inst.isProcess(pid) && beatErr == nil, nil
 	}); err != nil {
 		t.Fatalf("the helper never became a recorded, running relay: %v", err)
 	}
@@ -317,7 +340,6 @@ func TestEnrollThawsARelayAFreezeLeftStopping(t *testing.T) {
 		}
 		return n
 	}
-	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
 	for attempt := range 10 {
 		// What a setup killed while freezing left behind.
 		if err := os.WriteFile(base+".freeze", []byte(strconv.Itoa(pid)+" "+start+"\n"), 0o600); err != nil {
@@ -326,21 +348,19 @@ func TestEnrollThawsARelayAFreezeLeftStopping(t *testing.T) {
 		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.Enroll("rpi", "manager"); err != nil {
-			t.Fatal(err)
-		}
+		inst.ThawFromRecord()
 		beat := readBeat()
 		if err := waitFor(freezeWait, func() (bool, error) {
 			return readBeat() > beat, nil
 		}); err != nil {
-			t.Fatalf("attempt %d: Enroll left the relay stopped", attempt)
+			t.Fatalf("attempt %d: ThawFromRecord left the relay stopped", attempt)
 		}
 	}
 }
 
-// A record naming a PID that has since been reused must not let Enroll thaw a
-// process that merely looks like the Relay now.
-func TestEnrollDoesNotThawAReusedPID(t *testing.T) {
+// A record naming a PID that has since been reused must not let ThawFromRecord
+// thaw a process that merely looks like the Relay now.
+func TestThawFromRecordDoesNotThawAReusedPID(t *testing.T) {
 	st := streamStore(t)
 	base, err := paths(st.Root(), "rpi")
 	if err != nil {
@@ -365,12 +385,9 @@ func TestEnrollDoesNotThawAReusedPID(t *testing.T) {
 		t.Fatalf("the helper never stopped: %v", err)
 	}
 
-	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
-	if err := r.Enroll("rpi", "manager"); err != nil {
-		t.Fatal(err)
-	}
+	testInstance(base).ThawFromRecord()
 	if stopped, err := threadsStopped(pid); err != nil || !stopped {
-		t.Fatalf("Enroll thawed a process whose recorded start no longer matches: stopped=%t, %v", stopped, err)
+		t.Fatalf("ThawFromRecord thawed a process whose recorded start no longer matches: stopped=%t, %v", stopped, err)
 	}
 }
 
@@ -394,18 +411,19 @@ func TestFreezeMarkNamesTheRelayWhenThePauseStarts(t *testing.T) {
 	oldFreeze := freezeProcess
 	t.Cleanup(func() { freezeProcess = oldFreeze })
 	atPause := ""
-	freezeProcess = func(pid int) (func(), error) {
+	freezeProcess = func(pid int, _ time.Duration) (func(), error) {
 		data, err := os.ReadFile(freezeMarkPath(base))
 		if err != nil {
 			t.Errorf("no freeze mark when the pause starts: %v", err)
 		} else {
 			atPause = string(data)
 		}
-		return freeze(pid)
+		return freeze(pid, freezeWait)
 	}
-	r := Relay{Delivery: &deliver.Service{Store: st}, StopWait: 10 * time.Second}
-	end, err := r.stop("rpi", base, pid)
-	if err != nil || end != killed {
+	inst := testInstance(base)
+	inst.StopWait = 10 * time.Second
+	end, err := inst.Stop(pid)
+	if err != nil || end != EndingKilled {
 		t.Fatalf("stop = %v, %v; want killed", end, err)
 	}
 	if want := fmt.Sprintf("%d %s\n", pid, start); atPause != want {
@@ -456,31 +474,33 @@ func TestFreezeMarkIsRemovedAfterReplacementAndWaking(t *testing.T) {
 	}
 
 	t.Run("finished replacement", func(t *testing.T) {
-		st, base := setup(t)
+		_, base := setup(t)
 		helper := startRelayHelper(t, base+".lock")
-		r := Relay{Delivery: &deliver.Service{Store: st}, StopWait: 10 * time.Second}
-		end, err := r.stop("rpi", base, helper.Process.Pid)
-		if err != nil || end != killed {
+		inst := testInstance(base)
+		inst.StopWait = 10 * time.Second
+		end, err := inst.Stop(helper.Process.Pid)
+		if err != nil || end != EndingKilled {
 			t.Fatalf("stop = %v, %v; want killed", end, err)
 		}
 		requireNoFreezeMark(t, base)
 	})
 
 	t.Run("replacement that lets the Relay go on", func(t *testing.T) {
-		st, base := setup(t)
+		_, base := setup(t)
 		helper := startRelayHelper(t, base+".lock")
 		oldFreeze := freezeProcess
 		t.Cleanup(func() { freezeProcess = oldFreeze })
-		freezeProcess = func(pid int) (func(), error) {
-			thaw, err := freeze(pid)
+		freezeProcess = func(pid int, _ time.Duration) (func(), error) {
+			thaw, err := freeze(pid, freezeWait)
 			if err == nil {
 				err = errTimeout
 			}
 			return thaw, err
 		}
-		r := Relay{Delivery: &deliver.Service{Store: st}, StopWait: 10 * time.Second}
-		end, err := r.freezeAndKill("rpi", base, helper.Process.Pid)
-		if err != nil || end != running {
+		inst := testInstance(base)
+		inst.StopWait = 10 * time.Second
+		end, err := inst.freezeAndKill(helper.Process.Pid)
+		if err != nil || end != EndingRunning {
 			t.Fatalf("freezeAndKill = %v, %v; want running", end, err)
 		}
 		pid := helper.Process.Pid
@@ -493,32 +513,30 @@ func TestFreezeMarkIsRemovedAfterReplacementAndWaking(t *testing.T) {
 		requireNoFreezeMark(t, base)
 	})
 
-	t.Run("thawRelay", func(t *testing.T) {
-		st, base := setup(t)
+	t.Run("Thaw", func(t *testing.T) {
+		_, base := setup(t)
 		helper := markAndStop(t, base)
 		pid := helper.Process.Pid
-		r := Relay{Delivery: &deliver.Service{Store: st}}
-		r.thawRelay("rpi", base)
+		testInstance(base).Thaw()
 		if err := waitFor(10*time.Second, func() (bool, error) {
 			stopped, err := threadsStopped(pid)
 			return !stopped, err
 		}); err != nil {
-			t.Fatalf("thawRelay left the Relay stopped: %v", err)
+			t.Fatalf("Thaw left the Relay stopped: %v", err)
 		}
 		requireNoFreezeMark(t, base)
 	})
 
-	t.Run("thawRelayForEnroll", func(t *testing.T) {
-		st, base := setup(t)
+	t.Run("ThawFromRecord", func(t *testing.T) {
+		_, base := setup(t)
 		helper := markAndStop(t, base)
 		pid := helper.Process.Pid
-		r := Relay{Delivery: &deliver.Service{Store: st}}
-		r.thawRelayForEnroll("rpi", base)
+		testInstance(base).ThawFromRecord()
 		if err := waitFor(10*time.Second, func() (bool, error) {
 			stopped, err := threadsStopped(pid)
 			return !stopped, err
 		}); err != nil {
-			t.Fatalf("thawRelayForEnroll left the Relay stopped: %v", err)
+			t.Fatalf("ThawFromRecord left the Relay stopped: %v", err)
 		}
 		requireNoFreezeMark(t, base)
 	})
@@ -549,19 +567,16 @@ func TestFreezeMarkWithAnotherStartCountsForNothing(t *testing.T) {
 		t.Error("a freeze mark with another start counted for this Relay")
 	}
 	checks, _ := countIdentification(t)
-	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
-	if err := r.Enroll("rpi", "manager"); err != nil {
-		t.Fatal(err)
-	}
+	testInstance(base).ThawFromRecord()
 	if checks() != 0 {
-		t.Errorf("Enroll acted on a freeze mark with another start: identified the Relay %d times", checks())
+		t.Errorf("ThawFromRecord acted on a freeze mark with another start: identified the Relay %d times", checks())
 	}
 }
 
-// While a send pauses before taking the freeze lock, a setup may finish and
-// record another Relay. The send must act on the record it reads under the
-// lock, not on the one it read before.
-func TestEnrollLooksAgainUnderTheFreezeLock(t *testing.T) {
+// While a command pauses before taking the freeze lock, a setup may finish and
+// record another Relay. It must act on the record it reads under the lock, not
+// on the one it read before.
+func TestThawFromRecordLooksAgainUnderTheFreezeLock(t *testing.T) {
 	st := streamStore(t)
 	base, err := paths(st.Root(), "rpi")
 	if err != nil {
@@ -600,7 +615,7 @@ func TestEnrollLooksAgainUnderTheFreezeLock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Relay{}.thawRelayForEnroll("rpi", base)
+		testInstance(base).ThawFromRecord()
 	}()
 	writerCh := make(chan *os.File, 1)
 	writerErr := make(chan error, 1)
@@ -676,7 +691,7 @@ func TestFreezeLeavesNoThreadRunning(t *testing.T) {
 	}
 	waitBusy(busyThreads)
 	for i := range 50 {
-		thaw, err := freeze(pid)
+		thaw, err := freeze(pid, freezeWait)
 		if err != nil {
 			t.Fatal(err)
 		}
