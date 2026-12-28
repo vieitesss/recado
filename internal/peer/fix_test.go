@@ -95,6 +95,44 @@ func TestKeyFailureClassification(t *testing.T) {
 		}
 	})
 
+	t.Run("close after handshake", func(t *testing.T) {
+		cli := newTestNode(t, "cli", 0, 0)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			MaxVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{cli.key.Certificate()},
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					s := tls.Server(c, cfg)
+					if err := s.Handshake(); err != nil {
+						_ = c.Close()
+						return
+					}
+					_ = s.Close()
+				}(conn)
+			}
+		}()
+		defer func() { _ = ln.Close(); <-done }()
+		p := machine.Peer{Name: "srv", ID: "srv-id", Address: ln.Addr().String(), Key: cli.key.Fingerprint()}
+		env := newEnvelope(t, "sender", "recv", "hi")
+		for i := 0; i < loop; i++ {
+			res := cli.client().Send(context.Background(), p, env)
+			broken(t, res)
+		}
+	})
+
 	t.Run("port is not TLS", func(t *testing.T) {
 		cli := newTestNode(t, "cli", 0, 0)
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -141,6 +179,20 @@ func TestKeyFailureClassification(t *testing.T) {
 			t.Fatalf("stored messages = %v, want none", ids)
 		}
 	})
+}
+
+func TestPostErrorFindsKeyRejectionHiddenByTransportClose(t *testing.T) {
+	alert := &net.OpError{Op: "remote error", Err: errors.New("tls: bad certificate")}
+	if err := postError(net.ErrClosed, alert); !errors.Is(err, ErrKey) {
+		t.Fatalf("postError(closed, cert alert) = %v, want key failure", err)
+	}
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+	for _, readErr := range []error{nil, reset} {
+		err := postError(net.ErrClosed, readErr)
+		if errors.Is(err, ErrKey) || !errors.Is(err, ErrUnreachable) {
+			t.Fatalf("postError(closed, %v) = %v, want unreachable", readErr, err)
+		}
+	}
 }
 
 func TestUnpinnedOnOpenConnection(t *testing.T) {

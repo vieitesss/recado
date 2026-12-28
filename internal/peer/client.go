@@ -130,6 +130,7 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 	}
 	var dialer net.Dialer
 	dialer.Timeout = dialTimeout
+	var recorder atomic.Pointer[errorRecorder]
 	tr := &http.Transport{
 		ForceAttemptHTTP2:     false,
 		ExpectContinueTimeout: time.Second,
@@ -152,7 +153,9 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 				}
 				return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
 			}
-			return tlsConn, nil
+			rec := &errorRecorder{Conn: tlsConn}
+			recorder.Store(rec)
+			return rec, nil
 		},
 	}
 	defer tr.CloseIdleConnections()
@@ -178,14 +181,13 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 	req.Header.Set("Expect", "100-continue")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		if isKeyFailure(err) {
-			// A certificate rejection happens before the Peer reads the HTTP
-			// request, even when TLS 1.3 already let the client write it.
-			err = fmt.Errorf("%w: %w", ErrKey, err)
-			return Result{Outcome: TryAgain, Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
+		var readErr error
+		if rec := recorder.Load(); rec != nil {
+			readErr = rec.readError()
 		}
-		if !errors.Is(err, ErrUnreachable) {
-			err = fmt.Errorf("%w: %w", ErrUnreachable, err)
+		err = postError(err, readErr)
+		if errors.Is(err, ErrKey) {
+			return Result{Outcome: TryAgain, Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
 		}
 		return Result{Outcome: TryAgain, Ambiguous: wrote.Load(), Err: fmt.Errorf("post to peer %q: %w", p.Name, err)}
 	}
@@ -249,6 +251,51 @@ func (c *Client) tlsConfig(p machine.Peer) (*tls.Config, error) {
 			return nil
 		},
 	}, nil
+}
+
+func postError(err, readErr error) error {
+	if !isKeyFailure(err) && isKeyFailure(readErr) {
+		// The HTTP transport can close the connection and report its own
+		// closed-connection error before handing the TLS alert the read loop
+		// already saw to the caller, as a busy machine loses the race.
+		err = readErr
+	}
+	if isKeyFailure(err) {
+		// A certificate rejection happens before the Peer reads the HTTP
+		// request, even when TLS 1.3 already let the client write it.
+		return fmt.Errorf("%w: %w", ErrKey, err)
+	}
+	if !errors.Is(err, ErrUnreachable) {
+		return fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	return err
+}
+
+// errorRecorder remembers the first error its TLS connection returned from a
+// read. The HTTP transport may close the connection and report its own error
+// before handing the TLS alert the read loop saw to the caller.
+type errorRecorder struct {
+	net.Conn
+	mu      sync.Mutex
+	readErr error
+}
+
+func (c *errorRecorder) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		c.mu.Lock()
+		if c.readErr == nil {
+			c.readErr = err
+		}
+		c.mu.Unlock()
+	}
+	return n, err
+}
+
+func (c *errorRecorder) readError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.readErr
 }
 
 func isKeyFailure(err error) bool {
