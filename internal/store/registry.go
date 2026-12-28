@@ -396,12 +396,20 @@ const maxDirReads = 8
 // readDir is os.ReadDir; tests replace it to make a change during a read.
 var readDir = os.ReadDir
 
-// readDirStable returns path's entries, read across no change to the
-// directory. Rewriting an entry renames over it under the shared registry
-// lock, so it can run beside a directory read; a read racing with that rename
-// can skip the entry. Read again until the directory is unchanged meanwhile.
+// readDirStable returns the names of path's entries from every read, together.
+// Rewriting an entry renames over it under the shared registry lock, so it can
+// run beside a directory read; a read racing with that rename can skip the
+// entry. Directory modification times can tie across a change, so one read is
+// never trusted on its own: read until two consecutive reads see the same
+// names and an unchanged directory, and stop after maxDirReads reads in any
+// case. A name whose entry has gone meanwhile does no harm: callers look each
+// one up and skip the ones that are gone.
 func readDirStable(path string) ([]os.DirEntry, error) {
-	for {
+	var all []os.DirEntry
+	seen := make(map[string]bool)
+	var last []string
+	lastStable := false
+	for range maxDirReads {
 		before, err := os.Stat(path)
 		if err != nil {
 			return nil, err
@@ -414,10 +422,23 @@ func readDirStable(path string) ([]os.DirEntry, error) {
 		if err != nil {
 			return nil, err
 		}
-		if os.SameFile(before, after) && before.ModTime().Equal(after.ModTime()) {
-			return entries, nil
+		stable := os.SameFile(before, after) && before.ModTime().Equal(after.ModTime())
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			name := e.Name()
+			names[i] = name
+			if !seen[name] {
+				seen[name] = true
+				all = append(all, e)
+			}
 		}
+		if stable && lastStable && last != nil && slices.Equal(names, last) {
+			break
+		}
+		last = names
+		lastStable = stable
 	}
+	return all, nil
 }
 
 // entryIDs are the ids List reads, in file name order. A registry that is not
