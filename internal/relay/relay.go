@@ -21,6 +21,7 @@ import (
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
+	"github.com/vieitesss/recado/internal/lifecycle"
 	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
@@ -99,7 +100,7 @@ func (r Relay) enroll(machine, id string, wait time.Duration) error {
 	if err != nil {
 		return err
 	}
-	r.thawRelayForEnroll(machine, base)
+	r.instanceFor(machine, base).ThawFromRecord()
 	f, err := lockSendersWait(base+".senders", wait)
 	if err != nil {
 		return err
@@ -130,16 +131,6 @@ func (r Relay) enroll(machine, id string, wait time.Duration) error {
 	}
 	store.Unlock(lock)
 	return r.startRelay(machine)
-}
-
-// tryInstanceLock takes the instance lock at path if it is free. It returns
-// neither a lock nor an error if another process holds it.
-func tryInstanceLock(path string) (*os.File, error) {
-	lock, err := store.LockFile(path, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX|syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
-		return nil, nil
-	}
-	return lock, err
 }
 
 // EnrollConfigured records id as a Sender for every configured Machine and
@@ -173,7 +164,7 @@ func (r Relay) startRelay(machine string) error {
 	if r.Start != nil {
 		return r.Start(machine)
 	}
-	return startDetached(r.Delivery.Store.Root(), machine)
+	return lifecycle.StartDetached([]string{"relay", machine}, "RECADO_STATE_DIR="+r.Delivery.Store.Root())
 }
 
 func readCursor(base string) (int64, error) {
@@ -240,7 +231,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	lock, err := store.LockFile(base+".lock", os.O_RDWR|os.O_CREATE, syscall.LOCK_EX|syscall.LOCK_NB)
+	lock, err := lifecycle.Lock(base + ".lock")
 	if err != nil {
 		return fmt.Errorf("relay %s already running: %w", machine, err)
 	}
@@ -262,7 +253,7 @@ func (r Relay) Run(ctx context.Context, machine string) (resultErr error) {
 		log.noted(log.entry("", fmt.Errorf("relay cursor %s: %w; treating as 0", base+".cursor", err)))
 		cursor = 0
 	}
-	if err := writeRecord(lock); err != nil {
+	if err := lifecycle.WriteRecord(lock); err != nil {
 		return err
 	}
 	delay := 200 * time.Millisecond

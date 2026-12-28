@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/vieitesss/recado/internal/harness"
+	"github.com/vieitesss/recado/internal/lifecycle"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -24,7 +25,7 @@ type OldFollow struct {
 // settle a directory is left alone. A process that has already gone is not an
 // error.
 func EndOutboxFollows(root string) ([]OldFollow, error) {
-	pids, err := processPIDs()
+	pids, err := lifecycle.ProcessPIDs()
 	if err != nil {
 		return nil, err
 	}
@@ -51,10 +52,10 @@ func isOutboxFollow(pid int, root string) bool {
 	if pid <= 1 || pid == os.Getpid() {
 		return false
 	}
-	if uid, ok := processUID(pid); !ok || uid != os.Getuid() {
+	if uid, ok := lifecycle.ProcessUID(pid); !ok || uid != os.Getuid() {
 		return false
 	}
-	args, ok := processArgs(pid)
+	args, ok := lifecycle.ProcessArgs(pid)
 	if !ok || len(args) < 2 || args[1] != "outbox" {
 		return false
 	}
@@ -62,7 +63,7 @@ func isOutboxFollow(pid int, root string) bool {
 	if !slices.Contains(rest, "--follow") || !slices.Contains(rest, "--json") {
 		return false
 	}
-	env, ok := processEnv(pid)
+	env, ok := lifecycle.ProcessEnv(pid)
 	if !ok {
 		return false
 	}
