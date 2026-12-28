@@ -7,6 +7,7 @@ import (
 	"os"
 	osExec "os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -80,12 +81,19 @@ func TestTuiUpstreamCreatesTheInstallationID(t *testing.T) {
 	}
 }
 
+func nativeClipboardCommand() string {
+	if runtime.GOOS == "darwin" {
+		return "pbcopy"
+	}
+	return "wl-copy"
+}
+
 func TestTuiCopyUsesClipboardStandIn(t *testing.T) {
 	a, _ := newTestApp(t, false)
 	dir := t.TempDir()
 	out := filepath.Join(dir, "clip")
 	stub := "#!/bin/sh\n/bin/cat > " + out + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "wl-copy"), []byte(stub), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, nativeClipboardCommand()), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
@@ -98,7 +106,7 @@ func TestTuiCopyUsesClipboardStandIn(t *testing.T) {
 		t.Fatalf("tuiCopy: %v", err)
 	}
 	if result.OSC52 {
-		t.Error("tuiCopy chose OSC 52 under Wayland")
+		t.Error("tuiCopy chose OSC 52 with a native clipboard stand-in")
 	}
 	if result.Wait != nil {
 		if err := result.Wait(); err != nil {
@@ -386,7 +394,7 @@ func TestTuiCopyKeepsClipboardAndLeavesNoTerminalBehind(t *testing.T) {
 	clip := filepath.Join(dir, "clip")
 	clipPID := filepath.Join(dir, "clip.pid")
 	stub := fmt.Sprintf("#!/bin/sh\n/bin/cat > %q\necho $$ > %q\nexec sleep 30\n", clip, clipPID)
-	if err := os.WriteFile(filepath.Join(binDir, "wl-copy"), []byte(stub), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, nativeClipboardCommand()), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	master, slave := openTestPTY(t)
@@ -510,8 +518,8 @@ func TestTuiCopyOverSSHUsesBubbleTeaOSC52(t *testing.T) {
 	if err := os.Mkdir(binDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(dir, "wl-copy-ran")
-	if err := os.WriteFile(filepath.Join(binDir, "wl-copy"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o700); err != nil {
+	marker := filepath.Join(dir, "clipboard-ran")
+	if err := os.WriteFile(filepath.Join(binDir, nativeClipboardCommand()), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	master, slave := openTestPTY(t)
@@ -584,7 +592,7 @@ func TestTuiCopyOverSSHUsesBubbleTeaOSC52(t *testing.T) {
 		t.Fatal("tui did not exit after q")
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Errorf("SSH copy ran wl-copy: %v", err)
+		t.Errorf("SSH copy ran %s: %v", nativeClipboardCommand(), err)
 	}
 }
 
