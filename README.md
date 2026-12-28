@@ -141,6 +141,41 @@ anything, and never starts a Rex server. When several Rex apps are connected,
 recado uses the only one attached to the agent's session; otherwise set
 `REX_CLIENT` to choose one.
 
+### Keys for the TUI and the agents
+
+`rex/recado.lua` adds two actions to Rex: **Recado: Open TUI** (`recado_tui`)
+opens `recado tui` in a floating window that closes when you quit it, and
+**Recado: Go to Agent** (`recado_agents`) lists the live agents of every
+machine that run in Rex, those waiting on you first, and shows the one you
+choose. Copy the file next to your `init.lua`:
+
+```sh
+curl -fsSL --create-dirs -o ~/.config/rex/recado.lua \
+  https://raw.githubusercontent.com/vieitesss/recado/main/rex/recado.lua
+```
+
+The plugin binds no key. Add these lines to `init.lua`, with the keys you like,
+then run `rex config reload`:
+
+```lua
+local recado = require("recado")
+rex.bind("ctrl+alt+r", "recado_tui")
+rex.bind("ctrl+alt+g", "recado_agents")
+```
+
+If it says `recado not found`, tell it where recado is, as
+`command -v recado` prints it:
+
+```lua
+recado.bin = "/path/to/recado"
+```
+
+The list reads each machine once when it opens and leaves out one that fails
+or takes over 3 seconds, saying so. To show an agent of another machine, Rex
+needs a host with the machine's name (`rex hosts add`) and your app connected
+to it. Showing an agent also needs Remote Control turned on in the Rex app, as
+`recado focus` does.
+
 ## Across machines
 
 Register a machine with how to run a command there, then address agents on it:
