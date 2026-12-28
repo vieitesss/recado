@@ -154,7 +154,8 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 	const inspectScript = `repo="$1"; wt="$2"; ref="$3"; shift 3; ` +
 		`if [ -e "$wt" ] || [ -L "$wt" ]; then printf 'wt-exists\n'; exit 0; fi; ` +
 		`if [ ! -e "$repo" ] && [ ! -L "$repo" ]; then printf 'repo-missing\n'; exit 0; fi; ` +
-		`if [ ! -d "$repo" ] || ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then printf 'repo-not-git\n'; exit 0; fi; ` +
+		`if [ ! -d "$repo" ] || [ ! -e "$repo/.git" ] || ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then printf 'repo-not-git\n'; exit 0; fi; ` +
+		`if [ -z "$(git -C "$repo" for-each-ref --count=1)" ]; then printf 'repo-ready\n'; exit 0; fi; ` +
 		`ready=0; for base in "$@"; do if git -C "$repo" cat-file -e "$base^{commit}" >/dev/null 2>&1; then ready=1; break; fi; done; ` +
 		`if [ "$ready" -ne 1 ]; then printf 'repo-lacks-base\n'; exit 0; fi; ` +
 		`if git -C "$repo" show-ref --verify --quiet "$ref"; then printf 'branch-exists\n'; exit 0; fi; ` +
@@ -175,20 +176,16 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 		return fmt.Errorf("remote branch already exists on %s: %s; refusing to overwrite", r.host, branch)
 	case "repo-missing":
 		const initScript = `repo="$1"; ` +
-			`if [ -d "$repo" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then exit 0; fi; ` +
-			`if [ ! -e "$repo" ] && [ ! -L "$repo" ]; then ` +
 			`mkdir -p "$(dirname "$repo")" || exit 1; ` +
-			`if mkdir "$repo" 2>/dev/null; then git init -q "$repo" >/dev/null 2>&1 || true; fi; ` +
-			`fi; ` +
-			`i=0; ` +
-			`while [ "$i" -lt 100 ]; do ` +
-			`if [ -d "$repo" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then exit 0; fi; ` +
-			`i=$((i + 1)); sleep 0.1; ` +
-			`done; ` +
-			`if [ -e "$repo" ] || [ -L "$repo" ]; then printf 'not a git repo; refusing to overwrite\n' >&2; fi; ` +
-			`exit 1`
+			`attempt=0; ` +
+			`while :; do ` +
+			`attempt=$((attempt + 1)); ` +
+			`if out=$(git init -q "$repo" 2>&1); then exit 0; fi; ` +
+			`if [ "$attempt" -ge 5 ]; then [ -z "$out" ] || printf '%s\n' "$out" >&2; exit 1; fi; ` +
+			`sleep 1; ` +
+			`done`
 		if _, err := r.runScript(ctx, nil, []string{r.remoteRepo}, initScript); err != nil {
-			return fmt.Errorf("cannot initialize remote repo on %s: %s", r.host, r.remoteRepo)
+			return fmt.Errorf("cannot initialize remote repo on %s: %s: %w", r.host, r.remoteRepo, err)
 		}
 	case "repo-ready":
 	default:
