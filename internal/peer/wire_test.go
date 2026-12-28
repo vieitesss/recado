@@ -323,8 +323,15 @@ func TestHandshakeRefusals(t *testing.T) {
 			t.Fatalf("stored messages = %v, want none", ids)
 		}
 		// Pinning the key on the running server must work without a restart.
-		pin(t, beta, alpha)
-		res = alpha.client().Send(context.Background(), mustPeer(t, alpha, beta), newEnvelope(t, "sender", "recv-1", "hi"))
+		if err := beta.reg.SetPeer(machine.Peer{
+			Name:    "third",
+			ID:      "third-id",
+			Address: beta.addr,
+			Key:     thirdKey.Fingerprint(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		res = client.Send(context.Background(), p, newEnvelope(t, "sender", "recv-1", "hi"))
 		if res.Outcome != Stored {
 			t.Fatalf("Send after pinning = %+v, want stored", res)
 		}
@@ -464,7 +471,7 @@ func TestServerFaultIsBare503(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "receipts.jsonl"), []byte("{bad\n"), 0o600); err != nil {
+	if err := os.WriteFile(beta.st.MailboxPath("recv-1"), []byte("{bad\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
