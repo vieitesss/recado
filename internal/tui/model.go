@@ -56,6 +56,9 @@ func RemoteSource(ctx context.Context, lister agents.Lister, machineName, selfID
 		}
 		for i := range list {
 			list[i].LaunchedBy = creatorFromHere(list[i].LaunchedBy, machineName, selfID)
+			if last := list[i].LastMessage; last != nil {
+				last.From = creatorFromHere(last.From, machineName, selfID)
+			}
 		}
 		return list, damaged, nil
 	}
