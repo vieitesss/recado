@@ -115,10 +115,11 @@ const (
 )
 
 type loadMsg struct {
-	machine int
-	list    []agents.Agent
-	damaged []error
-	err     error
+	machine  int
+	withGone bool
+	list     []agents.Agent
+	damaged  []error
+	err      error
 }
 
 type recordsMsg struct {
@@ -140,6 +141,7 @@ type machineView struct {
 	refreshing bool
 	tickGen    uint64
 	agents     []agents.Agent
+	retained   []agents.Agent // live rows kept while a withGone read decides
 	shown      []agents.Agent // agents plus the gone and unknown rows from records
 	damaged    []error
 	records    []LaunchRecord
@@ -232,8 +234,30 @@ func (m *Model) load(machine int) tea.Cmd {
 	withGone := m.needsGone(v)
 	return func() tea.Msg {
 		list, damaged, err := source(withGone)
-		return loadMsg{machine: machine, list: list, damaged: damaged, err: err}
+		return loadMsg{machine: machine, withGone: withGone, list: list, damaged: damaged, err: err}
 	}
+}
+
+// missingLive returns the live rows v had before list that list no longer has
+// and whose launch record is still open.
+func (m *Model) missingLive(v *machineView, list []agents.Agent) []agents.Agent {
+	present := make(map[string]bool, len(list))
+	for _, a := range list {
+		present[a.Address] = true
+	}
+	seen := make(map[string]bool, len(v.agents)+len(v.retained))
+	var missing []agents.Agent
+	for _, a := range append(append([]agents.Agent(nil), v.agents...), v.retained...) {
+		if !a.Live || present[a.Address] || seen[a.Address] {
+			continue
+		}
+		if _, ok := m.launchRecordFor(a); !ok {
+			continue
+		}
+		seen[a.Address] = true
+		missing = append(missing, a)
+	}
+	return missing
 }
 
 // needsGone says whether a refresh should ask v's Machine for gone agents too:
@@ -317,7 +341,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		v := m.machines[msg.machine]
 		v.refreshing = false
 		v.err = msg.err
+		followUp := false
 		if msg.err == nil {
+			if msg.withGone {
+				v.retained = nil
+			} else {
+				v.retained = m.missingLive(v, msg.list)
+				followUp = len(v.retained) > 0
+			}
 			v.loaded = true
 			v.readAt = m.now()
 			v.agents = msg.list
@@ -328,12 +359,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.machine == 0 && msg.err == nil {
 			recordsCmd = m.loadRecords()
 		}
+		if followUp {
+			return m, tea.Batch(m.load(msg.machine), recordsCmd)
+		}
 		return m, tea.Batch(m.scheduleTick(msg.machine), recordsCmd)
 	case recordsMsg:
 		m.recordsReading = false
 		v := m.machines[0]
 		v.records = msg.records
 		v.recordsErr = msg.err
+		for _, mv := range m.machines {
+			kept := mv.retained[:0]
+			for _, a := range mv.retained {
+				if _, ok := m.launchRecordFor(a); ok {
+					kept = append(kept, a)
+				}
+			}
+			mv.retained = kept
+		}
 		m.rebuild()
 		return m, nil
 	}
@@ -372,8 +415,10 @@ func (m *Model) displayAgents(v *machineView) []agents.Agent {
 		}
 		return out
 	}
-	out := make([]agents.Agent, 0, len(v.agents))
+	out := make([]agents.Agent, 0, len(v.agents)+len(v.retained))
+	seen := make(map[string]bool, len(v.agents)+len(v.retained))
 	for _, a := range v.agents {
+		seen[a.Address] = true
 		if a.Live {
 			out = append(out, a)
 			continue
@@ -387,6 +432,16 @@ func (m *Model) displayAgents(v *machineView) []agents.Agent {
 		gone.StateTS = ""
 		gone.LaunchedBy = subagentCreator(a.LaunchedBy, rec.Caller)
 		out = append(out, gone)
+	}
+	for _, a := range v.retained {
+		if seen[a.Address] {
+			continue
+		}
+		if _, ok := m.launchRecordFor(a); !ok {
+			continue
+		}
+		seen[a.Address] = true
+		out = append(out, a)
 	}
 	return out
 }
