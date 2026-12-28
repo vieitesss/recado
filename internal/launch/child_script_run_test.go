@@ -63,15 +63,17 @@ func newChildScriptCase(t *testing.T, systemdRun, systemctl string) childScriptC
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
 	}
-	// Login profiles run after /etc/profile, which may extend PATH. Point PATH
-	// at the stub bin alone and keep the user's own profiles out via the test HOME.
-	profile := []byte("PATH=" + shell.Quote(c.bin) + "\nexport PATH\n")
+	// The login shell starts with a normal PATH so /etc/profile can run its
+	// commands. The test HOME profiles run afterwards and point the script at
+	// the stub bin alone; the warning stands in for profile output that must not
+	// be mistaken for the script's own.
+	profile := []byte("printf '%s\\n' 'profile noise' >&2\nPATH=" + shell.Quote(c.bin) + "\nexport PATH\n")
 	for _, name := range []string{".profile", ".bash_profile", ".zprofile"} {
 		if err := os.WriteFile(filepath.Join(c.home, name), profile, 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	for _, tool := range []string{"cat", "rm", "mkdir", "sleep", "timeout"} {
+	for _, tool := range []string{"cat", "rm", "mkdir", "sleep"} {
 		target, err := exec.LookPath(tool)
 		if err != nil {
 			t.Fatalf("lookpath %s: %v", tool, err)
@@ -103,7 +105,7 @@ func (c childScriptCase) run(t *testing.T, shellPath, name, outName, brief strin
 	cmd := exec.Command(shellPath, "-lc", launch.ChildScript, name, prompt, "recado://local/manager", c.agent)
 	cmd.Env = []string{
 		"HOME=" + c.home,
-		"PATH=" + c.bin,
+		"PATH=" + os.Getenv("PATH"),
 		"FIXTURE_DIR=" + c.root,
 		"TEST_OUT=" + out,
 		"KEEP_ME=kept",
