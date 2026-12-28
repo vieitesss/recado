@@ -25,8 +25,10 @@ const standInRecado = `#!/bin/sh
 d='%s'
 case "$*" in
 "machine ls --json") f=machines ;;
-"agents --json") f=local ;;
-"agents --machine "*" --json") f=$3 ;;
+"agents --json") f=local.live ;;
+"agents --json --all") f=local ;;
+"agents --machine "*" --json") f=$3.live ;;
+"agents --machine "*" --json --all") f=$3 ;;
 "focus "*)
 	printf '%%s|%%s|%%s\n' "$2" "${REX_CLIENT-unset}" "${REX_BLOCK-unset}" >>"$d/focused"
 	[ ! -f "$d/focus.fail" ] || { cat "$d/focus.fail" >&2; exit 1; }
@@ -36,11 +38,13 @@ tui)
 	read -r _
 	exit 0 ;;
 esac
-if [ -f "$d/$f.slow" ]; then
+if [ -f "$d/${f%%.live}.slow" ]; then
 	echo $$ >>"$d/slow.pids"
 	exec sleep 30
 fi
+f=${f%%.live}
 [ ! -f "$d/$f.fail" ] || { cat "$d/$f.fail" >&2; exit 1; }
+[ "$f" = machines ] || case " $* " in *" --all "*) ;; *) f=$f.live ;; esac
 cat "$d/$f.json"
 `
 
@@ -98,11 +102,14 @@ func (p plugin) answers(listings map[string][]agents.Agent) {
 		if name != "local" {
 			machines = append(machines, map[string]string{"name": name})
 		}
-		body, err := json.Marshal(map[string]any{"agents": list})
-		if err != nil {
-			p.t.Fatal(err)
+		live := slices.DeleteFunc(slices.Clone(list), func(a agents.Agent) bool { return !a.Live })
+		for file, list := range map[string][]agents.Agent{name + ".json": list, name + ".live.json": live} {
+			body, err := json.Marshal(map[string]any{"agents": list})
+			if err != nil {
+				p.t.Fatal(err)
+			}
+			p.write(file, string(body))
 		}
-		p.write(name+".json", string(body))
 	}
 	slices.SortFunc(machines, func(a, b map[string]string) int { return strings.Compare(a["name"], b["name"]) })
 	body, err := json.Marshal(map[string]any{"machines": machines})
