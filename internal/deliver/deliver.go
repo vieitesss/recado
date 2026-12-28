@@ -23,6 +23,7 @@ type Service struct {
 	Store     *store.Store
 	Harnesses harness.Set
 	Machines  *machine.Registry
+	SendPeer  PeerSender       // required for a Peer route; nil refuses to fall back
 	Now       func() time.Time // defaults to time.Now; tests inject a clock
 }
 

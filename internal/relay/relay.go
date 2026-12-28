@@ -23,6 +23,7 @@ import (
 	"github.com/vieitesss/recado/internal/harness"
 	"github.com/vieitesss/recado/internal/lifecycle"
 	"github.com/vieitesss/recado/internal/machine"
+	"github.com/vieitesss/recado/internal/peer"
 	"github.com/vieitesss/recado/internal/remote"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -41,7 +42,8 @@ type Relay struct {
 
 // New returns a Relay delivering through a Service over st, harnesses and machines.
 func New(st *store.Store, harnesses harness.Set, machines *machine.Registry) Relay {
-	return Relay{Delivery: &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines}}
+	delivery := &deliver.Service{Store: st, Harnesses: harnesses, Machines: machines, SendPeer: peer.Sender(machines)}
+	return Relay{Delivery: delivery}
 }
 
 // Default returns New with the default store, harnesses and machines.
