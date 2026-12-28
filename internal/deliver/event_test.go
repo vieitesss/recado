@@ -31,7 +31,7 @@ func TestSessionStartedEvent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h, err := f.svc.started(agent, true, false, nil)
+		h, err := f.svc.started(agent, true, false, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +68,7 @@ func TestSessionStartedEvent(t *testing.T) {
 			PID:      os.Getpid(),
 			Started:  time.Now().UTC(),
 		}
-		h, err := f.svc.started(agent, false, false, nil)
+		h, err := f.svc.started(agent, false, false, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +107,7 @@ func TestTurnBeganEvent(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent := store.Agent{ID: "worker", Harness: "fake", PID: os.Getpid()}
-		h, err := f.svc.turnBegan(agent, 0, "", nil, nil)
+		h, err := f.svc.turnBegan(agent, 0, "", nil, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +143,7 @@ func TestTurnBeganEvent(t *testing.T) {
 			PID:      os.Getpid(),
 			Started:  time.Now().UTC(),
 		}
-		_, err := f.svc.turnBegan(agent, 0, "", nil, func(a *store.Agent) error {
+		_, err := f.svc.turnBegan(agent, 0, "", nil, false, func(a *store.Agent) error {
 			configured++
 			a.Endpoint = "/tmp/configured.sock"
 			return nil

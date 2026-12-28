@@ -73,9 +73,16 @@ type HookPlan struct {
 	Silent bool
 	// TurnPrompt is the prompt a turn-start hook carried, when its dialect
 	// reports one. Nil means the turn start proves every queued message
-	// entered the turn; otherwise only the queued messages it contains are
-	// read and the rest return to stored for a later drain.
+	// entered the turn, unless DeferRead leaves them for message-read;
+	// otherwise only the queued messages it contains are read and the rest
+	// return to stored for a later drain.
 	TurnPrompt *string
+	// DeferRead leaves queued messages unread at a turn start because the
+	// harness reports each one reaching the model with message-read.
+	DeferRead bool
+	// ReplaceQueued makes a session start return what an earlier session of
+	// the same process queued to stored before the new session drains it.
+	ReplaceQueued bool
 	// Process is the pid of the harness process this hook runs in, when the
 	// adapter can tell. Zero means untellable: delivery keeps its usual
 	// behavior.

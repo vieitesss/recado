@@ -200,6 +200,46 @@ func fakePi(t *testing.T, version string) {
 	t.Setenv("PATH", bin)
 }
 
+func TestPiPrepareHookReadsTheSessionReasonAndReadReports(t *testing.T) {
+	pi := &Pi{}
+	for _, c := range []struct {
+		name      string
+		event     string
+		env       []string
+		replace   bool
+		deferRead bool
+	}{
+		{"new session", "session-start", []string{"RECADO_PI_SESSION_REASON=new"}, true, false},
+		{"resumed session", "session-start", []string{"RECADO_PI_SESSION_REASON=resume"}, true, false},
+		{"forked session", "session-start", []string{"RECADO_PI_SESSION_REASON=fork"}, true, false},
+		{"reloaded session", "session-start", []string{"RECADO_PI_SESSION_REASON=reload"}, false, false},
+		{"started session", "session-start", []string{"RECADO_PI_SESSION_REASON=startup"}, false, false},
+		{"old shim start", "session-start", nil, false, false},
+		{"current shim turn", "turn-start", []string{"RECADO_PI_REPORTS_READ=1"}, false, true},
+		{"old shim turn", "turn-start", nil, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			plan, err := pi.PrepareHook(HookRequest{Event: c.event, Env: c.env})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.ReplaceQueued != c.replace {
+				t.Errorf("ReplaceQueued = %v, want %v", plan.ReplaceQueued, c.replace)
+			}
+			if plan.DeferRead != c.deferRead {
+				t.Errorf("DeferRead = %v, want %v", plan.DeferRead, c.deferRead)
+			}
+		})
+	}
+	plan, err := pi.PrepareHook(HookRequest{Event: "turn-start", Env: []string{"RECADO_PID=4242"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Process != 4242 {
+		t.Errorf("Process = %d, want the shim's recorded 4242", plan.Process)
+	}
+}
+
 func TestPiCheck(t *testing.T) {
 	t.Run("pi not on PATH", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())

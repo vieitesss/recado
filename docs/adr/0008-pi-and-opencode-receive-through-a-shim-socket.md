@@ -25,13 +25,28 @@ changes nothing and gets no messages. An entry of another PID namespace can't be
 judged ([0011](0011-gone-agents-are-archived-not-deleted.md)), so a turn hook
 leaves its process alone too.
 
+Pi replaces the session runtime in the same process for `/new`, `/resume` and
+`/fork`, discarding Pi's own queues while the PID stays. The extension passes
+the session-start reason, and for those three reasons the start returns queued
+messages to stored before the new session registers and drains them, so they
+reach the new session once. `/reload` and compaction keep the same runtime and
+its queues, and their hooks do not return queued messages to stored, so nothing
+is delivered twice.
+
 Taking messages for a harness only claims them. Once they have been handed over,
-the claim is settled, and the start of a turn marks as read only the settled ones.
-A claim that was never settled returns to stored. Pi's extension reports a
-steered message read only once an assistant message that followed it ends with
-a `stopReason` other than `aborted` or `error`, so a message the model answered
-becomes read before the turn ends; one still waiting inside Pi, or cut short by
-an abort or error, stays queued and the next session receives it again.
+the claim is settled, and the start of a turn marks the settled ones read for
+harnesses that do not report reads themselves. A claim that was never settled
+returns to stored. Pi's extension reports a message read through `message-read`
+once an assistant message in the same session ends with a `stopReason` other
+than `aborted` or `error` after Pi took it. Neither a turn start nor the end of
+a run marks queued messages read, and an `aborted` or `error` answer leaves a
+message Pi took pending for a retry or a later turn in the same session. One
+still waiting inside Pi, restored to the editor and cleared after Escape, or cut
+short by an abort or error with no later answer in the same session stays queued
+and the next session receives it again. If the owner submits the restored text,
+Pi takes it as the user message and the following answer reports it read, so it
+is not sent again. Older Pi shims that send no `message-read` keep the
+turn-start behavior until `recado skill setup` installs the current shim.
 
 ## Considered Options
 
