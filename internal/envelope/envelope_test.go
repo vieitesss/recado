@@ -297,7 +297,7 @@ func TestRenderAtNotesHowLateAMessageWasSent(t *testing.T) {
 		{"47 hours 59 minutes", sent, sent.Add(47*time.Hour + 59*time.Minute), "sent 47 hours ago"},
 		{"48 hours", sent, sent.Add(48 * time.Hour), "sent 2 days ago"},
 		{"three days 23 hours", sent, sent.Add(3*24*time.Hour + 23*time.Hour), "sent 3 days ago"},
-		{"future timestamp", sent.Add(time.Hour), sent, ""},
+		{"future timestamp", sent.Add(2 * time.Hour), sent, ""},
 		{"missing timestamp", time.Time{}, sent, ""},
 	}
 	for _, tc := range cases {

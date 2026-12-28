@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -102,4 +103,46 @@ func TestHookStandardOutputNotesALateMessage(t *testing.T) {
 	if got := out.String(); got != want {
 		t.Errorf("hook standard output = %q, want %q", got, want)
 	}
+}
+
+func TestHookUsesInjectedClockForLateMessages(t *testing.T) {
+	sent := time.Date(2000, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := sent.Add(3 * 24 * time.Hour)
+	const want = "[recado] from asker · message · item=late · sent 3 days ago (id v6t7)\nhello"
+
+	t.Run("session-start standard output", func(t *testing.T) {
+		a, _ := newTestApp(t, false)
+		a.now = func() time.Time { return now }
+		t.Setenv("RECADO_PID", strconv.Itoa(deadPID))
+		t.Setenv("RECADO_ADDR", "worker")
+		st, err := store.Open(a.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append("worker", lateMessage(t, sent), false); err != nil {
+			t.Fatal(err)
+		}
+		if out := mustExec(t, a, "", "hook", "fake", "session-start"); out != want+"\n" {
+			t.Errorf("session-start output = %q, want %q", out, want+"\n")
+		}
+	})
+
+	t.Run("turn-end stop decision", func(t *testing.T) {
+		a, _ := newTestApp(t, false)
+		a.now = func() time.Time { return now }
+		t.Setenv("RECADO_PID", strconv.Itoa(deadPID))
+		t.Setenv("RECADO_ADDR", "worker")
+		startSession(t, a, "worker")
+		st, err := store.Open(a.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Append("worker", lateMessage(t, sent), false); err != nil {
+			t.Fatal(err)
+		}
+		decision := decode[stopDecision](t, mustExec(t, a, "", "hook", "fake", "turn-end", "--hold"))
+		if decision.Decision != "block" || decision.Reason != want {
+			t.Errorf("stop decision = %+v, want block with %q", decision, want)
+		}
+	})
 }
