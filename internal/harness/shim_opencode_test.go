@@ -26,6 +26,7 @@ const events = [];
 const failures = [];
 const held = new Map();
 const locations = {};
+const sessionModels = {};
 const logError = console.error;
 console.error = (...args) => { failures.push(args.join(" ")); logError(...args); };
 
@@ -34,7 +35,9 @@ const ctx = {
 		async get({ sessionID }) {
 			if (process.env.SESSION_GET_FAILS === "1" || sessionID === "ses_fail") throw new Error("session " + sessionID + " is gone");
 			if (sessionID === "ses_hang") return new Promise(() => {});
-			return { location: { directory: locations[sessionID] ?? "" } };
+			const session = { location: { directory: locations[sessionID] ?? "" } };
+			if (sessionModels[sessionID]) session.model = sessionModels[sessionID];
+			return session;
 		},
 		async prompt({ sessionID, text, delivery }) {
 			attempts.push({ sessionID, text });
@@ -356,6 +359,38 @@ const cases = {
 		await emit("session.execution.succeeded", "ses_a");
 		result({});
 	},
+	async modelStart() {
+		await emit("session.created", "ses_a", { model: { id: "model-a", providerID: "prov-a", variant: "high" } });
+		result({});
+	},
+	async modelSwitch() {
+		await emit("session.created", "ses_a", { model: { id: "model-a", providerID: "prov-a", variant: "high" } });
+		await emit("session.model.selected", "ses_a", { model: { id: "model-b", providerID: "prov-b", variant: "low" }, previous: { id: "model-a" } });
+		await emit("session.execution.started", "ses_a");
+		await emit("session.execution.succeeded", "ses_a");
+		result({});
+	},
+	async modelTwoSessions() {
+		await emit("session.created", "ses_a", { model: { id: "model-a", providerID: "prov-a" } });
+		await emit("session.created", "ses_b", { model: { id: "model-b", providerID: "prov-b" } });
+		await emit("session.step.started", "ses_a", { model: { id: "model-a-step", providerID: "prov-a", variant: "high" } });
+		await emit("session.execution.started", "ses_a");
+		await emit("session.execution.started", "ses_b");
+		await emit("session.execution.succeeded", "ses_a");
+		await emit("session.execution.succeeded", "ses_b");
+		result({});
+	},
+	async modelFallback() {
+		sessionModels["ses_a"] = { id: "model-get", providerID: "prov-get", variant: "high" };
+		await emit("session.created", "ses_a");
+		result({});
+	},
+	async modelDeleted() {
+		await emit("session.created", "ses_a", { model: { id: "model-a", providerID: "prov-a" } });
+		await emit("session.deleted", "ses_a");
+		await emit("session.created", "ses_a");
+		result({});
+	},
 	async sessionMoved() {
 		if (process.env.SESSION_MODEL) {
 			await recadoAs("ses_a", "hook", "opencode", "session-start", "--model", process.env.SESSION_MODEL);
@@ -623,6 +658,89 @@ func TestOpenCodeSessionMoveUpdatesDirectoryAndKeepsQueue(t *testing.T) {
 	}
 	if prompt, _ := prompts[0].(map[string]any); prompt["text"] != "across the move" {
 		t.Errorf("prompt after move = %v, want the queued message", prompt)
+	}
+}
+
+func TestOpenCodeModelFromSessionStart(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "modelStart",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	if ag := lookupShimAgent(t, state, "ses_a"); ag.Model != "model-a" {
+		t.Errorf("model = %q, want the session's model id alone", ag.Model)
+	}
+}
+
+func TestOpenCodeModelSwitchUpdatesAtNextHook(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "modelSwitch",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	if ag := lookupShimAgent(t, state, "ses_a"); ag.Model != "model-b" {
+		t.Errorf("model after switch = %q, want the selected model", ag.Model)
+	}
+}
+
+func TestOpenCodeTwoSessionsKeepTheirOwnModel(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "modelTwoSessions",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	a, b := lookupShimAgent(t, state, "ses_a"), lookupShimAgent(t, state, "ses_b")
+	if a.Model != "model-a-step" {
+		t.Errorf("session A model = %q, want its stepped model", a.Model)
+	}
+	if b.Model != "model-b" {
+		t.Errorf("session B model = %q, want its own model", b.Model)
+	}
+}
+
+func TestOpenCodeModelFallsBackToSessionGet(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "modelFallback",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	if ag := lookupShimAgent(t, state, "ses_a"); ag.Model != "model-get" {
+		t.Errorf("model from session.get = %q, want the response's model id", ag.Model)
+	}
+}
+
+func TestOpenCodeForgetsDeletedSessionModel(t *testing.T) {
+	requireNode(t)
+	log := filepath.Join(t.TempDir(), "args.log")
+	runShim(t, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO": "modelDeleted",
+		"ARGS_LOG": log,
+	}, 15*time.Second)
+	lines := loggedHookLines(t, log, "opencode", "session-start")
+	if len(lines) != 2 {
+		t.Fatalf("session-start called %d times, want 2: %v", len(lines), lines)
+	}
+	if !strings.Contains(lines[0], "--model model-a") {
+		t.Errorf("first start args = %q, want the session's model", lines[0])
+	}
+	if strings.Contains(lines[1], "--model") {
+		t.Errorf("restarted session args = %q, want no model after the session was deleted", lines[1])
 	}
 }
 
