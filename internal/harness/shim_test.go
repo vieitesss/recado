@@ -143,7 +143,7 @@ func runShimIn(t *testing.T, root, shimName string, shim []byte, runner string, 
 
 const piRunner = dialJS + `
 import { pathToFileURL } from "node:url";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 
@@ -172,7 +172,7 @@ const ctxFor = (session) => ({
 	model: process.env.NO_MODEL === "1" ? undefined : { provider: "fake", id: process.env.MODEL_ID ?? "fake-model" },
 	modelRegistry: { hasConfiguredAuth: () => process.env.NO_AUTH !== "1" },
 });
-const fire = async (event, ctx) => { await handlers[event]({}, ctx); };
+const fire = async (event, ctx, payload = {}) => { if (handlers[event]) await handlers[event](payload, ctx); };
 const result = (value) => console.log("RESULT " + JSON.stringify(value));
 
 const sockPath = process.env.RECADO_STATE_DIR + "/run/pi-" + process.pid + ".sock";
@@ -185,6 +185,24 @@ function recado(...args) {
 	if (run.status !== 0) throw new Error("recado " + args.join(" ") + ": " + run.stderr);
 	return run.stdout;
 }
+// recadoAsync leaves the event loop free, so the shim can accept the push
+// while the sender waits for its answer.
+const recadoAsync = (...args) => new Promise((resolve, reject) => {
+	execFile("recado", args, {
+		encoding: "utf8",
+		env: { ...process.env, RECADO_ADDR: "sender", RECADO_HARNESS: "pi" },
+	}, (err, stdout, stderr) => {
+		if (err) reject(new Error("recado " + args.join(" ") + ": " + stderr));
+		else resolve(stdout);
+	});
+});
+const waitFor = async (condition, what) => {
+	const deadline = Date.now() + 5000;
+	while (!condition()) {
+		if (Date.now() > deadline) throw new Error("timed out waiting for " + what);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+};
 const dialMessage = () => dial(sockPath, frameLine({ id: "ID-1", text: "for Pi" }));
 
 extension(pi);
@@ -315,6 +333,34 @@ switch (scenario) {
 		streaming = false;
 		await fire("session_shutdown", ctx);
 		result({ reply, sends });
+		break;
+	}
+	case "steeredTaken":
+	case "steeredWaiting": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		if (scenario === "steeredTaken") {
+			await fire("message_start", ctx, {
+				message: { role: "user", content: [{ type: "text", text: sends[0].text }] },
+			});
+		}
+		streaming = false;
+		await fire("agent_end", ctx);
+		const status = recado("status", sent.short).trim();
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, short: sent.short, status, sends });
+		break;
+	}
+	case "secondSession": {
+		const ctx = ctxFor("bob");
+		await fire("session_start", ctx);
+		await settle();
+		await fire("session_shutdown", ctx);
+		result({ sends });
 		break;
 	}
 	case "lifecycle": {
@@ -818,6 +864,60 @@ func TestPiExtensionCompletesALifecycleWithTheRealCLI(t *testing.T) {
 	}, 10*time.Second)
 	if errors, _ := got["errors"].([]any); len(errors) != 0 {
 		t.Errorf("the lifecycle left notices: %v", errors)
+	}
+}
+
+// piSteeredSessions runs one busy Pi session that receives a steered message,
+// then a fresh session with the same session id.
+func piSteeredSessions(t *testing.T, scenario string) (map[string]any, map[string]any) {
+	t.Helper()
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	first := runShimIn(t, root, "recado.ts", Extension(), piRunner, map[string]string{
+		"SCENARIO":         scenario,
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 30*time.Second)
+	next := runShimIn(t, root, "recado.ts", Extension(), piRunner, map[string]string{
+		"SCENARIO":         "secondSession",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 10*time.Second)
+	return first, next
+}
+
+func TestPiSteeredMessageTakenIsReadByTurnEnd(t *testing.T) {
+	first, next := piSteeredSessions(t, "steeredTaken")
+	if first["pushed"] != true {
+		t.Fatalf("the busy turn = %v, want the shim to accept the steered push", first)
+	}
+	if sends, _ := first["sends"].([]any); len(sends) != 1 {
+		t.Fatalf("the busy turn received %v, want the steered message once", sends)
+	}
+	if status, _ := first["status"].(string); !strings.HasSuffix(status, " read") {
+		t.Errorf("status at turn end = %q, want read: Pi took the steered message", status)
+	}
+	if sends, _ := next["sends"].([]any); len(sends) != 0 {
+		t.Errorf("the next session received %v, want nothing: the taken message is read", sends)
+	}
+}
+
+func TestPiSteeredMessageNotTakenStaysQueued(t *testing.T) {
+	first, next := piSteeredSessions(t, "steeredWaiting")
+	if first["pushed"] != true {
+		t.Fatalf("the busy turn = %v, want the shim to accept the steered push", first)
+	}
+	if status, _ := first["status"].(string); !strings.HasSuffix(status, " queued") {
+		t.Errorf("status at turn end = %q, want queued: Pi left the message waiting", status)
+	}
+	sends, _ := next["sends"].([]any)
+	if len(sends) != 1 {
+		t.Fatalf("the next session received %v, want the waiting message once", sends)
+	}
+	if msg, _ := sends[0].(map[string]any); !strings.Contains(msg["text"].(string), "for Pi") {
+		t.Errorf("the next session received %v, want the waiting message", msg)
 	}
 }
 
