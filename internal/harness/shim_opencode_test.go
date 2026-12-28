@@ -385,6 +385,11 @@ const cases = {
 		await emit("session.created", "ses_a");
 		result({});
 	},
+	async modelEventWins() {
+		sessionModels["ses_a"] = { id: "model-get", providerID: "prov-get" };
+		await emit("session.created", "ses_a", { model: { id: "model-event", providerID: "prov-event" } });
+		result({});
+	},
 	async modelDeleted() {
 		await emit("session.created", "ses_a", { model: { id: "model-a", providerID: "prov-a" } });
 		await emit("session.deleted", "ses_a");
@@ -722,6 +727,21 @@ func TestOpenCodeModelFallsBackToSessionGet(t *testing.T) {
 	}, 15*time.Second)
 	if ag := lookupShimAgent(t, state, "ses_a"); ag.Model != "model-get" {
 		t.Errorf("model from session.get = %q, want the response's model id", ag.Model)
+	}
+}
+
+func TestOpenCodeEventModelWinsOverSessionGet(t *testing.T) {
+	requireNode(t)
+	root := shimRoot(t)
+	bin, _ := realRecado(t, root)
+	state := filepath.Join(root, "state")
+	runShimIn(t, root, "recado-plugin.js", Plugin(), openCodeRunner, map[string]string{
+		"SCENARIO":         "modelEventWins",
+		"RECADO_STATE_DIR": state,
+		"PATH":             bin + ":/usr/bin:/bin",
+	}, 15*time.Second)
+	if ag := lookupShimAgent(t, state, "ses_a"); ag.Model != "model-event" {
+		t.Errorf("model = %q, want the model the event reported, not session.get's", ag.Model)
 	}
 }
 
