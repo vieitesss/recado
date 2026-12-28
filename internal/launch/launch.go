@@ -45,18 +45,23 @@ else
 fi
 `
 
+const (
+	// subagentSlice is the shared capped slice every Subagent runs in.
+	subagentSlice = "recado-subagents.slice"
+	// subagentScopeArgs are spliced into the script so zsh never splits a variable.
+	subagentScopeArgs = "--user --scope --quiet --collect --slice=" + subagentSlice + " --property=OOMPolicy=continue"
+)
+
 // memoryCapScript runs the Subagent in the shared capped slice, probing before exec because there is no way back.
 var memoryCapScript = `
-subagent_slice=recado-subagents.slice
-subagent_scope_args="--user --scope --quiet --collect --slice=$subagent_slice --property=OOMPolicy=continue"
 subagent_timeout=5
 # Probe before exec: after exec there is no way back to an uncapped start.
 if command -v systemd-run >/dev/null 2>&1 &&
 	command -v systemctl >/dev/null 2>&1 &&
 	command -v timeout >/dev/null 2>&1 &&
-	timeout "$subagent_timeout" systemctl --user set-property --runtime "$subagent_slice" MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1 &&
-	timeout "$subagent_timeout" systemd-run $subagent_scope_args -- /bin/sh -c true >/dev/null 2>&1; then
-	exec systemd-run $subagent_scope_args -- "$@" "$prompt"
+	timeout "$subagent_timeout" systemctl --user set-property --runtime ` + subagentSlice + ` MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1 &&
+	timeout "$subagent_timeout" systemd-run ` + subagentScopeArgs + ` -- /bin/sh -c true >/dev/null 2>&1; then
+	exec systemd-run ` + subagentScopeArgs + ` -- "$@" "$prompt"
 fi
 printf "%s\n" "[subagent] warning: systemd-run or its user manager is unavailable; running without the Subagent memory cap" >&2
 exec "$@" "$prompt"
