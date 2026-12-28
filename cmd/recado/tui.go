@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 
 	"github.com/spf13/cobra"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/agents"
 	"github.com/vieitesss/recado/internal/launch/state"
 	"github.com/vieitesss/recado/internal/tui"
@@ -17,7 +19,7 @@ func (a *app) newTuiCmd() *cobra.Command {
 		Use:   "tui",
 		Short: "Watch the live agents on every machine",
 		Long: `Watch the live agents on this machine and on every configured one, in a
-read-only terminal view.
+terminal view. It changes nothing except what the Rex app shows.
 
 Agents are grouped by machine. Those waiting on the owner come first, with
 Subagents nested under the agent that launched them, marked @MACHINE when
@@ -25,10 +27,11 @@ they run on another one. A Subagent whose launch record is still open stays
 visible as gone once its machine lists it as no longer live, or as unknown
 while its machine hasn't answered. When a machine can't be reached, its
 heading says so and its last known agents stay, dimmed. Machines added while
-the view is open show the next time it starts. Up/down and j/k select, d opens
-the selected agent's detail and esc goes back to the list, r refreshes, and q
-or ctrl+c quits from either; esc on the list quits. The view needs a terminal
-on stdin and stdout.`,
+the view is open show the next time it starts. Up/down and j/k select, Enter
+jumps to the selected agent in the Rex app (the agent shown in detail),
+d opens the selected agent's detail and esc goes back to the list, r
+refreshes, and q or ctrl+c quits from either; esc on the list quits. The view
+needs a terminal on stdin and stdout.`,
 		Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			in, inOK := cmd.InOrStdin().(*os.File)
@@ -40,7 +43,13 @@ on stdin and stdout.`,
 			if err != nil {
 				return err
 			}
-			return tui.Run(in, out, local, records, remotes...)
+			tuiCtx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
+			var running jumpRun
+			err = tui.Run(in, out, local, records, running.track(tuiCtx, a.tuiJump(tuiCtx)), remotes...)
+			cancel()
+			running.stop()
+			return err
 		}),
 	}
 }
@@ -72,6 +81,47 @@ func tuiRecords() ([]tui.LaunchRecord, error) {
 		}
 	}
 	return out, nil
+}
+
+// jumpRun tracks jumps in flight so leaving the TUI can stop them before the
+// command exits.
+type jumpRun struct {
+	mu      sync.Mutex
+	stopped bool
+	wg      sync.WaitGroup
+}
+
+func (r *jumpRun) track(ctx context.Context, jump tui.Jump) tui.Jump {
+	return func(address string) error {
+		r.mu.Lock()
+		if r.stopped {
+			r.mu.Unlock()
+			return ctx.Err()
+		}
+		r.wg.Add(1)
+		r.mu.Unlock()
+		defer r.wg.Done()
+		return jump(address)
+	}
+}
+
+func (r *jumpRun) stop() {
+	r.mu.Lock()
+	r.stopped = true
+	r.mu.Unlock()
+	r.wg.Wait()
+}
+
+// tuiJump runs the same lookup and Rex jump as recado focus for the TUI.
+func (a *app) tuiJump(ctx context.Context) tui.Jump {
+	return func(address string) error {
+		to, err := addr.Parse(address)
+		if err != nil {
+			return err
+		}
+		_, err = a.focusAgent(ctx, to)
+		return err
+	}
 }
 
 // tuiRemotes is every configured Machine, for the view to read through lister.

@@ -141,7 +141,7 @@ func waitUntil(t *testing.T, deadline time.Duration, what string, cond func() bo
 }
 
 func watchModel(local Source, records RecordSource, remotes ...Remote) *Model {
-	m := New(local, records, remotes...)
+	m := New(local, records, nil, remotes...)
 	m.home = "/home/me"
 	return m
 }

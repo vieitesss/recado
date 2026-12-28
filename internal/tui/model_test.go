@@ -18,7 +18,11 @@ func testModel(source Source, remotes ...Remote) *Model {
 }
 
 func testModelWithRecords(source Source, records RecordSource, remotes ...Remote) *Model {
-	m := New(source, records, remotes...)
+	return testModelWithJump(source, records, nil, remotes...)
+}
+
+func testModelWithJump(source Source, records RecordSource, jump Jump, remotes ...Remote) *Model {
+	m := New(source, records, jump, remotes...)
 	m.now = func() time.Time { return testNow }
 	m.home = "/home/me"
 	return m

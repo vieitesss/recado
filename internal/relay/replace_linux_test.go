@@ -2,11 +2,14 @@ package relay
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +21,7 @@ import (
 const (
 	busyThreadsEnv = "RECADO_TEST_BUSY_THREADS"
 	relayHelperEnv = "RECADO_TEST_RELAY_HELPER"
+	relayBeatEnv   = "RECADO_TEST_RELAY_BEAT"
 )
 
 func TestMain(m *testing.M) {
@@ -28,6 +32,24 @@ func TestMain(m *testing.M) {
 		}
 		if err := writeRecord(lock); err != nil {
 			os.Exit(2)
+		}
+		if os.Getenv(busyThreadsEnv) != "" {
+			runtime.GOMAXPROCS(busyThreads + 1)
+			for range busyThreads {
+				go func() {
+					runtime.LockOSThread()
+					for n := 0; ; n++ {
+					}
+				}()
+			}
+		}
+		if beat := os.Getenv(relayBeatEnv); beat != "" {
+			go func() {
+				for n := 0; ; n++ {
+					_ = os.WriteFile(beat, []byte(strconv.Itoa(n)+"\n"), 0o600)
+					time.Sleep(5 * time.Millisecond)
+				}
+			}()
 		}
 		time.Sleep(time.Minute)
 		return
@@ -244,6 +266,78 @@ func TestEnrollThawsAStoppedRelayFromItsRecord(t *testing.T) {
 	}
 }
 
+// A setup killed after it marked the Relay it was freezing can die before every
+// thread of the Relay has stopped. Enroll still has to thaw it.
+func TestEnrollThawsARelayAFreezeLeftStopping(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := base + ".lock"
+	beatPath := filepath.Join(filepath.Dir(base), "beat")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, "relay", "rpi")
+	helper.Env = append(os.Environ(),
+		relayHelperEnv+"="+lockPath,
+		busyThreadsEnv+"=1",
+		relayBeatEnv+"="+beatPath,
+	)
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = helper.Process.Kill()
+		_ = helper.Wait()
+	})
+	pid := helper.Process.Pid
+	var start string
+	if err := waitFor(10*time.Second, func() (bool, error) {
+		recorded, recordedStart := readRecord(lockPath)
+		start = recordedStart
+		_, beatErr := os.ReadFile(beatPath)
+		return recorded == pid && recordedStart != "" && store.ProcessStartID(pid) == recordedStart && isRelay(pid, "rpi", lockPath) && beatErr == nil, nil
+	}); err != nil {
+		t.Fatalf("the helper never became a recorded, running relay: %v", err)
+	}
+	readBeat := func() int {
+		data, err := os.ReadFile(beatPath)
+		if err != nil {
+			return -1
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil {
+			return -1
+		}
+		return n
+	}
+	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	for attempt := range 10 {
+		// What a setup killed while freezing left behind.
+		if err := os.WriteFile(base+".freeze", []byte(strconv.Itoa(pid)+" "+start+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Enroll("rpi", "manager"); err != nil {
+			t.Fatal(err)
+		}
+		beat := readBeat()
+		if err := waitFor(freezeWait, func() (bool, error) {
+			return readBeat() > beat, nil
+		}); err != nil {
+			t.Fatalf("attempt %d: Enroll left the relay stopped", attempt)
+		}
+	}
+}
+
 // A record naming a PID that has since been reused must not let Enroll thaw a
 // process that merely looks like the Relay now.
 func TestEnrollDoesNotThawAReusedPID(t *testing.T) {
@@ -277,6 +371,281 @@ func TestEnrollDoesNotThawAReusedPID(t *testing.T) {
 	}
 	if stopped, err := threadsStopped(pid); err != nil || !stopped {
 		t.Fatalf("Enroll thawed a process whose recorded start no longer matches: stopped=%t, %v", stopped, err)
+	}
+}
+
+// The freeze mark is written before the pause starts, so a setup killed as it
+// pauses still leaves proof of the stop that may be pending.
+func TestFreezeMarkNamesTheRelayWhenThePauseStarts(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	helper := startRelayHelper(t, base+".lock")
+	pid := helper.Process.Pid
+	start := store.ProcessStartID(pid)
+	if start == "" {
+		t.Skip("this system does not identify a process start")
+	}
+	oldFreeze := freezeProcess
+	t.Cleanup(func() { freezeProcess = oldFreeze })
+	atPause := ""
+	freezeProcess = func(pid int) (func(), error) {
+		data, err := os.ReadFile(freezeMarkPath(base))
+		if err != nil {
+			t.Errorf("no freeze mark when the pause starts: %v", err)
+		} else {
+			atPause = string(data)
+		}
+		return freeze(pid)
+	}
+	r := Relay{Delivery: &deliver.Service{Store: st}, StopWait: 10 * time.Second}
+	end, err := r.stop("rpi", base, pid)
+	if err != nil || end != killed {
+		t.Fatalf("stop = %v, %v; want killed", end, err)
+	}
+	if want := fmt.Sprintf("%d %s\n", pid, start); atPause != want {
+		t.Errorf("freeze mark at the pause = %q, want %q", atPause, want)
+	}
+}
+
+func requireNoFreezeMark(t *testing.T, base string) {
+	t.Helper()
+	if _, err := os.Stat(freezeMarkPath(base)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("freeze mark is still there: %v", err)
+	}
+}
+
+// Whatever a replacement comes to, and however a stopped Relay is woken, the
+// freeze mark is gone once the action ends.
+func TestFreezeMarkIsRemovedAfterReplacementAndWaking(t *testing.T) {
+	setup := func(t *testing.T) (*store.Store, string) {
+		t.Helper()
+		st := streamStore(t)
+		base, err := paths(st.Root(), "rpi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return st, base
+	}
+	markAndStop := func(t *testing.T, base string) *exec.Cmd {
+		t.Helper()
+		helper := startRelayHelper(t, base+".lock")
+		pid := helper.Process.Pid
+		start := store.ProcessStartID(pid)
+		if start == "" {
+			t.Skip("this system does not identify a process start")
+		}
+		if err := os.WriteFile(freezeMarkPath(base), []byte(strconv.Itoa(pid)+" "+start+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		if err := waitFor(10*time.Second, func() (bool, error) { return threadsStopped(pid) }); err != nil {
+			t.Fatalf("the helper never stopped: %v", err)
+		}
+		return helper
+	}
+
+	t.Run("finished replacement", func(t *testing.T) {
+		st, base := setup(t)
+		helper := startRelayHelper(t, base+".lock")
+		r := Relay{Delivery: &deliver.Service{Store: st}, StopWait: 10 * time.Second}
+		end, err := r.stop("rpi", base, helper.Process.Pid)
+		if err != nil || end != killed {
+			t.Fatalf("stop = %v, %v; want killed", end, err)
+		}
+		requireNoFreezeMark(t, base)
+	})
+
+	t.Run("replacement that lets the Relay go on", func(t *testing.T) {
+		st, base := setup(t)
+		helper := startRelayHelper(t, base+".lock")
+		oldFreeze := freezeProcess
+		t.Cleanup(func() { freezeProcess = oldFreeze })
+		freezeProcess = func(pid int) (func(), error) {
+			thaw, err := freeze(pid)
+			if err == nil {
+				err = errTimeout
+			}
+			return thaw, err
+		}
+		r := Relay{Delivery: &deliver.Service{Store: st}, StopWait: 10 * time.Second}
+		end, err := r.freezeAndKill("rpi", base, helper.Process.Pid)
+		if err != nil || end != running {
+			t.Fatalf("freezeAndKill = %v, %v; want running", end, err)
+		}
+		pid := helper.Process.Pid
+		if err := waitFor(10*time.Second, func() (bool, error) {
+			stopped, err := threadsStopped(pid)
+			return !stopped, err
+		}); err != nil {
+			t.Fatalf("the Relay did not go on: %v", err)
+		}
+		requireNoFreezeMark(t, base)
+	})
+
+	t.Run("thawRelay", func(t *testing.T) {
+		st, base := setup(t)
+		helper := markAndStop(t, base)
+		pid := helper.Process.Pid
+		r := Relay{Delivery: &deliver.Service{Store: st}}
+		r.thawRelay("rpi", base)
+		if err := waitFor(10*time.Second, func() (bool, error) {
+			stopped, err := threadsStopped(pid)
+			return !stopped, err
+		}); err != nil {
+			t.Fatalf("thawRelay left the Relay stopped: %v", err)
+		}
+		requireNoFreezeMark(t, base)
+	})
+
+	t.Run("thawRelayForEnroll", func(t *testing.T) {
+		st, base := setup(t)
+		helper := markAndStop(t, base)
+		pid := helper.Process.Pid
+		r := Relay{Delivery: &deliver.Service{Store: st}}
+		r.thawRelayForEnroll("rpi", base)
+		if err := waitFor(10*time.Second, func() (bool, error) {
+			stopped, err := threadsStopped(pid)
+			return !stopped, err
+		}); err != nil {
+			t.Fatalf("thawRelayForEnroll left the Relay stopped: %v", err)
+		}
+		requireNoFreezeMark(t, base)
+	})
+}
+
+// A freeze mark that names the Relay's process id but another start time is
+// not this Relay's mark and must not make a send act on it.
+func TestFreezeMarkWithAnotherStartCountsForNothing(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	helper := startRelayHelper(t, base+".lock")
+	pid := helper.Process.Pid
+	start := store.ProcessStartID(pid)
+	if start == "" {
+		t.Skip("this system does not identify a process start")
+	}
+	other := start + "-earlier"
+	if err := os.WriteFile(freezeMarkPath(base), []byte(strconv.Itoa(pid)+" "+other+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if freezeMarked(base, pid, start) {
+		t.Error("a freeze mark with another start counted for this Relay")
+	}
+	checks, _ := countIdentification(t)
+	r := Relay{Delivery: &deliver.Service{Store: st}, Start: func(string) error { return nil }}
+	if err := r.Enroll("rpi", "manager"); err != nil {
+		t.Fatal(err)
+	}
+	if checks() != 0 {
+		t.Errorf("Enroll acted on a freeze mark with another start: identified the Relay %d times", checks())
+	}
+}
+
+// While a send pauses before taking the freeze lock, a setup may finish and
+// record another Relay. The send must act on the record it reads under the
+// lock, not on the one it read before.
+func TestEnrollLooksAgainUnderTheFreezeLock(t *testing.T) {
+	st := streamStore(t)
+	base, err := paths(st.Root(), "rpi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	newStart := store.ProcessStartID(os.Getpid())
+	if newStart == "" {
+		t.Skip("this system does not identify a process start")
+	}
+	unlock, err := lockFreeze(filepath.Dir(base))
+	if err != nil || unlock == nil {
+		t.Fatalf("lockFreeze held = %t, err %v; want held", unlock != nil, err)
+	}
+	released := false
+	release := func() {
+		if !released {
+			unlock()
+			released = true
+		}
+	}
+	t.Cleanup(release)
+	mark := freezeMarkPath(base)
+	if err := syscall.Mkfifo(mark, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	helper := startRelayHelper(t, base+".lock")
+	oldPID := helper.Process.Pid
+	oldStart := store.ProcessStartID(oldPID)
+	if oldStart == "" {
+		t.Skip("this system does not identify a process start")
+	}
+	checks, _ := countIdentification(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Relay{}.thawRelayForEnroll("rpi", base)
+	}()
+	writerCh := make(chan *os.File, 1)
+	writerErr := make(chan error, 1)
+	go func() {
+		f, err := os.OpenFile(mark, os.O_WRONLY, 0)
+		if err != nil {
+			writerErr <- err
+			return
+		}
+		writerCh <- f
+	}()
+	var writer *os.File
+	select {
+	case writer = <-writerCh:
+	case err := <-writerErr:
+		t.Fatal(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the send never reached the freeze mark")
+	}
+	// The send has read the old record and is waiting on the mark. Finish the
+	// setup: stop the old Relay, record a new one and release the freeze lock.
+	if err := helper.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = helper.Wait()
+	if err := os.WriteFile(base+".lock", []byte(strconv.Itoa(os.Getpid())+" "+newStart+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(mark); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if _, err := writer.WriteString(strconv.Itoa(oldPID) + " " + oldStart + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the send did not return")
+	}
+	if checks() != 0 {
+		t.Errorf("the send acted on the record it read before the freeze lock: identified the Relay %d times", checks())
 	}
 }
 
