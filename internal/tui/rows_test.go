@@ -171,7 +171,7 @@ func TestRowsOrderWaitingFirstThenStable(t *testing.T) {
 	list := []agents.Agent{recent, busyZ, middle, busyA, oldest, goneIdle}
 	rows := BuildRows(localGroup(list), testNow, "/home")
 
-	want := []string{"oldest", "middle", "recent", "busy-a", "gone-idle", "busy-z"}
+	want := []string{"oldest", "middle", "recent", "busy-a", "busy-z", "gone-idle"}
 	if len(rows) != len(want) {
 		t.Fatalf("rows = %d, want %d", len(rows), len(want))
 	}

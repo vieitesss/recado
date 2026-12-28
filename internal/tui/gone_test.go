@@ -1,0 +1,483 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/vieitesss/recado/internal/agents"
+	"github.com/vieitesss/recado/internal/machine"
+)
+
+// goneRecord returns an open launch record for name on host with a known
+// directory and the standard launch facts.
+func goneRecord(host, name, dir string) LaunchRecord {
+	rec := launchRecord(host, name, "widget")
+	rec.CWD = dir
+	return rec
+}
+
+// fullGoneAgent is a registered agent that is no longer live.
+func fullGoneAgent(id, dir string) agents.Agent {
+	a := liveAgent(id, dir, "", 2)
+	a.Live = false
+	a.StateTS = ""
+	return a
+}
+
+func TestGoneRowForOpenRecordListedNotLive(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "idle", 1)
+	sub := fullGoneAgent("sub", "/home/me/sub")
+	var asked []bool
+	source := func(withGone bool) ([]agents.Agent, []error, error) {
+		asked = append(asked, withGone)
+		if withGone {
+			return []agents.Agent{manager, sub}, nil, nil
+		}
+		return []agents.Agent{manager}, nil, nil
+	}
+	rec := goneRecord("local", "sub", "/home/me/sub")
+	m := testModelWithRecords(source, func() ([]LaunchRecord, error) { return []LaunchRecord{rec}, nil })
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+
+	if len(asked) != 1 || asked[0] {
+		t.Fatalf("first screen asked for gone agents: %v", asked)
+	}
+	if len(m.rows) != 1 || m.rows[0].ID != "manager" {
+		t.Fatalf("rows after first screen = %+v, want only manager", m.rows)
+	}
+
+	_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	if load == nil {
+		t.Fatal("r did not start a refresh")
+	}
+	_, next := m.Update(load())
+	if len(asked) < 2 || !asked[len(asked)-1] {
+		t.Errorf("refresh with an unmatched open record asked withGone = %v, want true", asked)
+	}
+	finishRecords(t, m, next)
+
+	r := rowByID(t, m.rows, "sub")
+	if r.State != "gone" || r.Age != "-" || r.Waiting || r.Subagent || r.Depth != 1 || r.Dir != "~/sub" {
+		t.Errorf("gone row = %+v, want nested gone row with age - and not waiting", r)
+	}
+	if got := rowByID(t, m.rows, "manager"); !got.Waiting || got.State != "WAITING" {
+		t.Errorf("idle creator of gone Subagent = %+v, want WAITING (not busy)", got)
+	}
+	if got := WaitingCount(m.rows); got != 1 {
+		t.Errorf("WaitingCount = %d, want 1 (only the idle creator)", got)
+	}
+}
+
+func TestUnknownRowUntilMachineAnswers(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "idle", 1)
+	rec := goneRecord("pi", "worker", "/srv/worker")
+	rec.Caller = "recado://local/manager"
+	m := testModelWithRecords(
+		fixedSource([]agents.Agent{manager}, nil),
+		func() ([]LaunchRecord, error) { return []LaunchRecord{rec}, nil },
+		Remote{Machine: "pi", Source: fixedSource(nil, nil)},
+	)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	_, records := m.Update(m.load(0)())
+	finishRecords(t, m, records)
+
+	r := rowByID(t, m.rows, "worker")
+	if r.Address != "recado://pi/worker" || r.State != "unknown" || r.Dir != "/srv/worker" ||
+		r.Harness != "-" || r.Model != "-" || r.Age != "-" || r.Waiting || r.Depth != 1 || r.Group != 0 {
+		t.Errorf("unknown row = %+v, want unknown nested under manager with record directory", r)
+	}
+	if got := rowByID(t, m.rows, "manager"); !got.Waiting || got.State != "WAITING" {
+		t.Errorf("idle creator of unknown Subagent = %+v, want WAITING (not busy)", got)
+	}
+	if got := WaitingCount(m.rows); got != 1 {
+		t.Errorf("WaitingCount = %d, want 1 (only the idle creator)", got)
+	}
+
+	// Once the machine answers, its listing decides.
+	deliver(m, 1, []agents.Agent{}, nil)
+	if hasRow(m.rows, "worker") {
+		t.Errorf("unknown row stayed after the machine answered without it: %+v", m.rows)
+	}
+	live := agentOn("pi", "worker", "/srv/worker", "busy", 1)
+	live.LaunchedBy = "recado://local/manager"
+	deliver(m, 1, []agents.Agent{live}, nil)
+	if r := rowByID(t, m.rows, "worker"); r.State != "busy" || r.Waiting || r.Depth != 1 {
+		t.Errorf("answered row = %+v, want live busy row from the listing", r)
+	}
+}
+
+func TestNoRowForNeverRegisteredUnconfiguredOrClosedGone(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "busy", 1)
+	real := fullGoneAgent("real", "/home/me/real")
+	orphan := fullGoneAgent("orphan", "/home/me/orphan") // gone, no open record
+	records := []LaunchRecord{
+		goneRecord("local", "ghost", "/home/me/ghost"),   // never registered
+		goneRecord("far", "elsewhere", "/srv/elsewhere"), // machine not configured
+		goneRecord("local", "real", "/home/me/real"),
+	}
+	source := func(withGone bool) ([]agents.Agent, []error, error) {
+		if withGone {
+			return []agents.Agent{manager, real, orphan}, nil, nil
+		}
+		return []agents.Agent{manager}, nil, nil
+	}
+	m := testModelWithRecords(source, func() ([]LaunchRecord, error) { return records, nil })
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+
+	_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next := m.Update(load())
+	finishRecords(t, m, next)
+
+	for _, id := range []string{"ghost", "elsewhere", "orphan"} {
+		if hasRow(m.rows, id) {
+			t.Errorf("row %q shown, but it should not be: %+v", id, m.rows)
+		}
+	}
+	if !hasRow(m.rows, "real") {
+		t.Errorf("gone registered agent with an open record is missing: %+v", m.rows)
+	}
+}
+
+func TestGoneCreatorAndTopLevelMark(t *testing.T) {
+	reg := liveAgent("reg", "/w/reg", "busy", 1)
+	caller := liveAgent("caller", "/w/caller", "busy", 1)
+	fromRegistry := fullGoneAgent("from-registry", "/w/fr")
+	fromRegistry.LaunchedBy = "recado://local/reg"
+	fromCaller := fullGoneAgent("from-caller", "/w/fc")
+	fromUpstream := fullGoneAgent("from-upstream", "/w/fu")
+	orphan := fullGoneAgent("orphan-gone", "/w/orphan")
+	records := []LaunchRecord{
+		goneRecord("local", "from-registry", "/w/fr"),
+		goneRecord("local", "from-caller", "/w/fc"),
+		goneRecord("local", "from-upstream", "/w/fu"),
+		goneRecord("local", "orphan-gone", "/w/orphan"),
+	}
+	records[0].Caller = "recado://local/caller" // registry's wins
+	records[1].Caller = "recado://local/caller"
+	records[2].Caller = "recado+upstream://self-id/caller"
+	records[3].Caller = "recado://local/absent"
+
+	m := testModelWithRecords(
+		fixedSource([]agents.Agent{reg, caller}, nil),
+		func() ([]LaunchRecord, error) { return records, nil },
+	)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+	m.Update(loadMsg{machine: 0, list: []agents.Agent{
+		reg, caller, fromRegistry, fromCaller, fromUpstream, orphan,
+	}})
+
+	for id, wantDepth := range map[string]int{
+		"from-registry": 1,
+		"from-caller":   1,
+		"from-upstream": 1,
+	} {
+		r := rowByID(t, m.rows, id)
+		if r.Depth != wantDepth || r.State != "gone" || r.Subagent {
+			t.Errorf("%s = %+v, want nested gone under its creator", id, r)
+		}
+	}
+	// Check the actual parent ordering: creator comes before nested children.
+	indexOf := func(id string) int {
+		for i, r := range m.rows {
+			if r.ID == id {
+				return i
+			}
+		}
+		return -1
+	}
+	if indexOf("reg") > indexOf("from-registry") {
+		t.Errorf("from-registry not nested under reg: %v", rowIDs(m.rows))
+	}
+	if indexOf("caller") > indexOf("from-caller") || indexOf("caller") > indexOf("from-upstream") {
+		t.Errorf("record caller did not nest rows: %v", rowIDs(m.rows))
+	}
+	if r := rowByID(t, m.rows, "orphan-gone"); r.Depth != 0 || !r.Subagent {
+		t.Errorf("orphan gone row = %+v, want top level marked subagent", r)
+	}
+}
+
+func TestUnknownTopLevelBelongsToItsMachine(t *testing.T) {
+	rec := goneRecord("pi", "worker", "/srv/worker")
+	rec.Caller = "recado://local/absent"
+	m := testModelWithRecords(
+		fixedSource([]agents.Agent{liveAgent("manager", "/w/m", "busy", 1)}, nil),
+		func() ([]LaunchRecord, error) { return []LaunchRecord{rec}, nil },
+		Remote{Machine: "pi", Source: fixedSource(nil, nil)},
+	)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	_, records := m.Update(m.load(0)())
+	finishRecords(t, m, records)
+
+	r := rowByID(t, m.rows, "worker")
+	if r.Depth != 0 || !r.Subagent || r.Group != 1 || r.Machine != "" || r.Address != "recado://pi/worker" {
+		t.Errorf("unknown orphan = %+v, want top level of pi marked subagent", r)
+	}
+	if line := RenderRows([]Row{r}, 100)[0]; !strings.HasSuffix(line, "subagent") {
+		t.Errorf("line = %q, want subagent mark", line)
+	}
+}
+
+func TestGoneAndUnknownComeAfterLiveSiblings(t *testing.T) {
+	parent := liveAgent("parent", "/w/parent", "busy", 1)
+	liveZ := liveAgent("live-z", "/w/zzz-b", "busy", 1)
+	liveZ.LaunchedBy = "recado://local/parent"
+	liveA := liveAgent("live-a", "/w/zzz-a", "busy", 1)
+	liveA.LaunchedBy = "recado://local/parent"
+	gone := fullGoneAgent("gone-a", "/w/aaa")
+	gone.State = "gone"
+	gone.LaunchedBy = "recado://local/parent"
+	unknown := fullGoneAgent("unknown-a", "/w/aab")
+	unknown.State = "unknown"
+	unknown.LaunchedBy = "recado://local/parent"
+
+	rows := BuildRows(localGroup([]agents.Agent{parent, gone, unknown, liveZ, liveA}), testNow, "/w")
+	want := []string{"parent", "live-a", "live-z", "gone-a", "unknown-a"}
+	if len(rows) != len(want) {
+		t.Fatalf("rows = %v, want %v", rowIDs(rows), want)
+	}
+	for i, id := range want {
+		if rows[i].ID != id {
+			t.Errorf("rows = %v, want %v", rowIDs(rows), want)
+			break
+		}
+	}
+}
+
+func TestDetailShowsGoneAndUnknownRowsAndTheirLaunchLines(t *testing.T) {
+	t.Run("gone", func(t *testing.T) {
+		manager := liveAgent("manager", "/home/me/work", "busy", 1)
+		sub := fullGoneAgent("sub", "/home/me/sub")
+		sub.Name = "sub-name"
+		sub.Started = ago(45)
+		rec := goneRecord("local", "sub", "/home/me/from-record")
+		rec.Caller = "recado://local/manager"
+		m := testModelWithRecords(
+			fixedSource([]agents.Agent{manager, sub}, nil),
+			func() ([]LaunchRecord, error) { return []LaunchRecord{rec}, nil },
+		)
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		finishRecords(t, m, loadOnce(t, m))
+		// The listing contains a non-live entry only when fetched with gone.
+		m.Update(loadMsg{machine: 0, list: []agents.Agent{manager, sub}})
+		selectRow(t, m, "sub")
+		m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+		content := viewText(m)
+		for _, want := range []string{
+			"Name: sub-name",
+			"Address: recado://local/sub",
+			"Directory: ~/sub",
+			"Started: " + ago(45),
+			"Unread: -",
+			"Last message from: -",
+			"Last message age: -",
+			"Last message text: -",
+			"Stage: review quality",
+			"Item: widget",
+			"Launched by: recado://local/manager",
+			"Report: /repo/.agents/reports/widget.md",
+		} {
+			if !strings.Contains(content, want) {
+				t.Errorf("gone detail missing %q:\n%s", want, content)
+			}
+		}
+	})
+
+	t.Run("unknown", func(t *testing.T) {
+		rec := goneRecord("pi", "worker", "/srv/worker")
+		rec.Caller = "recado://local/manager"
+		rec.Item = "remote-widget"
+		m := testModelWithRecords(
+			fixedSource([]agents.Agent{liveAgent("manager", "/w/m", "busy", 1)}, nil),
+			func() ([]LaunchRecord, error) { return []LaunchRecord{rec}, nil },
+			Remote{Machine: "pi", Source: fixedSource(nil, nil)},
+		)
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		_, records := m.Update(m.load(0)())
+		finishRecords(t, m, records)
+		selectRow(t, m, "worker")
+		m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+		content := viewText(m)
+		for _, want := range []string{
+			"Name: worker",
+			"Address: recado://pi/worker",
+			"Directory: /srv/worker",
+			"Started: -",
+			"Unread: -",
+			"Last message from: -",
+			"Last message age: -",
+			"Last message text: -",
+			"Item: remote-widget",
+			"Launched by: recado://local/manager",
+		} {
+			if !strings.Contains(content, want) {
+				t.Errorf("unknown detail missing %q:\n%s", want, content)
+			}
+		}
+	})
+}
+
+func TestClosingRemovesGoneRowAndOpenDetailSaysNoLongerListed(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "busy", 1)
+	sub := fullGoneAgent("sub", "/home/me/sub")
+	var records []LaunchRecord
+	source := func(withGone bool) ([]agents.Agent, []error, error) {
+		if withGone {
+			return []agents.Agent{manager, sub}, nil, nil
+		}
+		return []agents.Agent{manager}, nil, nil
+	}
+	m := testModelWithRecords(source, func() ([]LaunchRecord, error) { return records, nil })
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+	records = []LaunchRecord{goneRecord("local", "sub", "/home/me/sub")}
+	// The first refresh reloads records; the next one, with the record known,
+	// asks for gone agents.
+	_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next := m.Update(load())
+	finishRecords(t, m, next)
+	_, load = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next = m.Update(load())
+	finishRecords(t, m, next)
+	selectRow(t, m, "sub")
+	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if !m.detail || !strings.Contains(viewText(m), "Item: widget") {
+		t.Fatalf("detail did not open on gone row:\n%s", viewText(m))
+	}
+
+	records = nil
+	_, load = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next = m.Update(load())
+	finishRecords(t, m, next)
+	if hasRow(m.rows, "sub") {
+		t.Errorf("closed Subagent stayed as a row: %+v", m.rows)
+	}
+	if !m.detail {
+		t.Fatal("closing the Subagent closed the detail view")
+	}
+	content := viewText(m)
+	if !strings.Contains(content, "agent no longer listed") || !strings.Contains(content, "recado://local/sub") {
+		t.Errorf("open detail does not say the agent is no longer listed:\n%s", content)
+	}
+}
+
+func TestClosingUnknownRemovesRowAndOpenDetailSaysNoLongerListed(t *testing.T) {
+	var records []LaunchRecord
+	rec := goneRecord("pi", "worker", "/srv/worker")
+	rec.Caller = "recado://local/manager"
+	records = []LaunchRecord{rec}
+	manager := liveAgent("manager", "/w/m", "busy", 1)
+	m := testModelWithRecords(
+		fixedSource([]agents.Agent{manager}, nil),
+		func() ([]LaunchRecord, error) { return records, nil },
+		Remote{Machine: "pi", Source: fixedSource(nil, nil)},
+	)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	_, next := m.Update(m.load(0)())
+	finishRecords(t, m, next)
+	selectRow(t, m, "worker")
+	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if !m.detail || !strings.Contains(viewText(m), "Directory: /srv/worker") {
+		t.Fatalf("detail did not open on unknown row:\n%s", viewText(m))
+	}
+	records = nil
+	_, next = m.Update(m.load(0)())
+	finishRecords(t, m, next)
+	if hasRow(m.rows, "worker") {
+		t.Errorf("closed unknown Subagent stayed as a row: %+v", m.rows)
+	}
+	content := viewText(m)
+	if !strings.Contains(content, "agent no longer listed") || !strings.Contains(content, "recado://pi/worker") {
+		t.Errorf("open detail does not say the unknown agent is no longer listed:\n%s", content)
+	}
+}
+
+func TestRefreshAsksGoneOnlyWhenOpenRecordHasNoLiveAgent(t *testing.T) {
+	live := liveAgent("one", "/w/one", "busy", 1)
+	var asked []bool
+	listed := []agents.Agent{live}
+	source := func(withGone bool) ([]agents.Agent, []error, error) {
+		asked = append(asked, withGone)
+		return listed, nil, nil
+	}
+	records := []LaunchRecord{goneRecord("local", "one", "/w/one")}
+	m := testModelWithRecords(source, func() ([]LaunchRecord, error) { return records, nil })
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+
+	// The record matches the live agent: refresh lists live agents only.
+	_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next := m.Update(load())
+	finishRecords(t, m, next)
+	if len(asked) < 2 || asked[len(asked)-1] {
+		t.Errorf("refresh asked withGone = %v, want false while the record matches a live agent", asked)
+	}
+
+	// Close that agent (it stops being live) while the record stays open:
+	// the first refresh learns the live listing is empty, the next asks for
+	// gone agents.
+	listed = nil
+	_, load = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next = m.Update(load())
+	finishRecords(t, m, next)
+	_, load = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next = m.Update(load())
+	finishRecords(t, m, next)
+	if !asked[len(asked)-1] {
+		t.Errorf("refresh asked withGone = %v, want true once the record has no live agent", asked)
+	}
+	if asked[0] {
+		t.Errorf("first screen asked withGone = true, want false: %v", asked)
+	}
+}
+
+func TestOlderRemoteWorksWithAllAndShowsDashes(t *testing.T) {
+	const script = `case " $* " in *" --all "*) ;; *) echo "missing --all: $*" >&2; exit 2;; esac
+echo '{"agents":[{"id":"old","live":true}]}'`
+	registry := &machine.Registry{Path: t.TempDir() + "/machines.toml", Kinds: map[string]machine.Kind{
+		"ssh": func(string) []string { return []string{"/bin/sh", "-c", script, "sh"} },
+	}}
+	if err := registry.Add("pi", "ssh", "pi"); err != nil {
+		t.Fatal(err)
+	}
+	source := RemoteSource(t.Context(), agents.Lister{Machines: registry}, "pi", "me")
+	list, _, err := source(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != "old" || list[0].Live != true {
+		t.Fatalf("list = %+v, want the older recado's live agent", list)
+	}
+	m := piModel(20)
+	deliver(m, 0, nil, nil)
+	deliver(m, 1, list, nil)
+	r := rowByID(t, m.rows, "old")
+	if r.State != "-" || r.Dir != "-" || r.Harness != "-" || r.Model != "-" || r.Age != "-" {
+		t.Errorf("older payload row = %+v, want dashes for missing fields", r)
+	}
+}
+
+func selectRow(t *testing.T, m *Model, id string) {
+	t.Helper()
+	for i, r := range m.rows {
+		if r.ID == id {
+			m.selected = i
+			m.clamp()
+			return
+		}
+	}
+	t.Fatalf("row %q not found in %v", id, rowIDs(m.rows))
+}
+
+func hasRow(rows []Row, id string) bool {
+	for _, r := range rows {
+		if r.ID == id {
+			return true
+		}
+	}
+	return false
+}

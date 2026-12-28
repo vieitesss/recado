@@ -131,7 +131,7 @@ func TestDetailShowsDashForFieldsOlderRecadoOmits(t *testing.T) {
 
 func TestDetailKeepsRefreshingAndSaysWhenAgentDisappears(t *testing.T) {
 	var current []agents.Agent
-	source := func() ([]agents.Agent, []error, error) { return current, nil, nil }
+	source := func(bool) ([]agents.Agent, []error, error) { return current, nil, nil }
 	m := testModel(source)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
 	current = []agents.Agent{detailAgent(1, &agents.LastMessage{From: "recado://local/boss", Time: ago(1), Text: "one"})}

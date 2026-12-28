@@ -20,10 +20,11 @@ import (
 	"github.com/vieitesss/recado/internal/envelope"
 )
 
-// Source reads one listing for the view.
-type Source func() (list []agents.Agent, damaged []error, err error)
+// Source reads one listing for the view. withGone also lists registered agents
+// whose session has ended.
+type Source func(withGone bool) (list []agents.Agent, damaged []error, err error)
 
-// LaunchRecord is the launch fact the detail view shows for a Subagent.
+// LaunchRecord is the launch fact the rows and detail view show for a Subagent.
 type LaunchRecord struct {
 	Host       string
 	Name       string
@@ -31,6 +32,7 @@ type LaunchRecord struct {
 	Axis       string
 	Item       string
 	Caller     string
+	CWD        string
 	Report     string
 	LaunchTime time.Time
 }
@@ -38,16 +40,16 @@ type LaunchRecord struct {
 // RecordSource reads this Machine's launch records.
 type RecordSource func() ([]LaunchRecord, error)
 
-// Read lists the live local agents without running rex, which the view never
-// shows.
-func Read(lister agents.Lister) ([]agents.Agent, []error, error) {
+// Read lists the local agents, gone ones only when withGone is set, without
+// running rex, which the view never shows.
+func Read(lister agents.Lister, withGone bool) ([]agents.Agent, []error, error) {
 	lister.Rex = func(...string) ([]byte, error) { return nil, errors.New("rex not used by the view") }
-	return lister.List(context.Background(), "", false)
+	return lister.List(context.Background(), "", withGone)
 }
 
 // LocalSource makes a Source that reads the local listing through lister.
 func LocalSource(lister agents.Lister) Source {
-	return func() ([]agents.Agent, []error, error) { return Read(lister) }
+	return func(withGone bool) ([]agents.Agent, []error, error) { return Read(lister, withGone) }
 }
 
 // Remote is another Machine the view reads.
@@ -60,10 +62,10 @@ type Remote struct {
 // remoteTimeout or when ctx ends. selfID is this installation's id, which that
 // Machine knows this one by.
 func RemoteSource(ctx context.Context, lister agents.Lister, machineName, selfID string) Source {
-	return func() ([]agents.Agent, []error, error) {
+	return func(withGone bool) ([]agents.Agent, []error, error) {
 		ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 		defer cancel()
-		list, damaged, err := lister.List(ctx, machineName, false)
+		list, damaged, err := lister.List(ctx, machineName, withGone)
 		if err != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				err = fmt.Errorf("no answer in %s", remoteTimeout)
@@ -138,6 +140,7 @@ type machineView struct {
 	refreshing bool
 	tickGen    uint64
 	agents     []agents.Agent
+	shown      []agents.Agent // agents plus the gone and unknown rows from records
 	damaged    []error
 	records    []LaunchRecord
 	recordsErr error
@@ -226,10 +229,31 @@ func (m *Model) load(machine int) tea.Cmd {
 	v := m.machines[machine]
 	v.refreshing = true
 	source := v.source
+	withGone := m.needsGone(v)
 	return func() tea.Msg {
-		list, damaged, err := source()
+		list, damaged, err := source(withGone)
 		return loadMsg{machine: machine, list: list, damaged: damaged, err: err}
 	}
+}
+
+// needsGone says whether a refresh should ask v's Machine for gone agents too:
+// only when an open record on it has no live agent in its latest listing.
+func (m *Model) needsGone(v *machineView) bool {
+	if len(m.machines) == 0 {
+		return false
+	}
+	live := make(map[string]bool, len(v.agents))
+	for _, a := range v.agents {
+		if a.Live {
+			live[a.Address] = true
+		}
+	}
+	for _, rec := range m.machines[0].records {
+		if recordMachine(rec) == v.name && !live[recordAddress(rec)] {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Model) loadRecords() tea.Cmd {
@@ -320,12 +344,64 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) rebuild() {
 	groups := make([]Group, len(m.machines))
 	for i, v := range m.machines {
-		groups[i] = Group{Machine: v.name, Agents: v.agents, Stale: v.err != nil && !v.local()}
+		v.shown = m.displayAgents(v)
+		groups[i] = Group{Machine: v.name, Agents: v.shown, Stale: v.err != nil && !v.local()}
 	}
 	previous := m.selectedAddress()
 	m.rows = BuildRows(groups, m.now(), m.home)
 	m.restoreSelection(previous)
 	m.clamp()
+}
+
+// displayAgents turns a Machine's latest listing and the open launch records
+// into the agents the view shows for it. A gone agent needs an open record; an
+// unknown one is an open record on a Machine that has not answered since the
+// view opened.
+func (m *Model) displayAgents(v *machineView) []agents.Agent {
+	if !v.loaded {
+		var out []agents.Agent
+		for _, rec := range m.recordsOn(v.name) {
+			out = append(out, agents.Agent{
+				ID:         rec.Name,
+				Address:    recordAddress(rec),
+				Name:       rec.Name,
+				CWD:        rec.CWD,
+				LaunchedBy: subagentCreator("", rec.Caller),
+				State:      "unknown",
+			})
+		}
+		return out
+	}
+	out := make([]agents.Agent, 0, len(v.agents))
+	for _, a := range v.agents {
+		if a.Live {
+			out = append(out, a)
+			continue
+		}
+		rec, ok := m.launchRecordFor(a)
+		if !ok {
+			continue
+		}
+		gone := a
+		gone.State = "gone"
+		gone.StateTS = ""
+		gone.LaunchedBy = subagentCreator(a.LaunchedBy, rec.Caller)
+		out = append(out, gone)
+	}
+	return out
+}
+
+func (m *Model) recordsOn(machine string) []LaunchRecord {
+	if len(m.machines) == 0 {
+		return nil
+	}
+	var out []LaunchRecord
+	for _, rec := range m.machines[0].records {
+		if recordMachine(rec) == machine {
+			out = append(out, rec)
+		}
+	}
+	return out
 }
 
 func (m *Model) selectedAddress() string {
@@ -474,8 +550,11 @@ func (m *Model) body() []bodyLine {
 			continue
 		}
 		text := "  no live agents"
-		if len(v.agents) > 0 {
-			text = "  only Subagents, shown under the agents that launched them"
+		for _, a := range v.agents {
+			if a.Live {
+				text = "  only Subagents, shown under the agents that launched them"
+				break
+			}
 		}
 		lines = append(lines, bodyLine{row: -1, text: text, group: g})
 	}
@@ -512,7 +591,7 @@ func (m *Model) clamp() {
 // detailAgent finds the agent the detail view shows in the latest listing.
 func (m *Model) detailAgent() (agents.Agent, string, bool) {
 	for _, v := range m.machines {
-		for _, a := range v.agents {
+		for _, a := range v.shown {
 			if a.Address == m.detailAddress {
 				return a, v.name, true
 			}
@@ -587,11 +666,58 @@ func (m *Model) launchRecordFor(a agents.Agent) (LaunchRecord, bool) {
 		return LaunchRecord{}, false
 	}
 	for _, rec := range m.machines[0].records {
-		if (addr.Address{Machine: rec.Host, Agent: rec.Name}) == target {
+		host := rec.Host
+		if addr.IsLocalMachine(host) {
+			host = addr.LocalMachine
+		}
+		if (addr.Address{Machine: host, Agent: rec.Name}) == target {
 			return rec, true
 		}
 	}
 	return LaunchRecord{}, false
+}
+
+// recordMachine is the Machine a launch record names, as the view names it.
+func recordMachine(rec LaunchRecord) string {
+	if addr.IsLocalMachine(rec.Host) {
+		return addr.LocalMachine
+	}
+	return rec.Host
+}
+
+// recordAddress is the address of the Subagent a launch record describes.
+func recordAddress(rec LaunchRecord) string {
+	return addr.Address{Machine: recordMachine(rec), Agent: rec.Name}.String()
+}
+
+// subagentCreator picks the creator address a gone or unknown row nests under:
+// the registry's when it has one, the record's caller otherwise.
+func subagentCreator(registry, caller string) string {
+	if registry != "" {
+		return registry
+	}
+	c := callerFromRecord(caller)
+	if c == "" {
+		return unknownCreator
+	}
+	return c
+}
+
+// callerFromRecord translates a launch record's caller as this Machine writes
+// it. Records are kept here, so an upstream caller names an agent on this
+// Machine.
+func callerFromRecord(caller string) string {
+	if caller == "" {
+		return ""
+	}
+	a, err := addr.Parse(caller)
+	if err != nil {
+		return caller
+	}
+	if a.Upstream {
+		return addr.Local(a.Agent).String()
+	}
+	return a.String()
 }
 
 func recordStage(stage, axis string) string {

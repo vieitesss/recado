@@ -139,8 +139,12 @@ func BuildRows(groups []Group, now time.Time, home string) []Row {
 		dirs[i] = displayDir(a.CWD, agentHome)
 		harnesses[i] = displayHarness(a.Harness)
 		models[i] = displayModel(a.Model)
-		times[i], knownTime[i] = stateTime(a)
-		ages[i] = formatAge(now, times[i], knownTime[i])
+		if a.Live {
+			times[i], knownTime[i] = stateTime(a)
+			ages[i] = formatAge(now, times[i], knownTime[i])
+		} else {
+			ages[i] = "-"
+		}
 	}
 
 	busyBelow := make([]int, n)
@@ -173,6 +177,10 @@ func BuildRows(groups []Group, now time.Time, home string) []Row {
 		wi, wj := waiting[i], waiting[j]
 		if wi != wj {
 			return wi
+		}
+		// Gone and unknown rows follow the live ones among their siblings.
+		if list[i].Live != list[j].Live {
+			return list[i].Live
 		}
 		if wi {
 			ki, kj := knownTime[i], knownTime[j]
