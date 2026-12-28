@@ -13,8 +13,6 @@ import (
 	"github.com/vieitesss/recado/internal/agents"
 	"github.com/vieitesss/recado/internal/caller"
 	"github.com/vieitesss/recado/internal/deliver"
-	"github.com/vieitesss/recado/internal/harness"
-	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/relay"
 	"github.com/vieitesss/recado/internal/store"
 )
@@ -239,7 +237,7 @@ func AgentStateChecked(ctx context.Context, name, machine string) (string, bool,
 // OpenReturnRoute enrolls callerAddr as a Sender for machine so the local Relay
 // carries the Subagent's reply back, starting the Relay when none runs.
 func OpenReturnRoute(machine string, callerAddr addr.Address) error {
-	r, err := defaultRelay()
+	r, err := relay.Default()
 	if err != nil {
 		return err
 	}
@@ -255,20 +253,4 @@ func OpenReturnRoute(machine string, callerAddr addr.Address) error {
 		return fmt.Errorf("%w for remote send: %s", deliver.ErrNonLocalSender, callerAddr)
 	}
 	return r.Enroll(machine, callerAddr.Agent)
-}
-
-func defaultRelay() (relay.Relay, error) {
-	root, err := store.DefaultRoot()
-	if err != nil {
-		return relay.Relay{}, err
-	}
-	st, err := store.Open(root)
-	if err != nil {
-		return relay.Relay{}, err
-	}
-	machines, err := machine.Default()
-	if err != nil {
-		return relay.Relay{}, err
-	}
-	return relay.Relay{Delivery: &deliver.Service{Store: st, Harnesses: harness.Default(), Machines: machines}}, nil
 }
