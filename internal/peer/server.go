@@ -156,7 +156,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case deliver.Accepted:
 		writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
 	case deliver.AlreadyHad:
-		from, err := storedSender(s.Service.Store, ans.File, env.ID)
+		from, err := storedSender(ctx, s.Service.Store, ans.File, env.ID)
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -256,21 +256,19 @@ func samePeerSender(from addr.Address, p machine.Peer) bool {
 	return from.Machine == p.Name
 }
 
-func storedSender(st *store.Store, file, id string) (addr.Address, error) {
+func storedSender(ctx context.Context, st *store.Store, file, id string) (addr.Address, error) {
 	if file == "" {
 		return addr.Address{}, fmt.Errorf("stored file for message %s is unknown", id)
 	}
 	agent := filepath.Base(filepath.Dir(file))
-	msgs, err := st.Messages(agent)
+	from, found, err := st.MailboxSenderContext(ctx, agent, id)
 	if err != nil {
 		return addr.Address{}, err
 	}
-	for _, m := range msgs {
-		if m.Envelope.ID == id {
-			return m.Envelope.From, nil
-		}
+	if !found {
+		return addr.Address{}, fmt.Errorf("message %s is not in %s", id, file)
 	}
-	return addr.Address{}, fmt.Errorf("message %s is not in %s", id, file)
+	return from, nil
 }
 
 func syncStored(st *store.Store, file string) error {
