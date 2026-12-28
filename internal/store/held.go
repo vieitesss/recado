@@ -691,6 +691,10 @@ func (s *Store) resolveHeld(peerID, id string, outcome HeldOutcome, reason strin
 	}
 	entryPath := filepath.Join(dir, heldQueueDirName, name)
 	if err := os.Remove(entryPath); err != nil {
+		if active && outcome == HeldDropped {
+			// It stays held, so its command must not hear that it was dropped.
+			_ = os.Remove(filepath.Join(dir, heldResultDir, id))
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			return notified, false, false, nil
 		}
@@ -773,74 +777,52 @@ func (s *Store) GiveUpHeldWait(peerID, id string, w *HeldWaiter) (HeldWaitReport
 	return report, nil
 }
 
-// DropHeldForPeer drops every message in a Peer's held queue under its queue
-// lock and returns the readable messages whose files were removed, so their
-// senders can be told. A message saved concurrently either stays or is among
-// those returned. Waiting commands get a dropped outcome.
-func (s *Store) DropHeldForPeer(peerID string) ([]HeldMessage, error) {
+// DropHeldForPeer drops the messages held for a Peer, oldest first, one at a
+// time: a waiting command gets a dropped outcome, any other sender is told by
+// tell, and only then is the message removed. Killed at any point, a message is
+// still held or its sender has been told. A message saved while it runs stays
+// held. A damaged entry is set aside and kept; err says that some entry could
+// not be dropped.
+func (s *Store) DropHeldForPeer(peerID string, tell func(envelope.Envelope)) (dropped int, err error) {
+	names, err := s.heldNames(peerID)
+	if err != nil {
+		return 0, err
+	}
+	var firstErr error
+	for _, name := range names {
+		m, ok, err := s.readHeld(peerID, name)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if !ok {
+			continue
+		}
+		_, found, err := s.ResolveHeldNotify(peerID, m.Envelope.ID, HeldDropped, "", func() { tell(m.Envelope) })
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if found {
+			dropped++
+		}
+	}
+	return dropped, firstErr
+}
+
+func (s *Store) heldNames(peerID string) ([]string, error) {
 	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 	s.cleanupHeldOutcomesLocked(dir)
-	msgs, err := s.readHeldLocked(peerID, dir)
+	return s.sortedHeldNames(dir)
+}
+
+func (s *Store) readHeld(peerID, name string) (HeldMessage, bool, error) {
+	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
-		return nil, err
+		return HeldMessage{}, false, err
 	}
-	byID := make(map[string]HeldMessage, len(msgs))
-	for _, m := range msgs {
-		byID[m.Envelope.ID] = m
-	}
-	names, err := s.heldEntryNames(dir)
-	if err != nil {
-		return nil, err
-	}
-	var dropped []HeldMessage
-	var firstErr error
-	for _, name := range names {
-		entryPath := filepath.Join(dir, heldQueueDirName, name)
-		_, id, ok := parseHeldEntryName(name)
-		m, valid := byID[id]
-		valid = valid && ok
-		active := false
-		if valid {
-			var stalePath string
-			var staleFile *os.File
-			var werr error
-			active, stalePath, staleFile, werr = waiterActive(dir, id)
-			if staleFile != nil {
-				_ = os.Remove(stalePath)
-				Unlock(staleFile)
-			}
-			if werr != nil {
-				active = false
-			}
-			if active {
-				if err := s.writeHeldResult(dir, id, HeldResult{Outcome: HeldDropped}); err != nil {
-					if firstErr == nil {
-						firstErr = err
-					}
-					continue
-				}
-			}
-		}
-		if err := os.Remove(entryPath); err != nil {
-			if !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-				firstErr = err
-			}
-			if active {
-				_ = os.Remove(filepath.Join(dir, heldResultDir, id))
-			}
-			continue
-		}
-		_ = os.Remove(s.heldAttemptPath(dir, name))
-		if valid {
-			dropped = append(dropped, m)
-		}
-	}
-	_ = os.RemoveAll(filepath.Join(dir, heldAttemptsDir))
-	_ = os.RemoveAll(filepath.Join(dir, heldDamagedDir))
-	_ = s.syncDirs(filepath.Join(dir, heldQueueDirName))
-	return dropped, firstErr
+	defer release()
+	return s.readHeldEntry(peerID, dir, name)
 }

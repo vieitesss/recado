@@ -266,14 +266,16 @@ func TestHeldDropRacingEnqueueKeepsOrDropsEveryMessage(t *testing.T) {
 	for i := range 50 {
 		env := heldTestEnv(t, "racy", 0)
 		start := make(chan struct{})
-		var dropped []HeldMessage
+		var dropped []string
 		var dropErr, enqErr error
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			<-start
-			dropped, dropErr = st.DropHeldForPeer("beta1111")
+			_, dropErr = st.DropHeldForPeer("beta1111", func(env envelope.Envelope) {
+				dropped = append(dropped, env.ID)
+			})
 		}()
 		go func() {
 			defer wg.Done()
@@ -290,8 +292,8 @@ func TestHeldDropRacingEnqueueKeepsOrDropsEveryMessage(t *testing.T) {
 			t.Fatal(err)
 		}
 		inDropped := false
-		for _, m := range dropped {
-			if m.Envelope.ID == env.ID {
+		for _, id := range dropped {
+			if id == env.ID {
 				inDropped = true
 			}
 		}

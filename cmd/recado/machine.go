@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/spf13/cobra"
+	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/machine"
 	"github.com/vieitesss/recado/internal/relay"
 )
@@ -71,11 +72,21 @@ func (a *app) newMachineCmd() *cobra.Command {
 				return err
 			}
 			peer, peerErr := r.LookupPeer(args[0])
+			// Held messages go first: a rm that is killed or fails leaves the
+			// machine there to run it again.
+			if peerErr == nil {
+				if err := a.dropHeldForPeer(cmd, args[0], peer); err != nil {
+					return fmt.Errorf("the %s machine was not removed, as not all its held messages could be dropped: %w; run recado machine rm %s again", args[0], err, args[0])
+				}
+			}
 			if err := r.Remove(args[0]); err != nil {
 				return err
 			}
+			// Sends that ran meanwhile may have held more.
 			if peerErr == nil {
-				a.dropHeldForPeer(cmd, args[0], peer)
+				if err := a.dropHeldForPeer(cmd, args[0], peer); err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s machine was removed, but its held messages could not be dropped: %v\n", args[0], err)
+				}
 			}
 			// The machine is removed whatever becomes of its relay state.
 			rl, err := a.relay()
@@ -139,32 +150,23 @@ func (a *app) newMachineCmd() *cobra.Command {
 	return cmd
 }
 
-func (a *app) dropHeldForPeer(cmd *cobra.Command, name string, p machine.Peer) {
-	st, err := a.storeForLookup()
-	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s machine was removed, but its held messages could not be read: %v\n", name, err)
-		return
-	}
-	st.Warn = cmd.ErrOrStderr()
-	msgs, err := st.DropHeldForPeer(p.ID)
-	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s machine was removed, but its held messages could not be dropped: %v\n", name, err)
-	}
-	if len(msgs) == 0 {
-		return
-	}
-	word := "messages"
-	if len(msgs) == 1 {
-		word = "message"
-	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "dropped %d held %s for machine %q\n", len(msgs), word, name)
+// dropHeldForPeer drops the messages held for a Peer and tells their senders.
+func (a *app) dropHeldForPeer(cmd *cobra.Command, name string, p machine.Peer) error {
 	svc, err := a.service()
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s machine was removed, but its senders could not be told: %v\n", name, err)
-		return
+		return err
 	}
+	svc.Store.Warn = cmd.ErrOrStderr()
 	reason := fmt.Sprintf("machine %q was removed", name)
-	for _, m := range msgs {
-		svc.NotifyUndeliverable(m.Envelope, name, reason)
+	dropped, err := svc.Store.DropHeldForPeer(p.ID, func(env envelope.Envelope) {
+		svc.NotifyUndeliverable(env, name, reason)
+	})
+	if dropped > 0 {
+		word := "messages"
+		if dropped == 1 {
+			word = "message"
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "dropped %d held %s for machine %q\n", dropped, word, name)
 	}
+	return err
 }

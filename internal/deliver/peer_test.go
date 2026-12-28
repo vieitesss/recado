@@ -473,7 +473,7 @@ func TestPeerWaitingSenderReportsDroppedQueueAsError(t *testing.T) {
 		done <- err
 	}()
 	waitForHeld(t, f, "beta1111", 1)
-	if _, err := f.st.DropHeldForPeer("beta1111"); err != nil {
+	if _, err := f.st.DropHeldForPeer("beta1111", func(envelope.Envelope) {}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -490,7 +490,7 @@ func TestPeerDrainFaultAfterQueueDroppedReportsDropped(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
 	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
-		if _, err := f.st.DropHeldForPeer("beta1111"); err != nil {
+		if _, err := f.st.DropHeldForPeer("beta1111", func(envelope.Envelope) {}); err != nil {
 			t.Fatal(err)
 		}
 		return PeerResult{Outcome: PeerNotSent, Err: errors.New("unreachable")}
