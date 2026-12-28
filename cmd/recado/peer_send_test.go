@@ -359,6 +359,44 @@ func startDroppingPeer(t *testing.T, node *listenerNode, drops int) *droppingPee
 	return dp
 }
 
+func start503Peer(t *testing.T, node *listenerNode) *droppingPeerServer {
+	t.Helper()
+	st, err := store.Open(node.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &deliver.Service{
+		Store:     st,
+		Harnesses: harness.Set{&harness.Fake{Dir: t.TempDir()}},
+		Machines:  node.reg,
+		SendPeer:  peer.Sender(node.reg),
+	}
+	real := &peer.Server{Service: service, Machines: node.reg, Key: node.key}
+	dp := &droppingPeerServer{}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dp.attempts.Add(1)
+		real.ServeHTTP(&swallowedResponseWriter{header: make(http.Header)}, r)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsLn := tls.NewListener(ln, real.TLSConfig())
+	srv := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(tlsLn)
+	}()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		<-done
+	})
+	dp.addr = ln.Addr().String()
+	return dp
+}
+
 func pointPeerAt(t *testing.T, node *listenerNode, name, address string) {
 	t.Helper()
 	p, err := node.reg.LookupPeer(name)
@@ -369,6 +407,36 @@ func pointPeerAt(t *testing.T, node *listenerNode, name, address string) {
 	if err := node.reg.SetPeer(p); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestPeerSend503AfterStoreRetriesAndCannotTell(t *testing.T) {
+	alpha := newListenerNode(t, "alpha", "alpha1111", listenerLoopbackAddr(t))
+	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
+	alpha.pin(beta)
+	beta.pin(alpha)
+	bedA := newListenerBed(t, alpha)
+	bedB := newListenerBed(t, beta)
+	bedB.register("worker", os.Getpid())
+	srv := start503Peer(t, beta)
+	pointPeerAt(t, alpha, "beta", srv.addr)
+
+	out, err := runPeerCLI(t, bedA, "asker", "", "send", "recado://beta/worker", "hello")
+	if err == nil {
+		t.Fatalf("send after 503 succeeded: %s", out)
+	}
+	msgs := storedMessages(t, bedB, "worker")
+	if len(msgs) != 1 {
+		t.Fatalf("beta worker mailbox = %+v, want one message", msgs)
+	}
+	if got := srv.attempts.Load(); got != 2 {
+		t.Errorf("attempts = %d, want 2", got)
+	}
+	for _, want := range []string{"cannot tell whether", `machine "beta"`, "stored", msgs[0].Envelope.ID} {
+		if !strings.Contains(out, want) {
+			t.Errorf("error output %q, want %q", out, want)
+		}
+	}
+	assertNoRelayFor(t, alpha)
 }
 
 func TestPeerSendLostAnswerRetriesOnceAndStoresOnce(t *testing.T) {

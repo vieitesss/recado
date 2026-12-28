@@ -2,7 +2,11 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -19,6 +23,74 @@ func (w *swallowedResponse) Header() http.Header         { return w.header }
 func (w *swallowedResponse) WriteHeader(int)             {}
 func (w *swallowedResponse) Write(p []byte) (int, error) { return len(p), nil }
 func (w *swallowedResponse) Flush()                      {}
+
+func TestSendTreats503AfterStoreAsUncertain(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failAll   bool
+		want      Outcome
+		ambiguous bool
+	}{
+		{name: "503 once then acked", want: Stored},
+		{name: "503 twice", failAll: true, want: TryAgain, ambiguous: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alpha, beta := newPair(t)
+			registerAgent(t, beta, "recv-1", "worker")
+			dir := filepath.Dir(beta.st.MailboxPath("recv-1"))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "receipts.jsonl"), []byte("{bad\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var inboxSyncs atomic.Int32
+			beta.st.Fsync = func(f *os.File) error {
+				if filepath.Base(f.Name()) != "inbox.jsonl" {
+					return nil
+				}
+				n := inboxSyncs.Add(1)
+				if n > 1 && (tc.failAll || n == 2) {
+					return errors.New("sync failed")
+				}
+				return nil
+			}
+			service := &deliver.Service{
+				Store:     beta.st,
+				Harnesses: harness.Set{&harness.Fake{Dir: t.TempDir()}},
+				Machines:  beta.reg,
+			}
+			real := &Server{Service: service, Machines: beta.reg, Key: beta.key}
+			var attempts atomic.Int32
+			fake := newFakeServer(t, beta.key, func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				real.ServeHTTP(w, r)
+			})
+			p := machine.Peer{Name: "beta", ID: beta.id, Address: fake.addr, Key: beta.key.Fingerprint()}
+			env := newEnvelope(t, "sender", "recv-1", "stored then 503")
+			res := alpha.client().Send(context.Background(), p, env)
+			if res.Outcome != tc.want {
+				t.Fatalf("Send = %+v, want outcome %v", res, tc.want)
+			}
+			if res.Ambiguous != tc.ambiguous {
+				t.Errorf("Send Ambiguous = %t, want %t", res.Ambiguous, tc.ambiguous)
+			}
+			if tc.want == TryAgain && res.Err == nil {
+				t.Error("Send error = nil, want the cause")
+			}
+			if got := attempts.Load(); got != 2 {
+				t.Errorf("attempts = %d, want 2", got)
+			}
+			data, err := os.ReadFile(beta.st.MailboxPath("recv-1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(data), env.ID); got != 1 {
+				t.Fatalf("inbox holds message %s %d times, want once: %s", env.ID, got, data)
+			}
+		})
+	}
+}
 
 func TestSendRetriesOnceWhenAnswerIsLost(t *testing.T) {
 	for _, tc := range []struct {
