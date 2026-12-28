@@ -76,6 +76,7 @@ export default function (pi: ExtensionAPI) {
 	let openPrompts = 0;
 	const queued: waiting[] = [];
 	const submitted = new Map<string, submittedMessage>();
+	const pendingRead = new Set<string>();
 
 	// recado sends a message again when it gives up on the acknowledgement, in
 	// another push or in a hook's pending list. A repeat joins the copy still
@@ -162,6 +163,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		openPrompts = 0;
+		pendingRead.clear();
 		process.env.RECADO_ADDR = agentID(ctx);
 		process.env.RECADO_HARNESS = "pi";
 		const dir = path.join(stateDir(), "run");
@@ -227,12 +229,21 @@ export default function (pi: ExtensionAPI) {
 		} finally {
 			running = false;
 			openPrompts = 0;
+			pendingRead.clear();
 		}
 	});
 	pi.on("message_start", (event) => {
 		const id = tookMessage(event.message);
 		if (!id) return;
-		return reportRead(id);
+		pendingRead.add(id);
+	});
+	pi.on("message_end", async (event) => {
+		const message = event.message as { role?: string; stopReason?: string } | undefined;
+		if (message?.role !== "assistant") return;
+		const ids = [...pendingRead];
+		pendingRead.clear();
+		if (message.stopReason === "aborted" || message.stopReason === "error") return;
+		await Promise.all(ids.map(reportRead));
 	});
 	pi.on("ui_prompt_start", (_event, ctx) => {
 		if (!running) return;
@@ -248,6 +259,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", () => {
 		openPrompts = 0;
+		pendingRead.clear();
 		if (launcherAddr === undefined) delete process.env.RECADO_ADDR;
 		else process.env.RECADO_ADDR = launcherAddr;
 		if (startHarness === undefined) delete process.env.RECADO_HARNESS;

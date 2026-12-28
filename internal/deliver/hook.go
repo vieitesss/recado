@@ -135,6 +135,11 @@ func (s *Service) messageRead(agent store.Agent, msgID string) error {
 	if msgID == "" {
 		return nil
 	}
+	release, err := s.Store.LockDelivery(agent.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, err := s.Store.Lookup(agent.ID); err != nil {
 		if isMissingOrDamaged(err) {
 			return nil
