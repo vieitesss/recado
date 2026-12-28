@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -417,22 +418,305 @@ func TestRefreshAsksGoneOnlyWhenOpenRecordHasNoLiveAgent(t *testing.T) {
 		t.Errorf("refresh asked withGone = %v, want false while the record matches a live agent", asked)
 	}
 
-	// Close that agent (it stops being live) while the record stays open:
-	// the first refresh learns the live listing is empty, the next asks for
-	// gone agents.
+	// The live agent ends while the record stays open: the live-only refresh
+	// asks at once for gone agents instead of waiting for the next refresh.
 	listed = nil
 	_, load = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	_, next = m.Update(load())
-	finishRecords(t, m, next)
-	_, load = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	_, next = m.Update(load())
-	finishRecords(t, m, next)
-	if !asked[len(asked)-1] {
-		t.Errorf("refresh asked withGone = %v, want true once the record has no live agent", asked)
+	runCommands(t, m, next)
+	if len(asked) < 4 || asked[2] || !asked[3] {
+		t.Errorf("after the live agent ended asked withGone = %v, want false then true at once", asked)
 	}
 	if asked[0] {
 		t.Errorf("first screen asked withGone = true, want false: %v", asked)
 	}
+}
+
+func TestEndingLiveSubagentKeepsSelectedRowUntilGoneAnswer(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "idle", 1)
+	sub := liveAgent("sub", "/home/me/sub", "busy", 1)
+	sub.LaunchedBy = "recado://local/manager"
+	gone := fullGoneAgent("sub", "/home/me/sub")
+	gone.LaunchedBy = "recado://local/manager"
+	rec := goneRecord("local", "sub", "/home/me/sub")
+	rec.Caller = "recado://local/manager"
+	records := []LaunchRecord{rec}
+	current := []agents.Agent{manager, sub}
+	var asked []bool
+	source := func(withGone bool) ([]agents.Agent, []error, error) {
+		asked = append(asked, withGone)
+		if withGone {
+			return []agents.Agent{manager, gone}, nil, nil
+		}
+		return current, nil, nil
+	}
+	m := testModelWithRecords(source, func() ([]LaunchRecord, error) { return records, nil })
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+	selectRow(t, m, "sub")
+
+	current = []agents.Agent{manager}
+	_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next := m.Update(load())
+
+	if r := rowByID(t, m.rows, "sub"); r.State != "busy" || r.Dir != "~/sub" {
+		t.Errorf("row while the gone answer is pending = %+v, want it as it was (busy, ~/sub)", r)
+	}
+	if m.rows[m.selected].ID != "sub" {
+		t.Errorf("selection = %q, want sub kept while the gone answer is pending", m.rows[m.selected].ID)
+	}
+	if !m.machines[0].refreshing {
+		t.Error("model did not ask the machine at once for gone agents")
+	}
+	if _, extra := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"}); extra != nil {
+		t.Error("r started another read while the gone read was in flight")
+	}
+	if _, extra := m.Update(tickMsg{machine: 0, gen: m.machines[0].tickGen}); extra != nil {
+		t.Error("a tick started another read while the gone read was in flight")
+	}
+
+	runCommands(t, m, next)
+	if r := rowByID(t, m.rows, "sub"); r.State != "gone" || r.Age != "-" {
+		t.Errorf("row after the gone answer = %+v, want gone with age -", r)
+	}
+	if m.rows[m.selected].ID != "sub" {
+		t.Errorf("selection = %q, want sub kept through the whole change", m.rows[m.selected].ID)
+	}
+	if len(asked) < 3 || asked[1] || !asked[2] {
+		t.Errorf("asked withGone = %v, want initial false, death false, then true at once", asked)
+	}
+}
+
+func TestEndingLiveSubagentKeepsOpenDetail(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "idle", 1)
+	sub := liveAgent("sub", "/home/me/sub", "busy", 1)
+	sub.Name = "sub-name"
+	sub.LaunchedBy = "recado://local/manager"
+	gone := fullGoneAgent("sub", "/home/me/sub")
+	gone.Name = "sub-name"
+	gone.LaunchedBy = "recado://local/manager"
+	rec := goneRecord("local", "sub", "/home/me/sub")
+	rec.Caller = "recado://local/manager"
+	records := []LaunchRecord{rec}
+	current := []agents.Agent{manager, sub}
+	source := func(withGone bool) ([]agents.Agent, []error, error) {
+		if withGone {
+			return []agents.Agent{manager, gone}, nil, nil
+		}
+		return current, nil, nil
+	}
+	m := testModelWithRecords(source, func() ([]LaunchRecord, error) { return records, nil })
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+	selectRow(t, m, "sub")
+	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if !m.detail {
+		t.Fatal("d did not open detail")
+	}
+
+	current = []agents.Agent{manager}
+	_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next := m.Update(load())
+	content := viewText(m)
+	if !m.detail || m.detailAddress != "recado://local/sub" {
+		t.Errorf("detail = %v on %q, want it kept on sub while the gone answer is pending", m.detail, m.detailAddress)
+	}
+	if strings.Contains(content, "agent no longer listed") || !strings.Contains(content, "Name: sub-name") {
+		t.Errorf("detail while the gone answer is pending lost its agent:\n%s", content)
+	}
+
+	runCommands(t, m, next)
+	content = viewText(m)
+	if !m.detail || m.detailAddress != "recado://local/sub" {
+		t.Errorf("detail = %v on %q, want it kept on the gone agent", m.detail, m.detailAddress)
+	}
+	if strings.Contains(content, "agent no longer listed") || !strings.Contains(content, "Name: sub-name") || !strings.Contains(content, "Stage: review quality") {
+		t.Errorf("detail after the gone answer lost its agent:\n%s", content)
+	}
+	if r := rowByID(t, m.rows, "sub"); r.State != "gone" {
+		t.Errorf("row = %+v, want gone", r)
+	}
+}
+
+func TestEndingLiveSubagentOnAnotherMachineKeepsRow(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "busy", 1)
+	worker := agentOn("pi", "worker", "/srv/worker", "busy", 1)
+	worker.LaunchedBy = "recado://local/manager"
+	gone := worker
+	gone.Live = false
+	gone.StateTS = ""
+	rec := goneRecord("pi", "worker", "/srv/worker")
+	rec.Caller = "recado://local/manager"
+	records := []LaunchRecord{rec}
+	remoteList := []agents.Agent{worker}
+	var asked []bool
+	remote := func(withGone bool) ([]agents.Agent, []error, error) {
+		asked = append(asked, withGone)
+		if withGone {
+			return []agents.Agent{gone}, nil, nil
+		}
+		return remoteList, nil, nil
+	}
+	m := testModelWithRecords(
+		func(bool) ([]agents.Agent, []error, error) { return []agents.Agent{manager}, nil, nil },
+		func() ([]LaunchRecord, error) { return records, nil },
+		Remote{Machine: "pi", Source: remote},
+	)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	_, recordsCmd := m.Update(m.load(0)())
+	finishRecords(t, m, recordsCmd)
+	deliver(m, 1, []agents.Agent{worker}, nil)
+	selectRow(t, m, "worker")
+
+	remoteList = nil
+	_, load := m.Update(tickMsg{machine: 1, gen: m.machines[1].tickGen})
+	if load == nil {
+		t.Fatal("remote timer did not start a refresh")
+	}
+	_, next := m.Update(load())
+	if r := rowByID(t, m.rows, "worker"); r.State != "busy" || r.Group != 1 || r.Depth != 1 {
+		t.Errorf("remote row while the gone answer is pending = %+v, want it as it was under manager", r)
+	}
+	if m.rows[m.selected].ID != "worker" {
+		t.Errorf("selection = %q, want worker kept while the gone answer is pending", m.rows[m.selected].ID)
+	}
+	if !m.machines[1].refreshing {
+		t.Error("view did not ask the other machine at once for gone agents")
+	}
+
+	runCommands(t, m, next)
+	if r := rowByID(t, m.rows, "worker"); r.State != "gone" || r.Group != 1 || r.Depth != 1 || r.Age != "-" {
+		t.Errorf("remote row after the gone answer = %+v, want gone under manager on pi", r)
+	}
+	if m.rows[m.selected].ID != "worker" {
+		t.Errorf("selection = %q, want worker kept on the gone row", m.rows[m.selected].ID)
+	}
+	if len(asked) < 2 || asked[0] || !asked[1] {
+		t.Errorf("remote asked withGone = %v, want false then true at once", asked)
+	}
+}
+
+func TestSecondListingFailsThenWorks(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "busy", 1)
+	sub := liveAgent("sub", "/home/me/sub", "busy", 1)
+	sub.LaunchedBy = "recado://local/manager"
+	gone := fullGoneAgent("sub", "/home/me/sub")
+	gone.LaunchedBy = "recado://local/manager"
+	rec := goneRecord("local", "sub", "/home/me/sub")
+	rec.Caller = "recado://local/manager"
+	records := []LaunchRecord{rec}
+	current := []agents.Agent{manager, sub}
+	failGone := false
+	var asked []bool
+	source := func(withGone bool) ([]agents.Agent, []error, error) {
+		asked = append(asked, withGone)
+		if withGone {
+			if failGone {
+				return nil, nil, errors.New("machine did not answer")
+			}
+			return []agents.Agent{manager, gone}, nil, nil
+		}
+		return current, nil, nil
+	}
+	m := testModelWithRecords(source, func() ([]LaunchRecord, error) { return records, nil })
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+	selectRow(t, m, "sub")
+
+	current = []agents.Agent{manager}
+	_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next := m.Update(load())
+	if r := rowByID(t, m.rows, "sub"); r.State != "busy" {
+		t.Errorf("row while the gone answer is pending = %+v, want busy", r)
+	}
+	failGone = true
+	runCommands(t, m, next)
+	if r := rowByID(t, m.rows, "sub"); r.State != "busy" || m.rows[m.selected].ID != "sub" {
+		t.Errorf("row after the failed gone answer = %+v, selection %q, want the row and selection kept", r, m.rows[m.selected].ID)
+	}
+	if m.machines[0].err == nil || m.machines[0].refreshing {
+		t.Errorf("after failed read: err=%v refreshing=%v, want error and read finished", m.machines[0].err, m.machines[0].refreshing)
+	}
+
+	failGone = false
+	_, load = m.Update(tickMsg{machine: 0, gen: m.machines[0].tickGen})
+	if load == nil {
+		t.Fatal("refresh after the failed read did not start")
+	}
+	_, _ = m.Update(load())
+	if m.machines[0].err != nil {
+		t.Error("successful read left the machine error set")
+	}
+	if r := rowByID(t, m.rows, "sub"); r.State != "gone" || m.rows[m.selected].ID != "sub" {
+		t.Errorf("row after the working gone answer = %+v, selection %q, want gone and still selected", r, m.rows[m.selected].ID)
+	}
+	if !asked[len(asked)-1] {
+		t.Errorf("retry asked withGone = %v, want true", asked)
+	}
+}
+
+func TestRecordRemovedAsLiveSubagentEndsRemovesRow(t *testing.T) {
+	manager := liveAgent("manager", "/home/me/work", "busy", 1)
+	sub := liveAgent("sub", "/home/me/sub", "busy", 1)
+	sub.LaunchedBy = "recado://local/manager"
+	gone := fullGoneAgent("sub", "/home/me/sub")
+	gone.LaunchedBy = "recado://local/manager"
+	rec := goneRecord("local", "sub", "/home/me/sub")
+	rec.Caller = "recado://local/manager"
+	records := []LaunchRecord{rec}
+	current := []agents.Agent{manager, sub}
+	source := func(withGone bool) ([]agents.Agent, []error, error) {
+		if withGone {
+			return []agents.Agent{manager, gone}, nil, nil
+		}
+		return current, nil, nil
+	}
+	m := testModelWithRecords(source, func() ([]LaunchRecord, error) {
+		out := records
+		return out, nil
+	})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	finishRecords(t, m, loadOnce(t, m))
+	selectRow(t, m, "sub")
+	m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+
+	current = []agents.Agent{manager}
+	records = nil
+	_, load := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	_, next := m.Update(load())
+	if !hasRow(m.rows, "sub") {
+		t.Fatalf("row vanished before the gone answer: %+v", m.rows)
+	}
+	runCommands(t, m, next)
+	if hasRow(m.rows, "sub") {
+		t.Errorf("row stayed after its record was removed: %+v", m.rows)
+	}
+	if !m.detail || !strings.Contains(viewText(m), "agent no longer listed") {
+		t.Errorf("open detail does not say the agent is no longer listed after its record was removed:\n%s", viewText(m))
+	}
+}
+
+func runCommands(t *testing.T, m *Model, cmd tea.Cmd) []tea.Cmd {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("no command to run")
+	}
+	msg := cmd()
+	var msgs []tea.Msg
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			msgs = append(msgs, c())
+		}
+	} else {
+		msgs = append(msgs, msg)
+	}
+	var next []tea.Cmd
+	for _, msg := range msgs {
+		if _, n := m.Update(msg); n != nil {
+			next = append(next, n)
+		}
+	}
+	return next
 }
 
 func TestOlderRemoteWorksWithAllAndShowsDashes(t *testing.T) {
