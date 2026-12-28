@@ -188,7 +188,7 @@ func normalizeListen(s string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid listen address %q: want %s", s, want)
 	}
-	if ip.Unmap().IsUnspecified() {
+	if ip.WithZone("").Unmap().IsUnspecified() {
 		return "", fmt.Errorf("invalid listen address %q: wildcard address is not allowed", s)
 	}
 	return net.JoinHostPort(ip.String(), port), nil
@@ -246,9 +246,6 @@ func (r *Registry) LookupPeerByID(id string) (Peer, error) {
 }
 
 func checkPeerConflicts(c contents, p Peer, replacing bool) error {
-	if p.Name == p.ID {
-		return fmt.Errorf("peer name %q equals its id", p.Name)
-	}
 	if c.selfID != "" {
 		if p.Name == c.selfID {
 			return fmt.Errorf("peer name %q is this machine's [self] id", p.Name)
@@ -258,7 +255,7 @@ func checkPeerConflicts(c contents, p Peer, replacing bool) error {
 		}
 	}
 	for _, m := range c.machines {
-		if m.Name == p.ID {
+		if m.Name == p.ID && m.Name != p.Name {
 			return fmt.Errorf("peer id %q equals the machine name %q", p.ID, m.Name)
 		}
 	}

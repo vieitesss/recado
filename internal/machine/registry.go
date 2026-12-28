@@ -136,7 +136,6 @@ func (r *Registry) read() (contents, error) {
 		return contents{}, err
 	}
 	var machines []Machine
-	var machineLines []int
 	var peers []Peer
 	var peerLines []int
 	var selfID, listen string
@@ -207,7 +206,6 @@ func (r *Registry) read() (contents, error) {
 				}
 				seen[name] = true
 				machines = append(machines, Machine{Name: name})
-				machineLines = append(machineLines, line)
 			} else {
 				if seenPeers[name] {
 					return fail(fmt.Errorf("duplicate peer %q", name))
@@ -332,18 +330,12 @@ func (r *Registry) read() (contents, error) {
 		return fail(err)
 	}
 	names := map[string]string{}
-	for i, m := range machines {
-		if selfID != "" && m.Name == selfID {
-			return failAt(machineLines[i], fmt.Errorf("machine name %q is this machine's [self] id", m.Name))
-		}
+	for _, m := range machines {
 		names[m.Name] = "machine"
 	}
 	for i, p := range peers {
 		if selfID != "" && p.Name == selfID {
 			return failAt(peerLines[i], fmt.Errorf("peer name %q is this machine's [self] id", p.Name))
-		}
-		if p.Name == p.ID {
-			return failAt(peerLines[i], fmt.Errorf("peer name %q equals its id", p.Name))
 		}
 		if selfID != "" && p.ID == selfID {
 			return failAt(peerLines[i], fmt.Errorf("peer id %q is this machine's [self] id", p.ID))
@@ -358,10 +350,10 @@ func (r *Registry) read() (contents, error) {
 		peerIDs[p.ID] = p.Name
 	}
 	for i, p := range peers {
-		if source, ok := names[p.ID]; ok {
+		if source, ok := names[p.ID]; ok && p.ID != p.Name {
 			return failAt(peerLines[i], fmt.Errorf("peer id %q equals a %s name %q", p.ID, source, p.ID))
 		}
-		if other, ok := peerIDs[p.Name]; ok {
+		if other, ok := peerIDs[p.Name]; ok && other != p.Name {
 			return failAt(peerLines[i], fmt.Errorf("peer name %q equals the id of peer %q", p.Name, other))
 		}
 	}
@@ -472,7 +464,7 @@ func (r *Registry) Add(name, kind, target string) error {
 		return fmt.Errorf("%w: name %q is this machine's [self] id", ErrInvalidMachine, name)
 	}
 	for _, p := range c.peers {
-		if p.ID == name {
+		if p.ID == name && p.Name != name {
 			return fmt.Errorf("%w: name %q is the id of peer %q", ErrInvalidMachine, name, p.Name)
 		}
 	}
