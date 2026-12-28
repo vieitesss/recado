@@ -373,6 +373,79 @@ func TestEnterWithNoRowSelectedDoesNothing(t *testing.T) {
 	}
 }
 
+func TestFailedJumpKeepsSelectedRowVisible(t *testing.T) {
+	list := func() []agents.Agent {
+		return []agents.Agent{
+			liveAgent("a1", "/home/me/a1", "busy", 1),
+			liveAgent("a2", "/home/me/a2", "busy", 1),
+			liveAgent("a3", "/home/me/a3", "busy", 1),
+			liveAgent("a4", "/home/me/a4", "busy", 1),
+		}
+	}
+	assertVisible := func(t *testing.T, m *Model) {
+		t.Helper()
+		if !strings.Contains(viewText(m), "~/a4") {
+			t.Fatalf("selected row left the view:\n%s", viewText(m))
+		}
+	}
+	t.Run("rejected at once", func(t *testing.T) {
+		m := testModelWithJump(fixedSource(list(), nil), nil, func(string) error {
+			return errors.New("unexpected jump")
+		})
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 7})
+		loadOnce(t, m)
+		selectRow(t, m, "a4")
+		before := viewText(m)
+		assertVisible(t, m)
+
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if !strings.Contains(viewText(m), "no recorded Rex block") {
+			t.Fatalf("failure line missing:\n%s", viewText(m))
+		}
+		assertVisible(t, m)
+
+		m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+		if strings.Contains(viewText(m), "no recorded Rex block") {
+			t.Fatalf("failure line survived the next key:\n%s", viewText(m))
+		}
+		assertVisible(t, m)
+		if viewText(m) != before {
+			t.Errorf("clearing the failure changed the view:\nbefore:\n%s\nafter:\n%s", before, viewText(m))
+		}
+	})
+	t.Run("fails later", func(t *testing.T) {
+		rows := list()
+		rows[3].RexBlock = "block-four"
+		m := testModelWithJump(fixedSource(rows, nil), nil, func(string) error {
+			return errors.New("boom")
+		})
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 7})
+		loadOnce(t, m)
+		selectRow(t, m, "a4")
+		before := viewText(m)
+		assertVisible(t, m)
+
+		_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if cmd == nil {
+			t.Fatal("Enter did not start a jump")
+		}
+		m.Update(cmd())
+		if !strings.Contains(viewText(m), "boom") {
+			t.Fatalf("failure line missing:\n%s", viewText(m))
+		}
+		assertVisible(t, m)
+
+		m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+		if strings.Contains(viewText(m), "boom") {
+			t.Fatalf("failure line survived the next key:\n%s", viewText(m))
+		}
+		assertVisible(t, m)
+		if viewText(m) != before {
+			t.Errorf("clearing the failure changed the view:\nbefore:\n%s\nafter:\n%s", before, viewText(m))
+		}
+	})
+}
+
 func TestKeyLinesNameEnter(t *testing.T) {
 	if !strings.Contains(keysLine, "Enter jump") {
 		t.Errorf("list key line = %q, want Enter jump", keysLine)
