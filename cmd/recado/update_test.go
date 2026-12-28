@@ -159,6 +159,106 @@ func TestUpdateMainMovesTheBuildIntoPlace(t *testing.T) {
 	}
 }
 
+func TestUpdateMainSetsGonoproxyBesideTheOwnersPatterns(t *testing.T) {
+	const mainModule = "github.com/vieitesss/recado"
+	for _, tc := range []struct {
+		name          string
+		gonoproxy     string
+		goprivate     string
+		configSetting string
+		wantGonoproxy string
+		wantGoprivate string
+	}{
+		{"nothing set", "", "", "", mainModule, ""},
+		{"GONOPROXY set", "corp.example.com", "", "", "corp.example.com," + mainModule, ""},
+		{"GOPRIVATE set", "", "corp.example.com", "", "corp.example.com," + mainModule, "corp.example.com"},
+		{"GONOPROXY set with go env -w", "", "", "GONOPROXY=corp.example.com", "corp.example.com," + mainModule, ""},
+		{"GOPRIVATE set with go env -w", "", "", "GOPRIVATE=corp.example.com", "corp.example.com," + mainModule, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RECADO_INSTALL_CMD", "")
+			t.Setenv("GONOPROXY", tc.gonoproxy)
+			t.Setenv("GOPRIVATE", tc.goprivate)
+			goenv := filepath.Join(t.TempDir(), "env")
+			t.Setenv("GOENV", goenv)
+			if tc.configSetting != "" {
+				c := osexec.Command("go", "env", "-w", tc.configSetting)
+				c.Env = append(os.Environ(), "GONOPROXY=", "GOPRIVATE=")
+				if out, err := c.CombinedOutput(); err != nil {
+					t.Fatalf("go env -w %s: %v: %s", tc.configSetting, err, out)
+				}
+			}
+			a, _ := newTestApp(t, false)
+			a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+			var env []string
+			a.execCmd = func(c *osexec.Cmd) error {
+				if c.Args[0] == "sh" {
+					env = c.Env
+				}
+				return nil
+			}
+			if _, err := exec(t, a, "", "update", "--main"); err != nil {
+				t.Fatal(err)
+			}
+			if got := lastEnv(env, "GONOPROXY"); got != tc.wantGonoproxy {
+				t.Fatalf("GONOPROXY = %q, want %q", got, tc.wantGonoproxy)
+			}
+			if got := lastEnv(env, "GOPRIVATE"); got != tc.wantGoprivate {
+				t.Fatalf("GOPRIVATE = %q, want %q", got, tc.wantGoprivate)
+			}
+		})
+	}
+}
+
+func TestUpdateWithoutMainLeavesGoProxyEnvironmentAlone(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "install-it")
+	t.Setenv("GONOPROXY", "corp.example.com")
+	t.Setenv("GOPRIVATE", "private.example.com")
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+	var env []string
+	a.execCmd = func(c *osexec.Cmd) error {
+		if c.Args[0] == "sh" {
+			env = c.Env
+		}
+		return nil
+	}
+	if _, err := exec(t, a, "", "update"); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastEnv(env, "GONOPROXY"); got != "corp.example.com" {
+		t.Fatalf("GONOPROXY = %q, want the owner's pattern unchanged", got)
+	}
+	if got := lastEnv(env, "GOPRIVATE"); got != "private.example.com" {
+		t.Fatalf("GOPRIVATE = %q, want the owner's pattern unchanged", got)
+	}
+}
+
+func TestUpdateNamesTheInstalledVersion(t *testing.T) {
+	t.Setenv("RECADO_INSTALL_CMD", "install-it")
+	a, _ := newTestApp(t, false)
+	a.executable = func() (string, error) { return "/opt/bin/recado", nil }
+	var ran []string
+	a.execCmd = func(c *osexec.Cmd) error {
+		ran = append(ran, strings.Join(c.Args, " "))
+		if len(c.Args) > 1 && c.Args[1] == "--version" {
+			fmt.Fprint(c.Stdout, "recado v1.2.3\n")
+		}
+		return nil
+	}
+	out, err := exec(t, a, "", "update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sh -c install-it", "/opt/bin/recado skill setup", "/opt/bin/recado --version"}
+	if !slices.Equal(ran, want) {
+		t.Fatalf("ran %q, want %q", ran, want)
+	}
+	if !strings.Contains(out, "updated  /opt/bin/recado (v1.2.3)") {
+		t.Fatalf("out = %q, want the installed version beside the updated path", out)
+	}
+}
+
 func TestUpdateMainStillHonoursInstallCmd(t *testing.T) {
 	t.Setenv("RECADO_INSTALL_CMD", "install-it")
 	a, _ := newTestApp(t, false)
