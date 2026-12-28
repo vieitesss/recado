@@ -151,11 +151,21 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 	args = append(args, r.remoteRepo, r.remoteWT, "refs/heads/"+branch)
 	args = append(args, r.baseCommits...)
 
-	const inspectScript = `repo="$1"; wt="$2"; ref="$3"; shift 3; ` +
+	const repoPathTest = `repo_path_state() { ` +
+		`if [ ! -e "$1" ] && [ ! -L "$1" ]; then printf 'missing'; return; fi; ` +
+		`[ -d "$1" ] || { printf 'other'; return; }; ` +
+		`if [ -e "$1/.git" ] && git -C "$1" rev-parse --git-dir >/dev/null 2>&1; then printf 'repo'; return; fi; ` +
+		`if [ "$(git -C "$1" rev-parse --is-bare-repository 2>/dev/null)" = "true" ] && [ "$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)" = "$(cd "$1" && pwd -P)" ]; then printf 'repo'; return; fi; ` +
+		`if [ -z "$(ls -A "$1")" ] || [ "$(ls -A "$1")" = ".git" ]; then printf 'missing'; return; fi; ` +
+		`printf 'other'; ` +
+		`}; `
+
+	const inspectScript = `repo="$1"; wt="$2"; ref="$3"; shift 3; ` + repoPathTest +
 		`if [ -e "$wt" ] || [ -L "$wt" ]; then printf 'wt-exists\n'; exit 0; fi; ` +
-		`if [ ! -e "$repo" ] && [ ! -L "$repo" ]; then printf 'repo-missing\n'; exit 0; fi; ` +
-		`if [ ! -d "$repo" ] || ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then printf 'repo-not-git\n'; exit 0; fi; ` +
-		`ready=0; for base in "$@"; do if git -C "$repo" cat-file -e "$base^{commit}" >/dev/null 2>&1; then ready=1; break; fi; done; ` +
+		`state=$(repo_path_state "$repo"); ` +
+		`if [ "$state" = "missing" ]; then printf 'repo-missing\n'; exit 0; fi; ` +
+		`if [ "$state" != "repo" ]; then printf 'repo-not-git\n'; exit 0; fi; ` +
+		`ready=0; [ -n "$(git -C "$repo" for-each-ref --count=1)" ] || ready=1; for base in "$@"; do if git -C "$repo" cat-file -e "$base^{commit}" >/dev/null 2>&1; then ready=1; break; fi; done; ` +
 		`if [ "$ready" -ne 1 ]; then printf 'repo-lacks-base\n'; exit 0; fi; ` +
 		`if git -C "$repo" show-ref --verify --quiet "$ref"; then printf 'branch-exists\n'; exit 0; fi; ` +
 		`printf 'repo-ready\n'`
@@ -174,8 +184,14 @@ func (r *remoteTarget) prepareRepoAndWorktree(ctx context.Context, branch string
 	case "branch-exists":
 		return fmt.Errorf("remote branch already exists on %s: %s; refusing to overwrite", r.host, branch)
 	case "repo-missing":
-		if _, err := r.runScript(ctx, nil, []string{r.remoteRepo}, `mkdir -p "$(dirname "$1")" && git init -q "$1"`); err != nil {
-			return fmt.Errorf("cannot initialize remote repo on %s: %s", r.host, r.remoteRepo)
+		const initScript = `repo="$1"; ` + repoPathTest +
+			`mkdir -p "$(dirname "$repo")" || exit 1; ` +
+			`if [ "$(repo_path_state "$repo")" = "other" ]; then printf 'not a git repo; refusing to overwrite\n' >&2; exit 1; fi; ` +
+			`attempt=0; while :; do attempt=$((attempt + 1)); ` +
+			`if out=$(git init -q "$repo" 2>&1); then exit 0; fi; ` +
+			`if [ "$attempt" -ge 5 ]; then rmdir "$repo" 2>/dev/null || :; [ -z "$out" ] || printf '%s\n' "$out" >&2; exit 1; fi; sleep 1; done`
+		if _, err := r.runScript(ctx, nil, []string{r.remoteRepo}, initScript); err != nil {
+			return fmt.Errorf("cannot initialize remote repo on %s: %s: %w", r.host, r.remoteRepo, err)
 		}
 	case "repo-ready":
 	default:
