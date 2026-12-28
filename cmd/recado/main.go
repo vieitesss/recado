@@ -89,12 +89,13 @@ func run(fn func(*cobra.Command, []string) error) func(*cobra.Command, []string)
 }
 
 type app struct {
-	Root       string
-	Harnesses  harness.Set
-	Machines   *machine.Registry
-	startRelay func(string) error
-	now        func() time.Time
-	hostname   func() (string, error) // defaults to os.Hostname; tests inject one
+	Root          string
+	Harnesses     harness.Set
+	Machines      *machine.Registry
+	startRelay    func(string) error
+	startListener func() error
+	now           func() time.Time
+	hostname      func() (string, error) // defaults to os.Hostname; tests inject one
 	// stdinTerminal decides whether to ask before pinning; nil checks stdin.
 	stdinTerminal func(io.Reader) bool
 	// peerTimeout bounds asking another recado for its identity; zero uses the
@@ -149,6 +150,7 @@ The caller's address is $RECADO_ADDR, else what the harness adapter detects.`,
 		a.newDeliverCmd(),
 		a.newOutboxCmd(),
 		a.newRelayCmd(),
+		a.newPeerListenerCmd(),
 		a.newInboxCmd(),
 		a.newStatusCmd(),
 		a.newAgentsCmd(),
@@ -187,7 +189,7 @@ func skipEndpointCapture(cmd *cobra.Command) bool {
 	}
 	for c := cmd; c != nil && c.HasParent(); c = c.Parent() {
 		switch c.Name() {
-		case "hook", "help", "completion", "subagent", "tui":
+		case "hook", "help", "completion", "subagent", "tui", "peer-listener":
 			return true
 		}
 	}

@@ -122,6 +122,7 @@ func (a *app) runHook(cmd *cobra.Command, h harness.Harness, req harness.HookReq
 	}
 	if plan.Event == "session-start" {
 		a.relayFor(svc).EnrollConfigured(id)
+		a.startPeerListenerIfWanted(svc.Store, svc.Machines)
 	}
 	return nil
 }
