@@ -34,6 +34,34 @@ import (
 	"github.com/vieitesss/recado/internal/launch/util"
 )
 
+// tmpdirScript points TMPDIR at this Subagent's directory under ~/.cache/recado/tmp.
+var tmpdirScript = `
+subagent_suffix=${RECADO_ADDR#"${RECADO_ADDR%` + strings.Repeat("?", state.SuffixLen) + `}"}
+subagent_tmpdir="$HOME/` + state.TempDirRel + `/$subagent_suffix"
+if (umask 077 && mkdir -p "$subagent_tmpdir") 2>/dev/null; then
+	export TMPDIR="$subagent_tmpdir"
+else
+	printf "%s\n" "[subagent] warning: cannot create TMPDIR $subagent_tmpdir; keeping inherited TMPDIR" >&2
+fi
+`
+
+// memoryCapScript runs the Subagent in the shared capped slice, probing before exec because there is no way back.
+var memoryCapScript = `
+subagent_slice=recado-subagents.slice
+subagent_scope_args="--user --scope --quiet --collect --slice=$subagent_slice --property=OOMPolicy=continue"
+subagent_timeout=5
+# Probe before exec: after exec there is no way back to an uncapped start.
+if command -v systemd-run >/dev/null 2>&1 &&
+	command -v systemctl >/dev/null 2>&1 &&
+	command -v timeout >/dev/null 2>&1 &&
+	timeout "$subagent_timeout" systemctl --user set-property --runtime "$subagent_slice" MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1 &&
+	timeout "$subagent_timeout" systemd-run $subagent_scope_args -- /bin/sh -c true >/dev/null 2>&1; then
+	exec systemd-run $subagent_scope_args -- "$@" "$prompt"
+fi
+printf "%s\n" "[subagent] warning: systemd-run or its user manager is unavailable; running without the Subagent memory cap" >&2
+exec "$@" "$prompt"
+`
+
 var childScript = `
 if ! prompt=$(cat "$1"); then
 	printf "%s\n" "[subagent] cannot read prompt file: $1" >&2
@@ -45,31 +73,7 @@ rm -f "$1"
 unset ` + strings.Join(sessionUnsetVars(), " ") + `
 export RECADO_ADDR="$0" RECADO_MANAGER="$2" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GH_PROMPT_DISABLED=1
 shift 2
-subagent_suffix=${RECADO_ADDR#"${RECADO_ADDR%` + strings.Repeat("?", state.SuffixLen) + `}"}
-case "$subagent_suffix" in
-	` + strings.Repeat("["+state.SuffixAlphabet+"]", state.SuffixLen) + `)
-		subagent_tmpdir="$HOME/` + state.TempDirRel + `/$subagent_suffix"
-		if (umask 077 && mkdir -p "$subagent_tmpdir") 2>/dev/null; then
-			export TMPDIR="$subagent_tmpdir"
-		else
-			printf "%s\n" "[subagent] warning: cannot create TMPDIR $subagent_tmpdir; keeping inherited TMPDIR" >&2
-		fi
-		;;
-	*)
-		printf "%s\n" "[subagent] warning: cannot derive a temp directory from Subagent name $RECADO_ADDR; keeping inherited TMPDIR" >&2
-		;;
-esac
-subagent_slice=recado-subagents.slice
-subagent_unit=recado-$subagent_suffix
-if command -v systemd-run >/dev/null 2>&1 &&
-	command -v systemctl >/dev/null 2>&1 &&
-	systemctl --user set-property --runtime "$subagent_slice" MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1 &&
-	systemd-run --user --scope --quiet --collect --slice="$subagent_slice" --unit="$subagent_unit-probe" --property=OOMPolicy=continue -- /bin/sh -c true >/dev/null 2>&1; then
-	exec systemd-run --user --scope --quiet --collect --slice="$subagent_slice" --unit="$subagent_unit" --property=OOMPolicy=continue -- "$@" "$prompt"
-fi
-printf "%s\n" "[subagent] warning: systemd-run or its user manager is unavailable; running without the Subagent memory cap" >&2
-exec "$@" "$prompt"
-`
+` + tmpdirScript + memoryCapScript
 
 // sessionUnsetVars collects the session variables every default adapter
 // exports, so a launched agent does not inherit the session that started it.

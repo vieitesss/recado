@@ -158,20 +158,22 @@ func TestChildScriptRunsInSharedMemorySlice(t *testing.T) {
 	if len(scopes) != 2 {
 		t.Fatalf("systemd-run scopes = %d, want 2; log:\n%s", len(scopes), runLog)
 	}
-	for i, line := range scopes {
-		suffix := suffixOf(t, runs[i].name)
+	for _, line := range scopes {
 		for _, want := range []string{
 			"--user",
 			"--scope",
 			"--quiet",
+			"--collect",
 			"--slice=recado-subagents.slice",
-			"--unit=recado-" + suffix,
 			"--property=OOMPolicy=continue",
 			c.agent,
 		} {
 			if !strings.Contains(line, want) {
 				t.Fatalf("scope line missing %q: %s", want, line)
 			}
+		}
+		if strings.Contains(line, "--unit") {
+			t.Fatalf("scope names its unit: %s", line)
 		}
 	}
 }
