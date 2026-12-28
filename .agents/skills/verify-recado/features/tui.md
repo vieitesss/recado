@@ -10,7 +10,7 @@ itself.
 - `tui-waiting` counts and sorts the agents waiting on the owner.
 - `tui-refresh` follows changes within about 2 seconds.
 - `tui-machines` shows other machines' agents, and says when one is unreachable.
-- `tui-keys` moves with arrows or `j`/`k` and quits with `q`, `esc` or `ctrl+c`.
+- `tui-keys` selects with Up/down or `j`/`k`, refreshes with `r`, and quits with `q`, `esc` or `ctrl+c`.
 
 ## How to get to it (user POV)
 

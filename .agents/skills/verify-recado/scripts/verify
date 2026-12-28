@@ -10,6 +10,8 @@
 #   verify wait WINDOW TEXT [SECONDS]  wait for TEXT on the screen (default 20)
 #   verify stop WINDOW                 kill that window's session
 #   verify run [--as ID] [--on remote] ARGS...   run recado, logged with its exit code
+#   verify term WINDOW ARGS...         open recado ARGS in WINDOW with a terminal
+#   verify exit WINDOW [SECONDS]       wait for WINDOW's command to end; print its exit code
 #   verify machine                     register the stand-in machine "far"
 #   verify down                        stop everything this run started; keeps evidence
 set -euo pipefail
@@ -18,7 +20,7 @@ repo=$(cd "$here/../../../.." && pwd -P)
 die() { echo "verify: $*" >&2; exit 1; }
 
 cmd=${1:-}
-[ -n "$cmd" ] || { sed -n '2,15p' "$0"; exit 2; }
+[ -n "$cmd" ] || { sed -n '2,16p' "$0"; exit 2; }
 shift
 
 if [ "$cmd" = up ]; then
@@ -86,6 +88,21 @@ open() { # WINDOW DIR COMMAND...
 	if tm has-session -t "=$w" 2>/dev/null; then die "window $w already exists"; fi
 	tm new-session -d -s "$w" -x 140 -y 45 -c "$dir" "$@"
 }
+append() { # copy stdin to the transcript as one whole entry
+	local f
+	f=$(mktemp "$RV/entry.XXXXXX")
+	cat >"$f"
+	if command -v flock >/dev/null 2>&1; then
+		exec 9>>"$evidence/transcript.txt"
+		flock 9
+		cat "$f" >&9
+		flock -u 9
+		exec 9>&-
+	else
+		cat "$f" >>"$evidence/transcript.txt"
+	fi
+	rm -f "$f"
+}
 
 case "$cmd" in
 doctor)
@@ -124,13 +141,13 @@ type)
 	tm send-keys -t "=${1:?WINDOW}:" -l "${2:?TEXT}"
 	sleep 0.3
 	tm send-keys -t "=$1:" Enter
-	printf '\n$ [type into %s] %s\n' "$1" "$2" >>"$evidence/transcript.txt"
+	printf '\n$ [type into %s] %s\n' "$1" "$2" | append
 	;;
 key)
 	w=${1:?WINDOW}
 	shift
 	tm send-keys -t "=$w:" "$@"
-	printf '\n$ [keys to %s] %s\n' "$w" "$*" >>"$evidence/transcript.txt"
+	printf '\n$ [keys to %s] %s\n' "$w" "$*" | append
 	;;
 screen)
 	tm capture-pane -p -S -200 -t "=${1:?WINDOW}:" | sed '/^[[:space:]]*$/d' | tee "$evidence/screen-$1${2:+-$2}.txt"
@@ -144,8 +161,9 @@ wait)
 	die "\"$2\" did not appear in $1"
 	;;
 stop)
-	pid=$(tm display-message -p -t "=${1:?WINDOW}:" '#{pane_pid}')
+	pid=$(tm display-message -p -t "=${1:?WINDOW}:" '#{pane_pid}' 2>/dev/null || true)
 	tm kill-session -t "=$1"
+	[ -n "$pid" ] || exit 0
 	for _ in $(seq 50); do ps -p "$pid" >/dev/null || exit 0; sleep 0.1; done
 	die "$1 (pid $pid) is still running"
 	;;
@@ -159,19 +177,56 @@ run)
 		esac
 	done
 	cleanenv "$side"
+	out=$(mktemp "$RV/run-out.XXXXXX")
+	err=$(mktemp "$RV/run-err.XXXXXX")
 	code=0
-	"${e[@]}" ${as[@]+"${as[@]}"} recado "$@" >"$RV/out" 2>"$RV/err" || code=$?
-	{
+	"${e[@]}" ${as[@]+"${as[@]}"} recado "$@" >"$out" 2>"$err" || code=$?
+	entry=$(
 		printf '\n$ [%s%s] recado' "$side" "${as[*]:+ ${as[*]}}"
 		printf ' %q' "$@"
 		printf '\n'
-		cat "$RV/out"
-		sed 's/^/stderr: /' "$RV/err"
-		echo "exit: $code"
-	} >>"$evidence/transcript.txt"
-	cat "$RV/out"
-	cat "$RV/err" >&2
+		cat "$out"
+		sed 's/^/stderr: /' "$err"
+		printf 'exit: %s\n' "$code"
+	)
+	printf '%s\n' "$entry" | append
+	cat "$out"
+	cat "$err" >&2
+	rm -f "$out" "$err"
 	exit $code
+	;;
+term)
+	w=${1:?WINDOW}
+	shift
+	[ $# -gt 0 ] || die "term needs recado arguments"
+	if tm has-session -t "=$w" 2>/dev/null; then die "window $w already exists"; fi
+	cleanenv local
+	# The placeholder keeps the window alive until remain-on-exit is set, so
+	# a command that ends at once still leaves its output in the pane.
+	open "$w" "$RV/local" sleep 300
+	tm set-option -t "=$w:" remain-on-exit on
+	tm set-option -w -t "=$w:" alternate-screen off
+	tm respawn-pane -k -t "=$w:" -c "$RV/local" -- "${e[@]}" recado "$@"
+	{
+		printf '\n$ [term %s] recado' "$w"
+		printf ' %q' "$@"
+		printf '\n'
+	} | append
+	;;
+exit)
+	w=${1:?WINDOW}
+	secs=${2:-20}
+	tm has-session -t "=$w" 2>/dev/null || die "window $w does not exist"
+	for _ in $(seq $((secs * 5))); do
+		if [ "$(tm display-message -p -t "=$w:" '#{pane_dead}')" = 1 ]; then
+			code=$(tm display-message -p -t "=$w:" '#{pane_dead_status}')
+			printf '\n$ [exit %s] %s\n' "$w" "$code" | append
+			printf '%s\n' "$code"
+			exit 0
+		fi
+		sleep 0.2
+	done
+	die "$w did not end within ${secs}s"
 	;;
 machine)
 	exec "$0" run machine add far ssh far
