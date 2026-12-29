@@ -138,6 +138,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !env.From.Upstream || env.From.Machine != peerInfo.ID {
 		s.logf("from mismatch: peer %q (%q) from %q to %q id %q\n",
 			peerInfo.Name, peerInfo.ID, env.From.String(), env.To.String(), env.ID)
+		s.noteReceived(peerInfo)
 		writeRefusal(w, http.StatusForbidden, refusedSender, "from does not match the authenticated peer")
 		return
 	}
@@ -167,7 +168,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ans := s.Service.Accept(env, peerInfo.Name, route)
 	switch ans.Outcome {
 	case deliver.Accepted:
-		writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
+		s.ack(w, peerInfo, env.ID)
 	case deliver.AlreadyHad:
 		from, err := storedSender(ctx, s.Service.Store, ans.File, env.ID)
 		if err != nil {
@@ -184,14 +185,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
+		s.ack(w, peerInfo, env.ID)
 	case deliver.Refused, deliver.TryLater:
 		if ans.Stored && ans.Agent != "" {
 			if err := syncStored(s.Service.Store, s.Service.Store.MailboxPath(ans.Agent)); err != nil {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
+			s.ack(w, peerInfo, env.ID)
 			return
 		}
 		if ans.Outcome == deliver.Refused {
@@ -314,7 +315,21 @@ func (s *Server) refuse(w http.ResponseWriter, status int, code, reason string, 
 		s.logf("refused %s: peer %q (%q) agent %q to %q id %q\n",
 			code, p.Name, p.ID, fromAgent, toAgent, id)
 	}
+	s.noteReceived(p)
 	writeRefusal(w, status, code, reason)
+}
+
+// ack answers that the message p sent is stored.
+func (s *Server) ack(w http.ResponseWriter, p machine.Peer, id string) {
+	s.noteReceived(p)
+	writeJSON(w, http.StatusOK, ackResponse{ID: id})
+}
+
+// noteReceived records that a message from p is about to be answered for good,
+// stored or refused. It comes before the answer, so that the time is there once
+// the sender has it.
+func (s *Server) noteReceived(p machine.Peer) {
+	s.Service.NoteReached(p.ID, store.Received)
 }
 
 func (s *Server) logf(format string, args ...any) {

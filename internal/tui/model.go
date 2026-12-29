@@ -209,7 +209,7 @@ func (v *machineView) heading(now time.Time) string {
 	}
 	switch {
 	case v.err != nil && v.loaded:
-		return fmt.Sprintf("%s   unreachable, as of %s ago: %s", name, formatAge(now, v.readAt, true), printable(v.err.Error()))
+		return fmt.Sprintf("%s   unreachable, as of %s ago: %s", name, FormatAge(now, v.readAt, true), printable(v.err.Error()))
 	case v.err != nil:
 		return fmt.Sprintf("%s   unreachable: %s", name, printable(v.err.Error()))
 	case !v.loaded:
@@ -973,7 +973,7 @@ func (m *Model) detailBody() []string {
 	if last := a.LastMessage; last != nil {
 		lastFrom = dash(printable(last.From))
 		if ts, err := time.Parse(time.RFC3339Nano, last.Time); err == nil {
-			lastAge = formatAge(m.now(), ts, true)
+			lastAge = FormatAge(m.now(), ts, true)
 		}
 		lastText = dash(agents.ShortText(last.Text))
 	}
