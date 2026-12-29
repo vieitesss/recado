@@ -67,12 +67,12 @@ nothing, no window has the Subagent's name and `ls` does not list it.
 - **Exited.** `$v type "$n" '/quit'`, then `$v run subagent wait "$n"` exits 1 with `exited without writing report`.
 - **Failing gate.** `$v run subagent check "$n" -- false` exits 1 and names the gate log.
 - **Another model.** `echo x | $v launch boss other --model opencode-go/other` exits 1 with `refusing pi with model` and `agent start failed`. `--harness claude` fails the same way. Close the window it leaves with `$v run subagent close WINDOW`, taking `WINDOW` from its stderr.
+- **Another session, from inside Rex.** `n=$(echo x | $v launch boss far --session side | jq -r .name)` lists `side` in `$v rex ls`. Finish it as in the block above, but have the caller itself run `wait`, `check`, `ls` and `close`, one `$v type boss "run: recado subagent close $n"` at a time: `wait` prints `"reason":"complete"`, and `close` says `closed window` and leaves `$v procs "$n"` empty.
 - **Outside Rex.** `echo x | $v run --as boss subagent launch --host local --item out --cwd "$RV/local/work/tree" --model stub/stub` exits 1 with `REX_BLOCK is not set`. Add `--session side` and it launches; `$v rex ls` lists `side`.
 - **Proof.** The `screen` files, `launch-ITEM.json`, `records/`, `reports/` and `transcript.txt` in the evidence directory.
 
 ## Gotchas
 
-- `--session` with a session other than the caller's, from inside Rex, exits 1 with `agent start failed` although the Subagent is running. Drive `--session` from outside Rex, and report the fault rather than working around it in a proof.
 - A brief never starts a `run:` turn: type into the Subagent's window.
 - `close` after the Subagent exited says `cannot read the process tree` and stops nothing.
 - A process detached with `&` and `disown` leaves the window's tree, so `close` does not stop it. `down` does.

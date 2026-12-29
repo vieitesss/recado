@@ -58,7 +58,8 @@ func stubCommand(t *testing.T, name, body string) {
 	t.Setenv("PATH", dir)
 }
 
-const rexAnswers = `case "$1 $2" in
+const rexAnswers = `[ "$1" = --autostart=false ] && shift
+case "$1 $2" in
 "ls --json") echo '{"sessions":[{"session_id":"session:abc","label":"personal_sb"}]}' ;;
 "session inspect")
 	[ "$3" = block-1 ] || exit 1

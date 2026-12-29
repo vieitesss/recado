@@ -114,3 +114,53 @@ func TestContractLaunch(t *testing.T) {
 		}
 	})
 }
+
+// Inside Rex, REX_BLOCK and REX_SESSION name where the caller sits. A call
+// about a block or window of another session answers as it does from outside.
+func TestContractCallerInAnotherSession(t *testing.T) {
+	testenv.RexServer(t)
+	ctx := context.Background()
+	client, err := rex.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	callerSession, _, callerBlock := testenv.RexWindow(t, "caller", "exec sleep 300")
+	session, window, block := testenv.RexWindow(t, "subagent-contract-far", "echo contract-far; exec sleep 300")
+
+	testenv.Eventually(t, "rex capture -b "+block+": want the terminal's text", func() (bool, string) {
+		text := client.CaptureTail(ctx, "local", block, 15)
+		return strings.Contains(text, "contract-far"), fmt.Sprintf("%q", text)
+	})
+
+	for _, caller := range []struct{ name, value string }{
+		{"REX_BLOCK", callerBlock},
+		{"REX_SESSION", callerSession},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			t.Setenv(caller.name, caller.value)
+
+			if status, pid := client.Alive(ctx, "local", block); status != rex.StatusRunning || pid <= 0 {
+				t.Errorf("rex block call -b %s process with %s in another session: want running with a child.pid, got status %d, pid %d", block, caller.name, status, pid)
+			}
+			if text := client.CaptureTail(ctx, "local", block, 15); !strings.Contains(text, "contract-far") {
+				t.Errorf("rex capture -b %s with %s in another session: want the terminal's text, got %q", block, caller.name, text)
+			}
+			if got, err := client.WhoamiSession(ctx); err != nil || got != callerSession {
+				t.Errorf("rex whoami --json with %s=%s: want session_id %s, got %q, %v", caller.name, caller.value, callerSession, got, err)
+			}
+
+			closing, _, err := client.WindowNew(ctx, "local", session, "subagent-contract-"+strings.ToLower(caller.name), t.TempDir(), []string{"sleep", "300"})
+			if err != nil {
+				t.Fatalf("rex window new -s %s: %v", session, err)
+			}
+			if out, code, err := client.CloseWindow(ctx, "local", closing); code != 0 || err != nil {
+				t.Errorf("rex window close %s with %s in another session: want exit 0, got %d, %v: %s", closing, caller.name, code, err, out)
+			}
+		})
+	}
+
+	t.Setenv("REX_BLOCK", callerBlock)
+	if out, code, err := client.CloseWindow(ctx, "local", window); code != 0 || err != nil {
+		t.Errorf("rex window close %s: want exit 0, got %d, %v: %s", window, code, err, out)
+	}
+}
