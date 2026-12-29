@@ -92,6 +92,7 @@ type blockingHarness struct {
 
 func (h *blockingHarness) Name() string                   { return "block" }
 func (h *blockingHarness) QueuesWhileBusy() bool          { return true }
+func (h *blockingHarness) ResumesOnBackgroundExit() bool  { return false }
 func (h *blockingHarness) Shims() ([]harness.Shim, error) { return nil, nil }
 func (h *blockingHarness) Check() error                   { return nil }
 func (h *blockingHarness) Push(store.Agent, harness.Outgoing) error {

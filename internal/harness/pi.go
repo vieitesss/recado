@@ -38,6 +38,10 @@ func (p *Pi) Name() string { return "pi" }
 // tool calls finish and adds it to the run before the next model call.
 func (p *Pi) QueuesWhileBusy() bool { return true }
 
+// ResumesOnBackgroundExit is false: Pi is not known to start a turn when a
+// background command ends.
+func (p *Pi) ResumesOnBackgroundExit() bool { return false }
+
 // SingleSession reports that Pi opens /new and /resume as a new session id in
 // the same process, so the ids it registered before are gone.
 func (p *Pi) SingleSession() bool { return true }

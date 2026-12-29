@@ -168,7 +168,7 @@ func writeHookResponse(plan harness.HookPlan, out io.Writer, drained drainResult
 	if plan.Silent {
 		return nil
 	}
-	if len(drained.Stored) > 0 && isNullDevice(out) {
+	if len(drained.Stored) > 0 && IsNullDevice(out) {
 		return errors.New("hook stdout is the null device: messages cannot be handed over")
 	}
 	if plan.Response.StopDecision != "" && (plan.TurnEnd == harness.TurnEndHold || plan.Response.NonStop == "") {
@@ -185,10 +185,10 @@ func writeResponseLine(w io.Writer, response string) error {
 	return err
 }
 
-// isNullDevice reports whether w is /dev/null, where Go puts a process's
+// IsNullDevice reports whether w is /dev/null, where Go puts a process's
 // stdout when it starts with fd 1 closed: writes appear to succeed but no
 // harness ever sees the hook response.
-func isNullDevice(w io.Writer) bool {
+func IsNullDevice(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok {
 		return false

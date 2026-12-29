@@ -86,16 +86,19 @@ a Subagent writing its report and going idle without waking you. Act on the
 JSON `reason` it prints:
 
 - `complete`, `idle`, or `exited`. The report exists. On `complete`, `message`
-  carries the completion message's short id (absent for every other reason).
-  `wait` finds completions already read too, so after a follow-up pass
-  `--after ID` with the previous `message` id. Completions up to and including ID
-  are ignored; only a later completion from the same Subagent ends `wait`. An
-  ID matching no completion of that Subagent is an error. The existing report
-  is from before the follow-up, so `idle` still waits for the agent to stay
-  idle for `--idle-seconds`. Check `env_problems`, read the report, then accept or
-  send a follow-up. No follow-up is possible after `exited`. After a follow-up,
-  only a fresh `TASK COMPLETE` means done. On `idle` without one, inspect the
-  window with `rex [-S MACHINE] capture -s BLOCK -b BLOCK`.
+  carries the completion message's short id and `text` the message itself (both
+  absent for every other reason). In Claude Code, a completion `wait` reported
+  won't arrive again as a message, unless a delivery had already taken it. In
+  other harnesses it still arrives. `wait` finds completions already read too,
+  so after a follow-up pass `--after ID` with the previous `message` id.
+  Completions up to and including ID are ignored; only a later completion from
+  the same Subagent ends `wait`. An ID matching no completion of that Subagent
+  is an error. The existing report is from before the follow-up, so `idle` still
+  waits for the agent to stay idle for `--idle-seconds`. Check `env_problems`,
+  read the report, then accept or send a follow-up. No follow-up is possible
+  after `exited`. After a follow-up, only a fresh `TASK COMPLETE` means done. On
+  `idle` without one, inspect the window with
+  `rex [-S MACHINE] capture -s BLOCK -b BLOCK`.
 - `harness-error`. Read `line` in the JSON. It ends `wait` before the first
   report, and for an Antigravity `Quota limit reached` dialog also after a
   report. For a folder-trust prompt, ask the user to approve it in the window

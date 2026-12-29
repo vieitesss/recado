@@ -60,6 +60,10 @@ func (c *Claude) Name() string { return "claude" }
 // the running turn at the next step, so recado never pushes mid-turn.
 func (c *Claude) QueuesWhileBusy() bool { return false }
 
+// ResumesOnBackgroundExit reports that Claude Code starts a turn when a
+// background command ends.
+func (c *Claude) ResumesOnBackgroundExit() bool { return true }
+
 // SingleSession reports that Claude Code opens /clear, /new and /resume as a
 // new session id in the same process, so the ids it registered before are gone.
 func (c *Claude) SingleSession() bool { return true }

@@ -613,6 +613,27 @@ func (s *Store) MarkRead(id string, msgIDs []string) error {
 	return s.appendReceipts(id, receipts)
 }
 
+// MarkStoredRead records read for the named message while it is still stored:
+// its recipient saw it outside any delivery. A message a delivery has claimed or
+// handed over is left alone, and so is one already read.
+func (s *Store) MarkStoredRead(id, msgID string) error {
+	f, err := s.lockMailbox(id, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer Unlock(f)
+	msgs, err := s.messagesLocked(f, id)
+	if err != nil {
+		return err
+	}
+	for _, msg := range msgs {
+		if msg.Envelope.ID == msgID && msg.State == StateStored {
+			return s.appendReceipts(id, []receipt{{ID: msgID, State: StateRead, TS: envelope.FormatTime(time.Now())}})
+		}
+	}
+	return nil
+}
+
 // ReconcileQueued records read for every queued message whose rendered text
 // the turn prompt contains, and returns the rest to stored so a later drain
 // hands them over. A harness whose push cannot confirm admission can leave a
