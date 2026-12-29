@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vieitesss/recado/internal/rexcli"
 	"github.com/vieitesss/recado/internal/store"
 )
 
@@ -136,7 +137,7 @@ func (r Rex) run(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, rexTimeout)
 	defer cancel()
-	cmd := osexec.CommandContext(ctx, path, args...)
+	cmd := rexcli.Command(ctx, path, args...)
 	cmd.WaitDelay = rexWaitDelay
 	return cmd.Output()
 }
