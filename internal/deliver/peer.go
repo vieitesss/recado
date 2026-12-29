@@ -62,7 +62,13 @@ func (s *Service) sendPeer(ctx context.Context, p machine.Peer, env envelope.Env
 	return s.SendPeer(p, env)
 }
 
-func (s *Service) toPeer(env envelope.Envelope, p machine.Peer) (Result, error) {
+func (s *Service) toPeer(env envelope.Envelope, p machine.Peer) (result Result, err error) {
+	// Registered first, so that it runs once the lock to send is free.
+	defer func() {
+		if result.Held && s.OnHeld != nil {
+			s.OnHeld()
+		}
+	}()
 	if !env.From.IsLocal() {
 		return Result{}, fmt.Errorf("%w for peer send: %s", ErrNonLocalSender, env.From)
 	}
@@ -184,7 +190,7 @@ func (s *Service) drainPeer(p machine.Peer, own envelope.Envelope, deadline time
 		cancel()
 		switch res.Outcome {
 		case PeerStored:
-			_, _, err := s.Store.ResolveHeld(p.ID, head.Envelope.ID, store.HeldStored, "")
+			err := s.settleHeld(p, head.Envelope, res, false, nil)
 			if err != nil {
 				if s.Warn != nil {
 					fmt.Fprintf(s.Warn, "warning: message %s was stored by machine %q, but its held entry could not be removed: %v\n", head.Envelope.ID, p.Name, err)
@@ -200,25 +206,13 @@ func (s *Service) drainPeer(p machine.Peer, own envelope.Envelope, deadline time
 				return Result{Message: store.Message{Envelope: own, Short: strings.ToLower(own.ID), State: store.StateStored}}, nil
 			}
 		case PeerRefused:
-			reason := oneLine(res.Reason)
-			if reason == "" {
-				reason = "refused by the Peer"
-			}
-			var tell func()
-			if head.Envelope.ID != own.ID {
-				refusedEnv := head.Envelope
-				refusedReason := reason
-				tell = func() {
-					s.notifyUndeliverable(refusedEnv, p.Name, fmt.Sprintf("refused by machine %q: %s", p.Name, refusedReason))
-				}
-			}
-			_, _, err := s.Store.ResolveHeldNotify(p.ID, head.Envelope.ID, store.HeldRefused, reason, tell)
+			err := s.settleHeld(p, head.Envelope, res, head.Envelope.ID != own.ID, nil)
 			if err != nil && s.Warn != nil {
 				fmt.Fprintf(s.Warn, "warning: message %s was refused by machine %q, but its held entry could not be removed: %v\n", head.Envelope.ID, p.Name, err)
 			}
 			if head.Envelope.ID == own.ID {
 				s.consumeOwnResult(p.ID, own.ID, waiter)
-				return Result{}, refusalError(p, own, reason)
+				return Result{}, refusalError(p, own, refusedReason(res))
 			}
 			if err != nil {
 				return s.stillHeld(p, own, waiter, fmt.Sprintf("message %s was refused by machine %q, but its held entry could not be removed: %v", head.Envelope.ID, p.Name, err), "")

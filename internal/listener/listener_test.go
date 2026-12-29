@@ -351,3 +351,30 @@ func TestRunQuietWhenLockIsHeld(t *testing.T) {
 		}
 	})
 }
+
+func TestLookingAgainEndsQuietlyWhenAnotherListenerHasTheLock(t *testing.T) {
+	f := newListenerFixture(t, loopbackListenAddr(t))
+	f.registerLiveAgent() // so that the second look still wants a listener
+	if err := os.MkdirAll(f.l.dir(), store.DirMode); err != nil {
+		t.Fatal(err)
+	}
+	// Another listener takes the lock once this one has let go of it: this one's
+	// is another file, so that letting go does not free the other's.
+	other, err := lifecycle.Lock(f.l.lockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Unlock(other)
+	mine, err := lifecycle.Lock(filepath.Join(f.l.dir(), "mine.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := openLog(f.l.logPath(), f.l.clock)
+	keep, err := f.l.releaseAndLookAgain(&mine, log)
+	if keep || err != nil || mine != nil {
+		t.Errorf("releaseAndLookAgain = %v, %v, lock %v; want it to end with no error and no lock", keep, err, mine)
+	}
+	if got := f.log(); got != "" {
+		t.Errorf("log = %q, want no line", got)
+	}
+}

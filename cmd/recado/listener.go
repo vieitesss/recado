@@ -42,14 +42,24 @@ func (a *app) listener() (listener.Listener, error) {
 	return l, nil
 }
 
-// startPeerListenerIfWanted starts the hidden listener process when listen is
-// set, a Peer is pinned and a local agent is live, unless one already holds
-// the instance lock. It never fails or delays the calling hook or command.
+// startPeerListenerIfWanted starts the hidden listener process when it has a
+// port to open or held messages to send, unless one already holds the instance
+// lock. It never fails or delays the calling hook or command.
 func (a *app) startPeerListenerIfWanted(st *store.Store, machines *machine.Registry) {
+	_ = a.peerListener(st, machines).EnsureRunning()
+}
+
+// wakePeerListener is startPeerListenerIfWanted for a session start and for a
+// send that left its message held, which also make it try again.
+func (a *app) wakePeerListener(st *store.Store, machines *machine.Registry) {
+	_ = a.peerListener(st, machines).Wake()
+}
+
+func (a *app) peerListener(st *store.Store, machines *machine.Registry) listener.Listener {
 	l := listener.New(st, a.Harnesses, machines)
 	l.Start = a.startListener
 	l.StopWait = a.stopWait
-	_ = l.EnsureRunning()
+	return l
 }
 
 // replacePeerListener moves a running listener to this binary. It only warns:
