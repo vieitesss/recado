@@ -9,8 +9,7 @@ import (
 // GuardClipboard puts failing stand-ins for wl-copy and pbcopy first on PATH
 // and points WAYLAND_DISPLAY at a compositor that does not exist. Even a
 // broken clipboard path in the code under test therefore cannot reach the
-// owner's real clipboard. Call it from TestMain and call the returned cleanup
-// after m.Run.
+// owner's real clipboard. Guard calls it; the returned cleanup undoes it.
 func GuardClipboard() (func(), error) {
 	dir, err := os.MkdirTemp("", "recado-clipboard-guard-")
 	if err != nil {

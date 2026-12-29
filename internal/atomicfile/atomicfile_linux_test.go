@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/vieitesss/recado/internal/atomicfile"
+	"github.com/vieitesss/recado/internal/testenv"
 )
 
 const (
@@ -25,7 +26,7 @@ func TestMain(m *testing.M) {
 		runSeccompHelper(mode)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testenv.Run(m))
 }
 
 // runSeccompHelper makes one sync or close fail and writes a file, reporting

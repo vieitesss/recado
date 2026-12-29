@@ -9,7 +9,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	cleanup, err := testenv.GuardClipboard()
+	cleanup, err := testenv.Guard()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tui test guard:", err)
 		os.Exit(1)

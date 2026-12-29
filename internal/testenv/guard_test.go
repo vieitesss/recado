@@ -18,6 +18,8 @@ var guarded = []string{
 
 func TestGuardGivesTestsAndTheirChildrenAThrowawayHome(t *testing.T) {
 	owner := t.TempDir()
+	// This test runs under the guard itself.
+	t.Setenv(guardedEnv, "")
 	for _, name := range guarded {
 		t.Setenv(name, filepath.Join(owner, name))
 	}
@@ -47,7 +49,8 @@ func TestGuardGivesTestsAndTheirChildrenAThrowawayHome(t *testing.T) {
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		name, value, _ := strings.Cut(line, "=")
-		if strings.Contains(value, owner) && name != "PATH" {
+		// The Go variables are meant to stay, checked below.
+		if strings.Contains(value, owner) && name != "PATH" && !strings.HasPrefix(name, "GO") {
 			t.Errorf("a child of a guarded test sees %s=%s, the owner's", name, value)
 		}
 	}
@@ -74,5 +77,21 @@ func TestGuardGivesTestsAndTheirChildrenAThrowawayHome(t *testing.T) {
 	}
 	if got, want := os.Getenv("HOME"), filepath.Join(owner, "HOME"); got != want {
 		t.Errorf("HOME after cleanup = %q, want %q", got, want)
+	}
+}
+
+func TestGuardLeavesAGuardedTestsChildWhatTheTestSet(t *testing.T) {
+	// As in a test binary that a test started, after that test set a folder.
+	state := t.TempDir()
+	t.Setenv("RECADO_STATE_DIR", state)
+
+	cleanup, err := Guard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	if got := os.Getenv("RECADO_STATE_DIR"); got != state {
+		t.Errorf("RECADO_STATE_DIR = %q, want %q, which the test set", got, state)
 	}
 }
