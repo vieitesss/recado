@@ -349,7 +349,7 @@ func TestLaunchStagesAxesSkillsAndSharedRules(t *testing.T) {
 			wantSkills: []string{"tdd/SKILL.md", "coding/SKILL.md", "principles/SKILL.md"},
 			wantPrompt: []string{
 				"run lint, typecheck, and tests scoped to what you touched",
-				"commit a failing regression test before the fix",
+				"for a bug, write a regression test, see it fail before fixing, report that run, and commit test and fix together; every commit passes the repo's hooks",
 				"finish once the scoped automated gates are green and report the exact gate commands and outputs",
 			},
 		},

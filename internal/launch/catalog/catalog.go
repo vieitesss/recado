@@ -100,7 +100,7 @@ var stageEntries = []StageEntry{
 		Stage:     "build",
 		ModelRole: "builder",
 		Skills:    []string{"tdd", "coding", "principles"},
-		Role:      "You run the Build stage: implement the brief, run lint, typecheck, and tests scoped to what you touched, and commit your work on the branch; for a bug, commit a failing regression test before the fix. The brief is your approved plan. Refine and Review are later Stages run by other Subagents — Review owns end-to-end surface verification and adversarial probing, so finish once the scoped automated gates are green and report the exact gate commands and outputs.",
+		Role:      "You run the Build stage: implement the brief, run lint, typecheck, and tests scoped to what you touched, and commit your work on the branch; for a bug, write a regression test, see it fail before fixing, report that run, and commit test and fix together; every commit passes the repo's hooks. The brief is your approved plan. Refine and Review are later Stages run by other Subagents — Review owns end-to-end surface verification and adversarial probing, so finish once the scoped automated gates are green and report the exact gate commands and outputs.",
 	},
 	{
 		Stage:     "write",
