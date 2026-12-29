@@ -1,0 +1,49 @@
+name: macos
+
+# Separate from check: a macOS runner that is never acquired must not turn check red.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */4 * * *"
+
+jobs:
+  # A scheduled run asks for a Mac only while the head of main has not passed yet.
+  needed:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      test: ${{ steps.decide.outputs.test }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            passed=$(scripts/macos-passed "$GITHUB_SHA")
+          fi
+          if [ -z "$passed" ]; then
+            echo "test=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "$GITHUB_SHA already passed: $passed"
+          fi
+  test: # scripts/macos-passed looks for this job by name
+    needs: needed
+    if: needs.needed.outputs.test == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: scripts/check
+      - name: Process start survives a clock step
+        run: RECADO_TEST_CLOCK_STEP=1 go test ./internal/store -run '^TestProcessStartSurvivesAClockStep$' -count=1 -v
+      - name: Time a synced send
+        run: go test ./internal/store -run '^$' -bench '^BenchmarkAppendSynced$' -count=1
