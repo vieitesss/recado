@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -75,7 +76,7 @@ func TestPeerRouteSendsDirectlyWithoutEnrolling(t *testing.T) {
 	f.svc.Machines = peerRegistry(t, "beta")
 	var gotPeer machine.Peer
 	var gotEnv envelope.Envelope
-	f.svc.SendPeer = func(p machine.Peer, env envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(_ context.Context, p machine.Peer, env envelope.Envelope) PeerResult {
 		gotPeer, gotEnv = p, env
 		return PeerResult{Outcome: PeerStored}
 	}
@@ -108,7 +109,7 @@ func TestPeerRouteSendsDirectlyWithoutEnrolling(t *testing.T) {
 func TestPeerRouteRefusedFailsInOneLineAndKeepsNothing(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		return PeerResult{Outcome: PeerRefused, Reason: "unknown agent \"worker\"\nretry later"}
 	}
 	env := peerEnvelope(t, "recado://beta/worker", false)
@@ -150,7 +151,7 @@ func TestPeerRouteFaultsAreHeldWithTheReason(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t, false)
 			f.svc.Machines = peerRegistry(t, "beta")
-			f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult { return tc.result }
+			f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult { return tc.result }
 			env := peerEnvelope(t, "recado://beta/worker", false)
 			res, err := f.svc.Send(env, nil)
 			if err != nil {
@@ -182,7 +183,7 @@ func TestPeerRouteFaultsAreHeldWithTheReason(t *testing.T) {
 func TestPeerRouteUncertainIsHeldWithMessageID(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		return PeerResult{Outcome: PeerUncertain, Err: errors.New("read answer: connection reset")}
 	}
 	env := peerEnvelope(t, "recado://beta/worker", false)
@@ -212,7 +213,7 @@ func TestPeerRouteWinsOverMachineEntry(t *testing.T) {
 	reg.Kinds["fake"] = func(string) []string { return []string{"sh", "-c", "echo ran >> " + marker + "; exit 1"} }
 	f.svc.Machines = reg
 	called := false
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		called = true
 		return PeerResult{Outcome: PeerStored}
 	}
@@ -236,7 +237,7 @@ func TestPeerRouteFaultDoesNotFallBackToMachine(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "command-ran")
 	reg.Kinds["fake"] = func(string) []string { return []string{"sh", "-c", "echo ran >> " + marker} }
 	f.svc.Machines = reg
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		return PeerResult{Outcome: PeerNotSent, Err: errors.New("peer unreachable")}
 	}
 	env := peerEnvelope(t, "recado://beta/worker", false)
@@ -255,7 +256,7 @@ func TestNonPeerMachineKeepsCommandRoute(t *testing.T) {
 	env := peerEnvelope(t, "recado://rpi/worker", false)
 	delivered := filepath.Join(t.TempDir(), "delivered.jsonl")
 	f.svc.Machines = commandRegistry(t, commandScript(env.ID, delivered))
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		t.Fatal("a machine that is not a Peer used the Peer route")
 		return PeerResult{}
 	}
@@ -276,7 +277,7 @@ func TestUpstreamAddressOfAPeerUsesThePeerRoute(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
 	var sentTo string
-	f.svc.SendPeer = func(p machine.Peer, _ envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(_ context.Context, p machine.Peer, _ envelope.Envelope) PeerResult {
 		sentTo = p.Name
 		return PeerResult{Outcome: PeerStored}
 	}
@@ -295,7 +296,7 @@ func TestUpstreamAddressOfAPeerUsesThePeerRoute(t *testing.T) {
 func TestUpstreamAddressOfNoPeerStaysOnOutbox(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		t.Fatal("an address of no Peer used the Peer route")
 		return PeerResult{}
 	}
@@ -351,7 +352,7 @@ func waitForHeld(t *testing.T, f *fixture, peerID string, want int) {
 func TestPeerHeldAfterSaveReportsHeldWhenLockIsUnreadable(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		t.Fatal("sent although its queue could not be locked")
 		return PeerResult{}
 	}
@@ -377,7 +378,7 @@ func TestPeerHeldAfterSaveReportsHeldWhenOutcomeIsUnreadable(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
 	f.svc.PeerSendWindow = 2 * time.Second
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		t.Fatal("sent although another process holds the drain lock")
 		return PeerResult{}
 	}
@@ -429,7 +430,7 @@ func TestPeerDrainRefusalNotifiesOnePerProcessAndStopsOnRemoveFailure(t *testing
 			f.register(t, "other-sender", deadPID, store.AgentIdle)
 			f.register(t, "manager", deadPID, store.AgentIdle)
 			attempts := 0
-			f.svc.SendPeer = func(_ machine.Peer, env envelope.Envelope) PeerResult {
+			f.svc.SendPeerContext = func(_ context.Context, _ machine.Peer, env envelope.Envelope) PeerResult {
 				attempts++
 				if outcome == "refused" {
 					return PeerResult{Outcome: PeerRefused, Reason: "unknown agent"}
@@ -477,7 +478,7 @@ func TestPeerWaitingSenderReportsDroppedQueueAsError(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
 	f.svc.PeerSendWindow = 2 * time.Second
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		t.Fatal("sent although another process holds the drain lock")
 		return PeerResult{}
 	}
@@ -509,7 +510,7 @@ func TestPeerWaitingSenderReportsDroppedQueueAsError(t *testing.T) {
 func TestPeerDrainFaultAfterQueueDroppedReportsDropped(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		if _, err := f.st.DropHeldForPeer("beta1111", func(envelope.Envelope) {}); err != nil {
 			t.Fatal(err)
 		}

@@ -11,14 +11,6 @@ import (
 	"github.com/vieitesss/recado/internal/machine"
 )
 
-// Sender returns a deliver.PeerSender that sends with this machine's key.
-func Sender(machines *machine.Registry) deliver.PeerSender {
-	send := SenderContext(machines)
-	return func(p machine.Peer, env envelope.Envelope) deliver.PeerResult {
-		return send(context.Background(), p, env)
-	}
-}
-
 // SenderContext returns a deliver.PeerSenderContext that sends with this
 // machine's key, bounded by ctx.
 func SenderContext(machines *machine.Registry) deliver.PeerSenderContext {

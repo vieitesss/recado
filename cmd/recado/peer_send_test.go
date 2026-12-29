@@ -364,10 +364,10 @@ func startDroppingPeer(t *testing.T, node *listenerNode, drops int) *droppingPee
 		t.Fatal(err)
 	}
 	service := &deliver.Service{
-		Store:     st,
-		Harnesses: harness.Set{&harness.Fake{Dir: t.TempDir()}},
-		Machines:  node.reg,
-		SendPeer:  peer.Sender(node.reg),
+		Store:           st,
+		Harnesses:       harness.Set{&harness.Fake{Dir: t.TempDir()}},
+		Machines:        node.reg,
+		SendPeerContext: peer.SenderContext(node.reg),
 	}
 	real := &peer.Server{Service: service, Machines: node.reg, Key: node.key}
 	dp := &droppingPeerServer{}
@@ -404,10 +404,10 @@ func start503Peer(t *testing.T, node *listenerNode) *droppingPeerServer {
 		t.Fatal(err)
 	}
 	service := &deliver.Service{
-		Store:     st,
-		Harnesses: harness.Set{&harness.Fake{Dir: t.TempDir()}},
-		Machines:  node.reg,
-		SendPeer:  peer.Sender(node.reg),
+		Store:           st,
+		Harnesses:       harness.Set{&harness.Fake{Dir: t.TempDir()}},
+		Machines:        node.reg,
+		SendPeerContext: peer.SenderContext(node.reg),
 	}
 	real := &peer.Server{Service: service, Machines: node.reg, Key: node.key}
 	dp := &droppingPeerServer{}
@@ -483,10 +483,10 @@ func startBad200Peer(t *testing.T, node *listenerNode, badAttempts int, answer f
 		t.Fatal(err)
 	}
 	service := &deliver.Service{
-		Store:     st,
-		Harnesses: harness.Set{&harness.Fake{Dir: t.TempDir()}},
-		Machines:  node.reg,
-		SendPeer:  peer.Sender(node.reg),
+		Store:           st,
+		Harnesses:       harness.Set{&harness.Fake{Dir: t.TempDir()}},
+		Machines:        node.reg,
+		SendPeerContext: peer.SenderContext(node.reg),
 	}
 	real := &peer.Server{Service: service, Machines: node.reg, Key: node.key}
 	dp := &droppingPeerServer{}

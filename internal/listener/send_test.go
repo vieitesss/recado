@@ -117,7 +117,7 @@ func (n *sendNode) hold(t *testing.T, to *sendNode, body string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := &deliver.Service{Store: n.st, Machines: n.reg, SendPeer: peer.Sender(n.reg), SendPeerContext: peer.SenderContext(n.reg)}
+	svc := &deliver.Service{Store: n.st, Machines: n.reg, SendPeerContext: peer.SenderContext(n.reg)}
 	res, err := svc.Send(env, nil)
 	if err != nil || !res.Held {
 		t.Fatalf("Send = %+v, %v; want it held", res, err)

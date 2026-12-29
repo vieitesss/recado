@@ -99,10 +99,10 @@ func startStoringThenBlockingPeer(t *testing.T, node *listenerNode) (address str
 		t.Fatal(err)
 	}
 	service := &deliver.Service{
-		Store:     st,
-		Harnesses: harness.Set{&harness.Fake{Dir: t.TempDir()}},
-		Machines:  node.reg,
-		SendPeer:  peer.Sender(node.reg),
+		Store:           st,
+		Harnesses:       harness.Set{&harness.Fake{Dir: t.TempDir()}},
+		Machines:        node.reg,
+		SendPeerContext: peer.SenderContext(node.reg),
 	}
 	real := &peer.Server{Service: service, Machines: node.reg, Key: node.key}
 	storedCh := make(chan struct{})
