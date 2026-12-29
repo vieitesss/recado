@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/vieitesss/recado/internal/launch/rex"
+	"github.com/vieitesss/recado/internal/skill"
 	"github.com/vieitesss/recado/internal/testenv"
 )
 
@@ -162,5 +166,60 @@ func TestContractCallerInAnotherSession(t *testing.T) {
 	t.Setenv("REX_BLOCK", callerBlock)
 	if out, code, err := client.CloseWindow(ctx, "local", window); code != 0 || err != nil {
 		t.Errorf("rex window close %s: want exit 0, got %d, %v: %s", window, code, err, out)
+	}
+}
+
+// The rex commands the Subagent guide tells an agent to run on a window of its
+// Subagent work as written, whichever session the agent sits in.
+func TestContractSubagentGuideCommands(t *testing.T) {
+	testenv.RexServer(t)
+	ctx := context.Background()
+	client, err := rex.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, elsewhere := testenv.RexWindow(t, "caller", "exec sleep 300")
+	session, _, beside := testenv.RexWindow(t, "subagent-contract-guide", "exec sleep 300")
+
+	var commands []string
+	for _, match := range regexp.MustCompile("`([^`]*\\brex [^`]*(?:capture|send-key|window close)[^`]*)`").FindAllStringSubmatch(skill.SubagentsGuide, -1) {
+		commands = append(commands, strings.ReplaceAll(strings.Join(strings.Fields(match[1]), " "), "[-S MACHINE] ", ""))
+	}
+	slices.Sort(commands)
+	commands = slices.Compact(commands)
+	for _, verb := range []string{"capture", "send-key", "window close"} {
+		if !slices.ContainsFunc(commands, func(c string) bool { return strings.Contains(c, verb) }) {
+			t.Fatalf("skill subagents: want a `rex %s` command, got %q", verb, commands)
+		}
+	}
+
+	for _, caller := range []struct{ name, block string }{
+		{"caller in another session", elsewhere},
+		{"caller in the same session", beside},
+	} {
+		for _, command := range commands {
+			t.Run(caller.name+"/"+command, func(t *testing.T) {
+				window, block, err := client.WindowNew(ctx, "local", session, "subagent-contract-target", t.TempDir(), []string{"sh", "-c", "echo contract-guide; exec sleep 300"})
+				if err != nil {
+					t.Fatalf("rex window new -s %s: %v", session, err)
+				}
+				testenv.Eventually(t, "rex capture -b "+block+": want the terminal's text", func() (bool, string) {
+					text := client.CaptureTail(ctx, "local", block, 15)
+					return strings.Contains(text, "contract-guide"), fmt.Sprintf("%q", text)
+				})
+
+				// The name REX_BLOCK stays; the placeholders take their ids.
+				script := strings.NewReplacer("REX_BLOCK", "REX_BLOCK", "BLOCK", block, "WINDOW", window).Replace(command)
+				cmd := exec.Command("sh", "-c", script)
+				cmd.Env = append(os.Environ(), "REX_BLOCK="+caller.block)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("%s: want exit 0, got %v: %s", script, err, out)
+				}
+				if strings.Contains(command, "capture") && !strings.Contains(string(out), "contract-guide") {
+					t.Errorf("%s: want the terminal of %s, got %q", script, block, out)
+				}
+			})
+		}
 	}
 }
