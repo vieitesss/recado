@@ -36,36 +36,49 @@ type PeerIdentity struct {
 	Pinned      []machine.Peer `json:"pinned,omitempty"`
 }
 
-// PeerIdentity asks the recado on machineName for its self id, listen address
-// and key fingerprint.
-func (c Client) PeerIdentity(machineName string) (PeerIdentity, error) {
-	timeout := c.IdentifyTimeout
+// ask runs the machine subcommand args on machineName's recado, waiting timeout,
+// or fallback when that is unset, and decodes its answer into v. late words the
+// error for no answer in time, before the time waited. An answer that can't be
+// decoded is in out, with the reason in undecoded.
+func (c Client) ask(machineName string, timeout, fallback time.Duration, late string, v any, args ...string) (out []byte, undecoded, err error) {
 	if timeout <= 0 {
-		timeout = IdentifyTimeout
+		timeout = fallback
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd, err := c.commandContext(ctx, machineName, "machine", "identify", "--json")
+	cmd, err := c.commandContext(ctx, machineName, args...)
 	if err != nil {
-		return PeerIdentity{}, err
+		return nil, nil, err
 	}
 	cmd.WaitDelay = 200 * time.Millisecond
-	out, err := run(machineName, cmd, nil, false, nil)
+	out, err = run(machineName, cmd, nil, false, nil)
 	if err != nil {
 		if ctx.Err() != nil {
-			return PeerIdentity{}, fmt.Errorf("machine %q: identify timed out after %s: %w", machineName, timeout, ctx.Err())
+			return nil, nil, fmt.Errorf("%s %s: %w", late, timeout, ctx.Err())
 		}
 		if errors.Is(err, ErrRemoteUsage) {
-			return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerTooOld, err)
+			return nil, nil, fmt.Errorf("%w: %v", ErrPeerTooOld, err)
 		}
+		return nil, nil, err
+	}
+	return out, decode(machineName, args[0]+" "+args[1], out, v), nil
+}
+
+// PeerIdentity asks the recado on machineName for its self id, listen address
+// and key fingerprint.
+func (c Client) PeerIdentity(machineName string) (PeerIdentity, error) {
+	var id PeerIdentity
+	out, undecoded, err := c.ask(machineName, c.IdentifyTimeout, IdentifyTimeout,
+		fmt.Sprintf("machine %q: identify timed out after", machineName), &id,
+		"machine", "identify", "--json")
+	if err != nil {
 		return PeerIdentity{}, err
 	}
-	var id PeerIdentity
-	if err := decode(machineName, "machine identify", out, &id); err != nil {
+	if undecoded != nil {
 		if bytes.HasPrefix(out, mainIdentifyHelp) {
-			return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerTooOld, err)
+			return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerTooOld, undecoded)
 		}
-		return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerAnswerUnknown, err)
+		return PeerIdentity{}, fmt.Errorf("%w: %v", ErrPeerAnswerUnknown, undecoded)
 	}
 	if id.Listen == "" {
 		return id, nil
@@ -114,29 +127,14 @@ type CheckReport struct {
 // Check asks the recado on machineName to test the way from there to the
 // machine with the permanent id.
 func (c Client) Check(machineName, id string) (CheckReport, error) {
-	timeout := c.CheckTimeout
-	if timeout <= 0 {
-		timeout = CheckTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd, err := c.commandContext(ctx, machineName, "machine", "check", "--asked", id, "--json")
-	if err != nil {
-		return CheckReport{}, err
-	}
-	cmd.WaitDelay = 200 * time.Millisecond
-	out, err := run(machineName, cmd, nil, false, nil)
-	if err != nil {
-		if ctx.Err() != nil {
-			return CheckReport{}, fmt.Errorf("no answer over the command route within %s: %w", timeout, ctx.Err())
-		}
-		if errors.Is(err, ErrRemoteUsage) {
-			return CheckReport{}, fmt.Errorf("%w: %v", ErrPeerTooOld, err)
-		}
-		return CheckReport{}, err
-	}
 	var report CheckReport
-	if err := decode(machineName, "machine check", out, &report); err != nil || len(report.Directions) != 1 {
+	out, undecoded, err := c.ask(machineName, c.CheckTimeout, CheckTimeout,
+		"no answer over the command route within", &report,
+		"machine", "check", "--asked", id, "--json")
+	if err != nil {
+		return CheckReport{}, err
+	}
+	if undecoded != nil || len(report.Directions) != 1 {
 		if bytes.HasPrefix(out, mainIdentifyHelp) {
 			return CheckReport{}, ErrPeerTooOld
 		}
@@ -155,29 +153,14 @@ type UnpinAnswer struct {
 // id, moving what it holds for it to the way it reached it before. It succeeds
 // when that machine has no such Peer.
 func (c Client) Unpin(machineName, id string) error {
-	timeout := c.UnpinTimeout
-	if timeout <= 0 {
-		timeout = UnpinTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd, err := c.commandContext(ctx, machineName, "machine", "unpin", "--asked", id, "--json")
-	if err != nil {
-		return err
-	}
-	cmd.WaitDelay = 200 * time.Millisecond
-	out, err := run(machineName, cmd, nil, false, nil)
-	if err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("machine %q: unpin timed out after %s: %w", machineName, timeout, ctx.Err())
-		}
-		if errors.Is(err, ErrRemoteUsage) {
-			return fmt.Errorf("%w: %v", ErrPeerTooOld, err)
-		}
-		return err
-	}
 	var answer UnpinAnswer
-	if err := decode(machineName, "machine unpin", out, &answer); err != nil || !answer.Unpinned {
+	out, undecoded, err := c.ask(machineName, c.UnpinTimeout, UnpinTimeout,
+		fmt.Sprintf("machine %q: unpin timed out after", machineName), &answer,
+		"machine", "unpin", "--asked", id, "--json")
+	if err != nil {
+		return err
+	}
+	if undecoded != nil || !answer.Unpinned {
 		if bytes.HasPrefix(out, mainIdentifyHelp) {
 			return ErrPeerTooOld
 		}

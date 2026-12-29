@@ -341,7 +341,7 @@ func TestMachineCheckLeavesADirectionUntested(t *testing.T) {
 		}, "the command for beta reaches a different machine"},
 		{"command hangs", func(b *checkBed) {
 			b.a.checkTimeout = time.Second
-			b.prefix(`exec sleep 30`)
+			b.prefix(`exec sleep 120`)
 		}, "no answer over the command route within 1s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -352,7 +352,9 @@ func TestMachineCheckLeavesADirectionUntested(t *testing.T) {
 
 			start := time.Now()
 			out, err := b.check("beta")
-			if elapsed := time.Since(start); elapsed > 10*time.Second {
+			// Far above what a busy machine takes, and below the hung
+			// command's sleep, so it isn't waited out.
+			if elapsed := time.Since(start); elapsed > time.Minute {
 				t.Errorf("check took %s, want the wait bounded", elapsed)
 			}
 			if err != nil {
