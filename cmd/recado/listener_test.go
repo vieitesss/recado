@@ -123,6 +123,8 @@ type listenerBed struct {
 	bin  string
 	env  []string
 	st   *store.Store
+
+	alive *os.File // inherited by the processes started for the bed
 }
 
 func listenerEnv(dir, configDir, state string) []string {
@@ -143,25 +145,54 @@ func newListenerBed(t *testing.T, node *listenerNode) *listenerBed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A held send leaves a process sending: end it before its state is removed.
+	// A held send starts a process that sends, and returns before that process
+	// holds the instance lock. Every process started for the bed inherits
+	// alive, so the end of gone says that all of them have exited.
+	gone, alive, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// End them before their state is removed.
 	t.Cleanup(func() {
-		if info, err := os.Stat(node.lockPath()); err != nil || !info.Mode().IsRegular() {
+		defer gone.Close()
+		// Held until they have exited: one that starts late stops at the lock.
+		if lock := endPeerListener(t, node); lock != nil {
+			defer store.Unlock(lock)
+		}
+		_ = alive.Close()
+		if err := gone.SetReadDeadline(time.Now().Add(listenerWait)); err != nil {
+			t.Error(err)
 			return
 		}
-		lock, err := lifecycle.Instance{LockPath: node.lockPath(), Args: []string{"peer-listener"}}.End()
-		if err != nil {
-			t.Errorf("end the peer listener: %v", err)
-			return
+		if _, err := io.Copy(io.Discard, gone); err != nil {
+			t.Errorf("a process started for %s still runs: %v", node.name, err)
 		}
-		store.Unlock(lock)
 	})
 	return &listenerBed{
-		t:    t,
-		node: node,
-		bin:  builtRecado(t),
-		env:  listenerEnv(node.dir, node.configDir, node.state),
-		st:   st,
+		t:     t,
+		node:  node,
+		bin:   builtRecado(t),
+		env:   listenerEnv(node.dir, node.configDir, node.state),
+		st:    st,
+		alive: alive,
 	}
+}
+
+// endPeerListener ends node's peer listener and returns its instance lock, or
+// nil when the test made the lock path unusable.
+func endPeerListener(t *testing.T, node *listenerNode) *os.File {
+	if info, err := os.Stat(node.lockPath()); err == nil && !info.Mode().IsRegular() {
+		return nil
+	}
+	if err := os.MkdirAll(node.listenerDir(), store.DirMode); err != nil {
+		return nil
+	}
+	lock, err := lifecycle.Instance{LockPath: node.lockPath(), Args: []string{"peer-listener"}}.End()
+	if err != nil {
+		t.Errorf("end the peer listener: %v", err)
+		return nil
+	}
+	return lock
 }
 
 func (b *listenerBed) register(id string, pid int) {
@@ -181,6 +212,7 @@ func (b *listenerBed) register(id string, pid int) {
 func (b *listenerBed) command(bin string, args ...string) *osExec.Cmd {
 	cmd := osExec.Command(bin, args...)
 	cmd.Env = b.env
+	cmd.ExtraFiles = []*os.File{b.alive}
 	cmd.WaitDelay = listenerWait
 	return cmd
 }
