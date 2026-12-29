@@ -289,8 +289,12 @@ func TestWakeWithoutAnAgentStartsItForASend(t *testing.T) {
 	alpha.hold(t, beta, "one")
 	l := alpha.listener()
 	l.heldFor = 200 * time.Millisecond
+	// A clock the test moves: on a busy machine Wake's own writes can take
+	// longer than the limit.
+	now := time.Now()
+	l.now = func() time.Time { return now }
 	l.noteAgent()
-	time.Sleep(300 * time.Millisecond) // past the limit
+	now = now.Add(300 * time.Millisecond) // past the limit
 	started := false
 	l.Start = func() error { started = true; return nil }
 	if err := l.EnsureRunning(); err != nil || started {
