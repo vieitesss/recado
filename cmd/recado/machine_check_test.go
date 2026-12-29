@@ -368,6 +368,31 @@ func TestMachineCheckLeavesADirectionUntested(t *testing.T) {
 	}
 }
 
+func TestMachineCheckWithoutASelfIDHereStoresNone(t *testing.T) {
+	b := newCheckBed(t)
+	b.serve(b.beta)
+	writeMachinesFile(t, b.alpha.machinesPath, strings.Replace(
+		readFile(t, b.alpha.machinesPath), "id = \""+b.alpha.id+"\"", "", 1))
+	// beta can't have paired a machine that has no id, so it isn't asked.
+	asked := filepath.Join(t.TempDir(), "asked")
+	b.prefix(`touch ` + shellQuote(asked) + `; exit 1`)
+	before := snapshot(t, b.alpha, b.beta)
+
+	out, err := b.check("beta")
+	if exitCode(err) != 1 {
+		t.Fatalf("check = %v, want exit 1:\n%s", err, out)
+	}
+	wantLines(t, out,
+		"local -> beta ("+b.beta.listen+"): ok",
+		"beta -> local ("+b.alpha.listen+"): beta has not paired this machine",
+		pairAgainBeta,
+	)
+	assertUnchanged(t, before, snapshot(t, b.alpha, b.beta))
+	if _, err := os.Stat(asked); err == nil {
+		t.Error("check asked the other side")
+	}
+}
+
 func TestMachineCheckCreatesNoKey(t *testing.T) {
 	b := newCheckBed(t)
 	b.serve(b.beta)
