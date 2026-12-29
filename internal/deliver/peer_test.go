@@ -318,6 +318,34 @@ func TestUpstreamAddressOfNoPeerStaysOnOutbox(t *testing.T) {
 	}
 }
 
+// A machines.toml that cannot be read may hide a Peer, so the message must not
+// take the route of a machine that is not one: for an Upstream address that is
+// the Outbox, which the Relay reads.
+func TestSendFailsWhenMachinesFileCannotBeRead(t *testing.T) {
+	for _, to := range []string{"recado+upstream://beta1111/worker", "recado://beta/worker"} {
+		t.Run(to, func(t *testing.T) {
+			f := setup(t, false)
+			f.svc.Machines = peerRegistry(t, "beta")
+			f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
+				t.Error("sent to a Peer that could not be looked up")
+				return PeerResult{}
+			}
+			if err := os.WriteFile(f.svc.Machines.Path, []byte("[[[broken"), store.FileMode); err != nil {
+				t.Fatal(err)
+			}
+			env := peerEnvelope(t, to, false)
+			res, err := f.svc.Send(env, nil)
+			if err == nil || !strings.Contains(err.Error(), f.svc.Machines.Path) {
+				t.Errorf("Send = %+v, %v; want an error naming %s", res, err, f.svc.Machines.Path)
+			}
+			assertNothingStored(t, f, env.ID)
+			if held, err := f.st.ListHeld(); err != nil || len(held) != 0 {
+				t.Errorf("held = %+v, %v; want none", held, err)
+			}
+		})
+	}
+}
+
 func TestPeerRouteWithoutSenderDoesNotFallBack(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")

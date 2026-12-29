@@ -134,11 +134,12 @@ func waitForCondition(t *testing.T, desc string, cond func() bool) {
 }
 
 // newFIFOGate creates a FIFO kept open read-write by the test so a stub can
-// block on a read and the test can release it later. Releasing removes the
-// path first: a stub that has not opened it yet fails its redirection as
-// before, while the open file description keeps the inode alive and feeds
-// newlines to every reader that opened it before or while it was released,
-// so none of them can block waiting for a writer that never comes.
+// block on a read and the test can release it later. Releasing first puts a
+// regular file holding one empty line at the path, for a stub that has not
+// opened it yet: a stub may say it is ready before it opens the gate. The
+// open file description keeps the FIFO alive and feeds newlines to every
+// reader that opened it before or while it was released, so none of them can
+// block waiting for a writer that never comes.
 func newFIFOGate(t *testing.T, path string) func() {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
@@ -162,7 +163,11 @@ func newFIFOGate(t *testing.T, path string) func() {
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
-			_ = unix.Unlink(path)
+			// Renamed over the FIFO, so the path is never missing.
+			next := path + ".released"
+			if err := os.WriteFile(next, []byte("\n"), 0o600); err == nil {
+				_ = os.Rename(next, path)
+			}
 			close(released)
 		})
 	}
