@@ -165,6 +165,9 @@ func TestSkillStatusReportsEveryPartItCan(t *testing.T) {
 
 func TestSkillReportsUnresolvedShimDirectories(t *testing.T) {
 	home := t.TempDir()
+	// With no HOME, a relative path lands here.
+	cwd := t.TempDir()
+	t.Chdir(cwd)
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	a := &app{Root: filepath.Join(t.TempDir(), "state"), Harnesses: harness.Set{
@@ -190,6 +193,9 @@ func TestSkillReportsUnresolvedShimDirectories(t *testing.T) {
 				}
 			}
 		})
+	}
+	if written, err := os.ReadDir(cwd); err != nil || len(written) > 0 {
+		t.Errorf("the working directory got %v (%v), want nothing", written, err)
 	}
 }
 
