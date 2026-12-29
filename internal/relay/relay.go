@@ -510,7 +510,6 @@ func (s *pullStop) isStopping() bool {
 // signal stops the pull. It calls interrupt to end a delivery's wait for a
 // lock, and cancels the stream once no delivery is under way.
 func (s *pullStop) signal(ctx context.Context, stopWatch <-chan struct{}, interrupt context.CancelFunc) {
-	interrupt()
 	s.mu.Lock()
 	if s.stopping {
 		s.mu.Unlock()
@@ -518,6 +517,7 @@ func (s *pullStop) signal(ctx context.Context, stopWatch <-chan struct{}, interr
 	}
 	s.stopping = true
 	s.mu.Unlock()
+	interrupt()
 	for {
 		s.mu.Lock()
 		delivering := s.delivering
