@@ -157,6 +157,9 @@ curl -fsSL --create-dirs -o ~/.config/rex/recado.lua \
   https://raw.githubusercontent.com/vieitesss/recado/main/rex/recado.lua
 ```
 
+**Recado: Go to Agent** needs an app that can show Rex's prompts: the Rex app
+can, `brex` can't yet. **Recado: Open TUI** works in both.
+
 The plugin binds no key. Add these lines to `init.lua`, with the keys you like,
 then run `rex config reload`:
 
@@ -300,16 +303,25 @@ live. After the last local agent ends, the peer listener keeps trying to send
 held messages for up to 24 hours. After 24 hours, it stops until the next local
 session starts or you run `recado send`.
 
-When a message does not get through, run `recado outbox` to see held messages
-and the `LAST ERROR` for each. In `LAST ERROR`, `context deadline exceeded`
-usually means a firewall or access rule drops the connection.
-`connection refused` means the port is reachable, but nothing listens on it.
-That error is normal while no agent is live on the other machine. Check
-`peer-listener/listener.log` in the state directory for bind errors, connection
-failures, and refused messages. If a machine was reinstalled and its key
-changed, run `recado machine add rpi ssh rpi` again in a terminal to pin the
-new key. To go back to the command prefix and Relay, run
-`recado machine unpin rpi`.
+When messages don't arrive, first run `recado machine check rpi`. It tests both
+directions and prints a line for each, with what to do about each one that
+fails:
+
+```
+local -> rpi (192.0.2.20:17236): ok
+rpi -> local (192.0.2.10:17236): no answer in time
+  something drops the connection: allow incoming TCP port 17236 on this machine, in its firewall and in Tailscale's access rules
+```
+
+It connects with the pinned keys, sends no message and changes nothing. The way
+from `rpi` is tested over the command prefix; on a machine without one, it
+prints the command to run on the other. It exits `0` when every direction tested
+works, `1` otherwise, and `--json` prints the same facts.
+
+If both directions work and a message is still held, `recado outbox` shows its
+`LAST ERROR`, and `peer-listener/listener.log` in the state directory records
+bind errors, connection failures and refused messages. To go back to the command
+prefix and Relay, run `recado machine unpin rpi`.
 
 Both sides must pin each other's key fingerprint before any connection succeeds
 over mutual TLS 1.3. recado refuses a wrong or unknown key and never falls back

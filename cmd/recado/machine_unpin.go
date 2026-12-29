@@ -32,10 +32,7 @@ one. Without one it unpins here and prints the command to run there.`,
 			if err != nil {
 				return err
 			}
-			p, err := r.LookupPeer(args[0])
-			if errors.Is(err, machine.ErrUnknownPeer) {
-				p, err = r.LookupPeerByID(args[0])
-			}
+			p, err := lookupPeerArg(r, args[0])
 			if errors.Is(err, machine.ErrUnknownPeer) {
 				return a.alreadyUnpinned(cmd, r, args[0], asked)
 			}
