@@ -299,3 +299,12 @@ func TestMachineLsOfAMachineThatIsNotAPeer(t *testing.T) {
 		t.Errorf("machine ls made the state directory: %v", err)
 	}
 }
+
+func TestMachineLsWithNoMachinesListsNoneInJSON(t *testing.T) {
+	node := newListenerNode(t, "alpha", "alpha1111", "")
+	bed := newListenerBed(t, node)
+	out, _ := mustNodeCLI(t, bed, "", "machine", "ls", "--json")
+	if got, want := strings.Join(strings.Fields(out), ""), `{"machines":[]}`; got != want {
+		t.Errorf("machine ls --json = %s, want %s", got, want)
+	}
+}
