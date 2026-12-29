@@ -131,8 +131,11 @@ func TestMachineRmDropsAMessageSentWhileItRuns(t *testing.T) {
 }
 
 func TestMachineRmStopsSendsFromDeliveringWhatItDrops(t *testing.T) {
-	alpha, beta, bed := heldForRm(t, "sender-a")
+	alpha, beta, bed := heldForRm(t)
 	beta.pin(alpha)
+	bed.noSender()
+	bed.register("sender-a", deadPID)
+	mustNodeCLI(t, bed, "sender-a", "send", "recado://beta/worker", "from sender-a")
 	betaBed := newListenerBed(t, beta)
 	betaBed.register("worker", os.Getpid())
 	startPeerListener(t, betaBed)

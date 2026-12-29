@@ -168,16 +168,23 @@ func (a *app) lockHeldSender(peerID string) (release func(), err error) {
 	if err != nil {
 		return nil, err
 	}
+	// The background sender gives up its try while the removal is marked.
+	unmark, err := svc.Store.MarkHeldRemoval(peerID)
+	if err != nil {
+		return nil, fmt.Errorf("its held messages could not be locked: %w", err)
+	}
 	deadline := time.Now().Add(senderWait)
 	for {
 		release, ok, err := svc.Store.TryLockHeldSender(peerID)
 		if err != nil {
+			unmark()
 			return nil, fmt.Errorf("its held messages could not be locked: %w", err)
 		}
 		if ok {
-			return release, nil
+			return func() { release(); unmark() }, nil
 		}
 		if time.Now().After(deadline) {
+			unmark()
 			return nil, errors.New("messages are being sent to it")
 		}
 		time.Sleep(10 * time.Millisecond)

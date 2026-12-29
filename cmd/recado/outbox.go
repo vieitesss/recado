@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -103,9 +104,25 @@ func (a *app) listHeldOutbox(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	machines, err := a.machineRegistry()
+	if err != nil {
+		return err
+	}
+	// Without the Peers the messages are still listed, with their own errors.
+	peers, err := machines.ListPeers()
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", err)
+	}
+	pinned := map[string]string{}
+	for _, p := range peers {
+		pinned[p.Name] = p.ID
+	}
 	now := a.nowTime()
 	views := make([]heldOutboxView, 0, len(msgs))
 	for _, m := range msgs {
+		if name := m.Envelope.To.Machine; pinned[name] != "" && pinned[name] != m.PeerID {
+			m.LastError = fmt.Sprintf("machine %q is now pinned with another permanent id, so this message is not sent", name)
+		}
 		views = append(views, heldOutboxView{
 			ID:        m.Envelope.ID,
 			Sender:    m.Envelope.From.String(),

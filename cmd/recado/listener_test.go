@@ -143,6 +143,18 @@ func newListenerBed(t *testing.T, node *listenerNode) *listenerBed {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A held send leaves a process sending: end it before its state is removed.
+	t.Cleanup(func() {
+		if info, err := os.Stat(node.lockPath()); err != nil || !info.Mode().IsRegular() {
+			return
+		}
+		lock, err := lifecycle.Instance{LockPath: node.lockPath(), Args: []string{"peer-listener"}}.End()
+		if err != nil {
+			t.Errorf("end the peer listener: %v", err)
+			return
+		}
+		store.Unlock(lock)
+	})
 	return &listenerBed{
 		t:    t,
 		node: node,
