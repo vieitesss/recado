@@ -14,6 +14,7 @@ import (
 var guarded = []string{
 	"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
 	"RECADO_STATE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_ENV_FILE", "WAYLAND_DISPLAY",
+	"CLAUDE_CODE_MESSAGING_SOCKET", "REX_BIN_DIR",
 }
 
 func TestGuardGivesTestsAndTheirChildrenAThrowawayHome(t *testing.T) {
