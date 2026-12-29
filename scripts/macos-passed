@@ -1,0 +1,13 @@
+#!/bin/sh
+# Prints the URL of each successful macOS test job that ran on exactly this
+# commit, and nothing when there is none. Fails only when GitHub cannot be asked.
+#   scripts/macos-passed <full commit sha>
+# Jobs are judged by their own conclusion: a run that skipped macOS is green.
+# Pull request runs don't count, as they test a merge with the base branch.
+set -eu
+runs=$(gh api --paginate "repos/{owner}/{repo}/actions/workflows/macos.yml/runs?head_sha=${1:?commit sha}&per_page=100" \
+	--jq '.workflow_runs[] | select(.event != "pull_request") | .id')
+for run in $runs; do
+	gh api --paginate "repos/{owner}/{repo}/actions/runs/$run/jobs?filter=all&per_page=100" \
+		--jq '.jobs[] | select(.name == "test" and .conclusion == "success") | .html_url'
+done
