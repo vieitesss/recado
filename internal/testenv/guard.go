@@ -50,10 +50,11 @@ func Guard() (func(), error) {
 const guardedEnv = "RECADO_TEST_GUARDED"
 
 // ownerVars name folders and files of the owner. Unset, they fall back to
-// below HOME.
+// below HOME, or to nothing.
 var ownerVars = []string{
 	"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
 	"RECADO_STATE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_ENV_FILE",
+	"CLAUDE_CODE_MESSAGING_SOCKET", "REX_BIN_DIR",
 }
 
 // guardHome also returns the throwaway folder, which holds the home.

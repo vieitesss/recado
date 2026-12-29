@@ -34,7 +34,8 @@ throwaway_home() {
 	mkdir -m 700 "$test_tmp/run"
 	export HOME="$test_tmp/home" XDG_RUNTIME_DIR="$test_tmp/run" WAYLAND_DISPLAY=wayland-nowhere
 	unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME \
-		RECADO_STATE_DIR CODEX_HOME CLAUDE_CONFIG_DIR CLAUDE_ENV_FILE
+		RECADO_STATE_DIR CODEX_HOME CLAUDE_CONFIG_DIR CLAUDE_ENV_FILE \
+		CLAUDE_CODE_MESSAGING_SOCKET REX_BIN_DIR
 }
 
 if [ "${1:-}" = "--contract" ]; then
