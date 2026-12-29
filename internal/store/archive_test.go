@@ -428,8 +428,9 @@ func TestListWhenTheDirectoryChangesOnEveryRead(t *testing.T) {
 	if gotIDs := ids(got.agents); !slices.Equal(gotIDs, []string{"sub-1", "sub-2"}) {
 		t.Errorf("List = %v, want sub-1 and sub-2", gotIDs)
 	}
-	if reads != maxDirReads {
-		t.Errorf("directory read %d times, want %d when every read sees a change", reads, maxDirReads)
+	// One more read, under the lock, follows reads that never settled.
+	if reads != maxDirReads+1 {
+		t.Errorf("directory read %d times, want %d when every read sees a change", reads, maxDirReads+1)
 	}
 }
 
