@@ -293,7 +293,7 @@ func TestChildScriptLimitsEachSubagent(t *testing.T) {
 
 // TestChildScriptLeavesRoomOnTheMachine checks the shared cap on a 64 GiB
 // Machine: the ceiling is 40265318K, the reserve 10066329K and the floor what
-// the Subagents use plus 3145728K.
+// the Subagents use, without file cache, plus 3145728K.
 func TestChildScriptLeavesRoomOnTheMachine(t *testing.T) {
 	const (
 		name    = "subagent-build-cap001"
@@ -324,6 +324,9 @@ func TestChildScriptLeavesRoomOnTheMachine(t *testing.T) {
 		{"file cache is not counted twice", meminfo(20000000), show(8 * gib), stat(gib, gib), "16225127K"},
 		{"running Subagents use more than the room", meminfo(2000000), show(30 * gib), stat(0, 0), "34603008K"},
 		{"floor is above the ceiling", meminfo(2000000), show(40 * gib), stat(0, 0), "45088768K"},
+		{"file cache does not raise the floor on an 8 GB Machine", "MemTotal:        8388608 kB\nMemAvailable:    6291456 kB\n", show(4 * gib), stat(2*gib, gib+gib/2), "5033164K"},
+		{"real use without file cache raises the cap", meminfo(2000000), show(30 * gib), stat(gib, gib), "32505856K"},
+		{"file cache larger than MemoryCurrent counts as nothing in use", meminfo(20000000), show(gib), stat(gib, gib), "9933671K"},
 		{"no meminfo", "", "", "", "60%"},
 		{"no MemTotal", "MemAvailable:   20000000 kB\n", "", "", "60%"},
 		{"no MemAvailable", "MemTotal:       67108864 kB\n", "", "", "60%"},

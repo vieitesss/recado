@@ -175,8 +175,9 @@ has no limits. Each launch applies these limits:
 - All Subagents together share 2 GB of swap and a shared memory cap set at each
   launch. That cap is the lower of 60% of RAM and what the Subagents use plus
   what the Machine has available, minus the 15% reserve. It is never set below
-  what the Subagents use plus 3 GB. On a small Machine, the shared cap can be
-  lower than a Subagent's own limit.
+  what the Subagents use plus 3 GB. Their use does not count file cache, which
+  the kernel frees before it kills anything. On a small Machine, the shared cap
+  can be lower than a Subagent's own limit.
 - When an older systemd rejects the limits per Subagent, the launch runs with
   the shared cap only. When `systemd-run`, its user manager, or `timeout` is
   absent or fails, or a manager step takes over 5 seconds, the launch runs
