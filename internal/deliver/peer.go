@@ -46,6 +46,10 @@ type PeerChecker func(p machine.Peer, env envelope.Envelope) error
 
 const defaultPeerSendWindow = 3 * time.Second
 
+// errUnpinned means the Peer was unpinned after the route was chosen and before
+// the message was saved for it.
+var errUnpinned = errors.New("the machine is no longer a Peer")
+
 func (s *Service) peerSendWindow() time.Duration {
 	if s.PeerSendWindow > 0 {
 		return s.PeerSendWindow
@@ -90,8 +94,20 @@ func (s *Service) toPeer(env envelope.Envelope, p machine.Peer) (result Result, 
 	if err != nil {
 		return Result{}, fmt.Errorf("message was not saved for machine %q: %v", p.Name, err)
 	}
-	if err := s.Store.EnqueueHeld(p.ID, env, s.nowTime()); err != nil {
+	// Unpinning empties the queue and drops the pin under the queue's lock, so
+	// this check leaves nothing held for a machine that is no longer a Peer.
+	pinned := func() error {
+		current, err := s.Machines.LookupPeer(p.Name)
+		if errors.Is(err, machine.ErrUnknownPeer) || (err == nil && current.ID != p.ID) {
+			return errUnpinned
+		}
+		return err
+	}
+	if err := s.Store.EnqueueHeldIf(p.ID, env, s.nowTime(), pinned); err != nil {
 		waiter.Close()
+		if errors.Is(err, errUnpinned) {
+			return Result{}, err
+		}
 		return Result{}, fmt.Errorf("message was not saved for machine %q: %v", p.Name, err)
 	}
 	defer waiter.Close()
