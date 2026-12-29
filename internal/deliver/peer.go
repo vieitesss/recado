@@ -25,9 +25,9 @@ const (
 	PeerUncertain             // the connection broke after the request was sent
 )
 
-// PeerResult is what a PeerSender reports. Reason is set for PeerRefused, Err
-// for PeerNotSent and PeerUncertain, and KeyFailure marks a wrong or unknown
-// key.
+// PeerResult is what a PeerSenderContext reports. Reason is set for
+// PeerRefused, Err for PeerNotSent and PeerUncertain, and KeyFailure marks a
+// wrong or unknown key.
 type PeerResult struct {
 	Outcome    PeerOutcome
 	Code       string
@@ -36,11 +36,9 @@ type PeerResult struct {
 	KeyFailure bool
 }
 
-// PeerSender hands env to p and reports what became of it, having already
-// retried once when it could not tell whether the Peer stored the message.
-type PeerSender func(p machine.Peer, env envelope.Envelope) PeerResult
-
-// PeerSenderContext is PeerSender with a context bounding the attempts.
+// PeerSenderContext hands env to p and reports what became of it, having
+// already retried once when it could not tell whether the Peer stored the
+// message. ctx bounds the attempts.
 type PeerSenderContext func(ctx context.Context, p machine.Peer, env envelope.Envelope) PeerResult
 
 // PeerChecker reports whether env can be sent to p at all, before it is held.
@@ -56,10 +54,7 @@ func (s *Service) peerSendWindow() time.Duration {
 }
 
 func (s *Service) sendPeer(ctx context.Context, p machine.Peer, env envelope.Envelope) PeerResult {
-	if s.SendPeerContext != nil {
-		return s.SendPeerContext(ctx, p, env)
-	}
-	return s.SendPeer(p, env)
+	return s.SendPeerContext(ctx, p, env)
 }
 
 func (s *Service) toPeer(env envelope.Envelope, p machine.Peer) (result Result, err error) {
@@ -72,7 +67,7 @@ func (s *Service) toPeer(env envelope.Envelope, p machine.Peer) (result Result, 
 	if !env.From.IsLocal() {
 		return Result{}, fmt.Errorf("%w for peer send: %s", ErrNonLocalSender, env.From)
 	}
-	if s.SendPeer == nil && s.SendPeerContext == nil {
+	if s.SendPeerContext == nil {
 		return Result{}, fmt.Errorf("message was not sent to machine %q: peer delivery is not configured", p.Name)
 	}
 	if len(env.Attachments) > 0 {

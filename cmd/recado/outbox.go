@@ -109,19 +109,22 @@ func (a *app) listHeldOutbox(cmd *cobra.Command) error {
 		return err
 	}
 	// Without the Peers the messages are still listed, with their own errors.
-	peers, err := machines.ListPeers()
-	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", err)
+	peers, peersErr := machines.ListPeers()
+	if peersErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", peersErr)
 	}
-	pinned := map[string]string{}
+	pinned, pinnedIDs := map[string]string{}, map[string]bool{}
 	for _, p := range peers {
-		pinned[p.Name] = p.ID
+		pinned[p.Name], pinnedIDs[p.ID] = p.ID, true
 	}
 	now := a.nowTime()
 	views := make([]heldOutboxView, 0, len(msgs))
 	for _, m := range msgs {
-		if name := m.Envelope.To.Machine; pinned[name] != "" && pinned[name] != m.PeerID {
-			m.LastError = fmt.Sprintf("machine %q is now pinned with another permanent id, so this message is not sent", name)
+		switch to := m.Envelope.To; {
+		case to.Upstream && peersErr == nil && !pinnedIDs[to.Machine]:
+			m.LastError = fmt.Sprintf("no machine is pinned with permanent id %q, so this message is not sent", to.Machine)
+		case !to.Upstream && pinned[to.Machine] != "" && pinned[to.Machine] != m.PeerID:
+			m.LastError = fmt.Sprintf("machine %q is now pinned with another permanent id, so this message is not sent", to.Machine)
 		}
 		views = append(views, heldOutboxView{
 			ID:        m.Envelope.ID,
