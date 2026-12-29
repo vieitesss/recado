@@ -10,7 +10,7 @@ import (
 
 const (
 	maxLoadPerCore     = 0.75
-	memoryReserveRatio = 0.15
+	MemoryReserveRatio = 0.15
 	kbPerGB            = 1048576
 	SubagentBudgetKB   = 3 * kbPerGB
 	maxTempMilliC      = 75000
@@ -111,7 +111,7 @@ func decide(now time.Time, hosts []hostMeasurement, records []state.Record, open
 
 		availKB := h.availBytes / 1024
 		totalKB := h.totalBytes / 1024
-		leftAfterReserveKB := float64(availKB) - memoryReserveRatio*float64(totalKB)
+		leftAfterReserveKB := float64(availKB) - MemoryReserveRatio*float64(totalKB)
 		memoryOK := leftAfterReserveKB >= float64(chargeKB)
 
 		var why []string

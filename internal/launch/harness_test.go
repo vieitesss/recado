@@ -1151,6 +1151,13 @@ const systemctlStub = `#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$FIXTURE_DIR/systemctl.log"
 if [ -f "$FIXTURE_DIR/systemctl-fail" ]; then exit 1; fi
+if [ "${2:-}" = show ]; then
+    if [ -f "$FIXTURE_DIR/slice-show" ]; then
+        cat "$FIXTURE_DIR/slice-show"
+    else
+        printf '%s\n' "MemoryCurrent=[not set]" "ControlGroup="
+    fi
+fi
 exit 0
 `
 

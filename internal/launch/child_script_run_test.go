@@ -198,7 +198,7 @@ func TestChildScriptRunsInSharedMemorySlice(t *testing.T) {
 			}
 
 			systemctlLog := readFileString(t, filepath.Join(c.root, "systemctl.log"))
-			lines := nonEmptyLines(systemctlLog)
+			lines := setPropertyCalls(t, c)
 			wantSet := "--user set-property --runtime recado-subagents.slice MemoryMax=60% MemorySwapMax=2G"
 			if len(lines) != 2 {
 				t.Fatalf("systemctl calls = %d, want 2:\n%s", len(lines), systemctlLog)
@@ -288,6 +288,93 @@ func TestChildScriptLimitsEachSubagent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestChildScriptLeavesRoomOnTheMachine checks the shared cap on a 64 GiB
+// Machine: the ceiling is 40265318K, the reserve 10066329K and the floor what
+// the Subagents use plus 3145728K.
+func TestChildScriptLeavesRoomOnTheMachine(t *testing.T) {
+	const (
+		name    = "subagent-build-cap001"
+		cgroup  = "/user.slice/recado.slice/recado-subagents.slice"
+		gib     = 1 << 30
+		ceiling = "40265318K"
+	)
+	meminfo := func(availKB int) string {
+		return fmt.Sprintf("MemTotal:       67108864 kB\nMemFree:         1048576 kB\nMemAvailable:   %d kB\n", availKB)
+	}
+	show := func(current int) string {
+		return fmt.Sprintf("ControlGroup=%s\nMemoryCurrent=%d\n", cgroup, current)
+	}
+	stat := func(inactive, active int) string {
+		return fmt.Sprintf("anon 4096\nfile 4096\ninactive_anon 8192\nactive_anon 8192\ninactive_file %d\nactive_file %d\n", inactive, active)
+	}
+	tests := []struct {
+		name    string
+		meminfo string // empty: no /proc/meminfo to read
+		show    string // empty: the slice does not exist yet
+		stat    string // empty: no memory.stat to read
+		want    string
+	}{
+		{"free Machine", meminfo(60000000), "", "", ceiling},
+		{"busy Machine", meminfo(20000000), "", "", "9933671K"},
+		{"first Launch on a full Machine", meminfo(10000000), "", "", "3145728K"},
+		{"file cache is not counted twice", meminfo(20000000), show(8 * gib), stat(gib, gib), "16225127K"},
+		{"running Subagents use more than the room", meminfo(2000000), show(30 * gib), stat(0, 0), "34603008K"},
+		{"floor is above the ceiling", meminfo(2000000), show(40 * gib), stat(0, 0), "45088768K"},
+		{"no meminfo", "", "", "", "60%"},
+		{"no MemTotal", "MemAvailable:   20000000 kB\n", "", "", "60%"},
+		{"no MemAvailable", "MemTotal:       67108864 kB\n", "", "", "60%"},
+		{"MemAvailable is not a number", "MemTotal:       67108864 kB\nMemAvailable:   unknown kB\n", "", "", "60%"},
+		{"slice says nothing", meminfo(20000000), "\n", "", "60%"},
+		{"MemoryCurrent is not a number", meminfo(20000000), "ControlGroup=" + cgroup + "\nMemoryCurrent=unknown\n", stat(0, 0), "60%"},
+		{"existing slice without MemoryCurrent", meminfo(20000000), "ControlGroup=" + cgroup + "\nMemoryCurrent=[not set]\n", stat(0, 0), "60%"},
+		{"existing slice without a cgroup path", meminfo(20000000), "ControlGroup=\nMemoryCurrent=4096\n", stat(0, 0), "60%"},
+		{"no memory.stat", meminfo(20000000), show(8 * gib), "", "60%"},
+		{"no active_file", meminfo(20000000), show(8 * gib), "inactive_file 4096\n", "60%"},
+	}
+	for _, sh := range childScriptShells(t) {
+		t.Run(sh.name, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					c := newChildScriptCase(t, systemdRunStub, systemctlStub)
+					for _, file := range []struct{ path, data string }{
+						{"proc/meminfo", tc.meminfo},
+						{"slice-show", tc.show},
+						{"sys/fs/cgroup" + cgroup + "/memory.stat", tc.stat},
+					} {
+						if file.data == "" {
+							continue
+						}
+						if err := os.MkdirAll(filepath.Dir(filepath.Join(c.root, file.path)), 0o755); err != nil {
+							t.Fatalf("mkdir for %s: %v", file.path, err)
+						}
+						writeAttachment(t, c.root, file.path, file.data)
+					}
+					stderr, _, _, _, _ := c.run(t, sh.path, name, "out", "brief\n")
+					if stderr != "" {
+						t.Fatalf("unexpected stderr:\n%s", stderr)
+					}
+					want := "--user set-property --runtime recado-subagents.slice MemoryMax=" + tc.want + " MemorySwapMax=2G"
+					if got := setPropertyCalls(t, c); len(got) != 1 || got[0] != want {
+						t.Fatalf("set-property calls = %q, want %q", got, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// setPropertyCalls returns the systemctl calls that set the shared cap.
+func setPropertyCalls(t *testing.T, c childScriptCase) []string {
+	t.Helper()
+	var calls []string
+	for _, line := range nonEmptyLines(readFileString(t, filepath.Join(c.root, "systemctl.log"))) {
+		if strings.Contains(line, "set-property") {
+			calls = append(calls, line)
+		}
+	}
+	return calls
 }
 
 // scopeCalls returns the systemd-run calls that asked for a scope.

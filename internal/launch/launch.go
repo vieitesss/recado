@@ -57,31 +57,78 @@ const (
 	subagentRAMDivisor = 4
 	// subagentMemoryMinKB is the budget Placement charges for a Subagent, so no limit is below it.
 	subagentMemoryMinKB = placement.SubagentBudgetKB
+	// sharedCapPercent is the most RAM all Subagents together get, so 40% stays for the owner and the system even on a free Machine.
+	sharedCapPercent = 60
+	// sharedReservePercent is what Placement keeps free on a Machine.
+	sharedReservePercent = int(placement.MemoryReserveRatio * 100)
 )
 
 // memoryCapScript runs the Subagent in its own limited scope inside the shared capped slice, probing before exec because there is no way back.
 var memoryCapScript = `
 subagent_timeout=5
-# The Machine may be remote, so the memory limit is worked out here.
-subagent_memory_kb=` + strconv.Itoa(subagentMemoryMinKB) + `
+subagent_is_number() {
+	case $1 in
+	"" | *[!0-9]*) return 1 ;;
+	esac
+}
+# The Machine may be remote, so both memory limits are worked out here, in KiB.
+subagent_total_kb= subagent_available_kb=
 if [ -r "${SUBAGENT_PLACE_ROOT:-}/proc/meminfo" ]; then
 	while read -r subagent_key subagent_value subagent_unit; do
-		[ "$subagent_key" = MemTotal: ] || continue
-		case $subagent_value in
-		"" | *[!0-9]*) ;;
-		*)
-			if [ "$((subagent_value / ` + strconv.Itoa(subagentRAMDivisor) + `))" -gt "$subagent_memory_kb" ]; then
-				subagent_memory_kb=$((subagent_value / ` + strconv.Itoa(subagentRAMDivisor) + `))
-			fi
-			;;
+		case $subagent_key in
+		MemTotal:) subagent_total_kb=$subagent_value ;;
+		MemAvailable:) subagent_available_kb=$subagent_value ;;
 		esac
 	done <"${SUBAGENT_PLACE_ROOT:-}/proc/meminfo"
 fi
+subagent_memory_kb=` + strconv.Itoa(subagentMemoryMinKB) + `
+if subagent_is_number "$subagent_total_kb" && [ "$((subagent_total_kb / ` + strconv.Itoa(subagentRAMDivisor) + `))" -gt "$subagent_memory_kb" ]; then
+	subagent_memory_kb=$((subagent_total_kb / ` + strconv.Itoa(subagentRAMDivisor) + `))
+fi
+# The shared cap leaves room for the owner's programs, but is never below what the Subagents use plus one budget, or the kernel would kill them.
+subagent_shared_cap() {
+	subagent_shared_max=` + strconv.Itoa(sharedCapPercent) + `%
+	subagent_is_number "$subagent_total_kb" && subagent_is_number "$subagent_available_kb" || return 0
+	subagent_current= subagent_cgroup=
+	while IFS= read -r subagent_line; do
+		case $subagent_line in
+		MemoryCurrent=*) subagent_current=${subagent_line#*=} ;;
+		ControlGroup=*) subagent_cgroup=${subagent_line#*=} ;;
+		esac
+	done <<EOF
+$(timeout "$subagent_timeout" systemctl --user show ` + subagentSlice + ` --property=MemoryCurrent --property=ControlGroup 2>/dev/null)
+EOF
+	# A slice that does not exist yet holds nothing.
+	subagent_current_kb=0 subagent_cache_kb=0
+	if [ "$subagent_current" != "[not set]" ] || [ -n "$subagent_cgroup" ]; then
+		subagent_inactive= subagent_active=
+		subagent_stat="${SUBAGENT_PLACE_ROOT:-}/sys/fs/cgroup$subagent_cgroup/memory.stat"
+		if [ -n "$subagent_cgroup" ] && [ -r "$subagent_stat" ]; then
+			while read -r subagent_key subagent_value; do
+				case $subagent_key in
+				inactive_file) subagent_inactive=$subagent_value ;;
+				active_file) subagent_active=$subagent_value ;;
+				esac
+			done <"$subagent_stat"
+		fi
+		subagent_is_number "$subagent_current" && subagent_is_number "$subagent_inactive" && subagent_is_number "$subagent_active" || return 0
+		subagent_current_kb=$((subagent_current / 1024))
+		subagent_cache_kb=$(((subagent_inactive + subagent_active) / 1024))
+	fi
+	subagent_ceiling_kb=$((subagent_total_kb * ` + strconv.Itoa(sharedCapPercent) + ` / 100))
+	# MemAvailable already counts the file cache as free.
+	subagent_cap_kb=$((subagent_current_kb - subagent_cache_kb + subagent_available_kb - subagent_total_kb * ` + strconv.Itoa(sharedReservePercent) + ` / 100))
+	subagent_floor_kb=$((subagent_current_kb + ` + strconv.Itoa(subagentMemoryMinKB) + `))
+	[ "$subagent_cap_kb" -le "$subagent_ceiling_kb" ] || subagent_cap_kb=$subagent_ceiling_kb
+	[ "$subagent_cap_kb" -ge "$subagent_floor_kb" ] || subagent_cap_kb=$subagent_floor_kb
+	subagent_shared_max=${subagent_cap_kb}K
+}
 # Probe before exec: after exec there is no way back to an uncapped start.
 if command -v systemd-run >/dev/null 2>&1 &&
 	command -v systemctl >/dev/null 2>&1 &&
 	command -v timeout >/dev/null 2>&1 &&
-	timeout "$subagent_timeout" systemctl --user set-property --runtime ` + subagentSlice + ` MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1; then
+	subagent_shared_cap &&
+	timeout "$subagent_timeout" systemctl --user set-property --runtime ` + subagentSlice + ` MemoryMax=$subagent_shared_max MemorySwapMax=2G >/dev/null 2>&1; then
 	# Older systemd-run lacks --expand-environment=no and rejects it, so ask before passing it.
 	subagent_expand=
 	case "$(timeout "$subagent_timeout" systemd-run --help 2>/dev/null)" in
