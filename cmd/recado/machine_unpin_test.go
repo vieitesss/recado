@@ -30,9 +30,10 @@ type unpinBed struct {
 	senderLocks map[*listenerBed]func()
 }
 
-// The stand-in runs $HOSTS/HOST. When $HOSTS/HOST.before or .after holds a
-// shell line it runs around the command named there, once; kill -9 $PPID in it
-// ends the recado that ran ssh.
+// The stand-in runs $HOSTS/HOST and adds "HOST KIND" to $HOSTS/log before each
+// command. When $HOSTS/HOST.before or .after holds a shell line it runs around
+// the command of the kind named there, once, after letting as many pass as the
+// number following the kind; kill -9 $PPID in it ends the recado that ran ssh.
 const standInSSH = `#!/bin/sh
 while [ "$1" = -o ]; do shift 2; done
 host=$1; shift
@@ -42,9 +43,13 @@ if [ -e "$HOSTS/$host.off" ]; then echo "ssh: connect to host $host port 22: Con
 hook() {
 	f="$HOSTS/$host.$1"
 	[ -e "$f" ] || return 0
-	read -r command < "$f"
+	read -r command skip < "$f"
 	[ "$command" = "$2" ] || return 0
 	line=$(sed -n 2p "$f")
+	if [ "${skip:-0}" -gt 0 ]; then
+		printf '%s %s\n%s\n' "$command" $((skip - 1)) "$line" > "$f"
+		return 0
+	fi
 	rm "$f"
 	eval "$line"
 }
@@ -53,6 +58,7 @@ case "$1 $2" in
 "deliver --json") kind=deliver ;;
 *) kind=other ;;
 esac
+echo "$host $kind" >> "$HOSTS/log"
 hook before $kind
 "$HOSTS/$host" "$@"
 rc=$?
