@@ -168,6 +168,8 @@ func TestSkillReportsUnresolvedShimDirectories(t *testing.T) {
 	// With no HOME, a relative path lands here.
 	cwd := t.TempDir()
 	t.Chdir(cwd)
+	// None of the owner's harnesses: status would run them without a home.
+	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	a := &app{Root: filepath.Join(t.TempDir(), "state"), Harnesses: harness.Set{
