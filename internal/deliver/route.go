@@ -61,24 +61,32 @@ func (s *Service) PassOn(env envelope.Envelope) (Result, error) {
 	return s.deliverOnRoute(env, false, nil)
 }
 
-// routeOf is the one place that maps a recipient to its outbound route.
+// routeOf is the one place that maps a recipient to its outbound route. A
+// recado address names a Peer by the name it was pinned under, and an Upstream
+// address by its permanent id.
 func (s *Service) routeOf(env envelope.Envelope) (OutboundRoute, machine.Peer, error) {
-	switch {
-	case env.To.Upstream:
-		return RouteOutbox, machine.Peer{}, nil
-	case env.To.IsLocal():
+	if env.To.IsLocal() {
 		return RouteMailbox, machine.Peer{}, nil
 	}
-	if s.Machines != nil {
-		p, err := s.Machines.LookupPeer(env.To.Machine)
-		switch {
-		case err == nil:
-			return RoutePeer, p, nil
-		case !errors.Is(err, machine.ErrUnknownPeer):
-			return "", machine.Peer{}, err
-		}
+	other := RouteCommand
+	if env.To.Upstream {
+		other = RouteOutbox
 	}
-	return RouteCommand, machine.Peer{}, nil
+	if s.Machines == nil {
+		return other, machine.Peer{}, nil
+	}
+	lookup := s.Machines.LookupPeer
+	if env.To.Upstream {
+		lookup = s.Machines.LookupPeerByID
+	}
+	p, err := lookup(env.To.Machine)
+	switch {
+	case err == nil:
+		return RoutePeer, p, nil
+	case errors.Is(err, machine.ErrUnknownPeer):
+		return other, machine.Peer{}, nil
+	}
+	return "", machine.Peer{}, err
 }
 
 // deliverOnRoute sends an envelope along routeOf's choice and reports the

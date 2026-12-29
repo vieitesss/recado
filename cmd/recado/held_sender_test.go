@@ -109,10 +109,16 @@ func TestOutboxSaysAMessageForAnOldPermanentIDIsNotSent(t *testing.T) {
 	stopAtCleanup(t, bed.bin)
 	bed.register("asker", deadPID)
 	mustNodeCLI(t, bed, "asker", "send", "recado://beta/worker", "one")
+	mustNodeCLI(t, bed, "asker", "send", "recado+upstream://beta1111/worker", "two")
 	beta.id = "beta2222"
 	alpha.pin(beta)
 	out, _ := mustNodeCLI(t, bed, "", "outbox")
-	if !strings.Contains(out, `machine "beta" is now pinned with another permanent id, so this message is not sent`) {
-		t.Errorf("outbox = %q, want it to say the message is not sent", out)
+	for _, want := range []string{
+		`machine "beta" is now pinned with another permanent id, so this message is not sent`,
+		`no machine is pinned with permanent id "beta1111", so this message is not sent`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("outbox = %q, want %q", out, want)
+		}
 	}
 }
