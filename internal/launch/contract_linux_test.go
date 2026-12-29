@@ -12,18 +12,19 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/vieitesss/recado/internal/testenv"
 )
 
-// The runaways, each run by a /bin/sh of its own, since dash exits when it
-// cannot fork. The first holds its processes until it reads a line.
+// The runaways, each run by a /bin/sh of its own. On a refused fork bash
+// retries for seconds and dash exits, so the test ends the first from outside;
+// the trap keeps a dash in the scope, at its limit, until then.
 const (
-	endlessProcesses = `pids=
-trap 'echo "at the limit"; read -r _; kill $pids' EXIT
-while :; do sleep 30 & pids="$pids $!"; done`
+	endlessProcesses = `trap 'read -r _' EXIT
+while :; do sleep 30 & done`
 	endlessMemory = `x=x; while :; do x=$x$x; done`
 )
 
@@ -112,15 +113,13 @@ done`, endlessProcesses, endlessMemory)
 	}
 
 	runaway.send(t, "processes")
-	runaway.expect(t, "at the limit\n")
-	if !strings.Contains(runaway.out.String(), "fork") {
-		t.Errorf("want an ordinary fork error at the task limit, got %q", runaway.out.String())
-	}
+	// The shell's own words for the refused fork.
+	runaway.expect(t, "fork")
 	if n := runaway.events(t, "pids.events", "max"); n == 0 {
 		t.Errorf("pids.events max = 0: the scope's task limit never refused a process")
 	}
 	answers("after-processes")
-	runaway.send(t, "release")
+	runaway.killAllButShell(t)
 	runaway.expect(t, "processes ended ")
 
 	runaway.send(t, "memory")
@@ -185,6 +184,27 @@ func (s *scope) expect(t *testing.T, text string) {
 	testenv.Eventually(t, fmt.Sprintf("want %q from the scope", text), func() (bool, string) {
 		out := s.out.String()
 		return strings.Contains(out, text), strconv.Quote(out)
+	})
+}
+
+// killAllButShell kills what the scope's shell started, until only it is left.
+// Again and again, as a runaway forks while its processes are being killed.
+func (s *scope) killAllButShell(t *testing.T) {
+	t.Helper()
+	// systemd-run --scope execs the shell, so this is its pid.
+	shell := strconv.Itoa(s.cmd.Process.Pid)
+	testenv.Eventually(t, "want only the shell "+shell+" left in the scope", func() (bool, string) {
+		data, err := os.ReadFile(filepath.Join(s.cgroup, "cgroup.procs"))
+		if err != nil {
+			return false, err.Error()
+		}
+		pids := strings.Fields(string(data))
+		for _, pid := range pids {
+			if n, err := strconv.Atoi(pid); err == nil && pid != shell {
+				_ = syscall.Kill(n, syscall.SIGKILL)
+			}
+		}
+		return slices.Equal(pids, []string{shell}), string(data)
 	})
 }
 
