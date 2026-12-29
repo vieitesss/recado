@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -156,6 +157,7 @@ const errors = [];
 let compacting = process.env.ASYNC_REFUSE === "1";
 let streaming = false;
 let pending = false;
+let editor = "";
 const pi = {
 	on(event, fn) { handlers[event] = fn; },
 	sendUserMessage(text, opts) {
@@ -168,10 +170,14 @@ const pi = {
 	},
 };
 const ctxFor = (session) => ({
+	mode: process.env.PI_MODE ?? "tui",
 	sessionManager: { getSessionId: () => session },
-	ui: { notify: (message) => errors.push(message) },
+	ui: {
+		notify: (message) => errors.push(message),
+		getEditorText: process.env.NO_EDITOR === "1" ? undefined : () => editor,
+	},
 	isIdle: () => !compacting && !streaming,
-	hasPendingMessages: () => pending,
+	hasPendingMessages: process.env.NO_PENDING === "1" ? undefined : () => pending,
 	model: process.env.NO_MODEL === "1" ? undefined : { provider: "fake", id: process.env.MODEL_ID ?? "fake-model" },
 	modelRegistry: { hasConfiguredAuth: () => process.env.NO_AUTH !== "1" },
 });
@@ -507,6 +513,70 @@ switch (scenario) {
 		const final = recado("status", sent.short).trim();
 		await fire("session_shutdown", ctx);
 		result({ pushed: sent.pushed, short: sent.short, afterEscape, afterTurn, afterNew, final, sends, status: final });
+		break;
+	}
+	case "escapeRedelivered": {
+		const ctx = ctxFor("bob");
+		const turn = async (text, stopReason = "stop") => {
+			streaming = true;
+			await fire("agent_start", ctx);
+			await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text }] } });
+			await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason } });
+			await fire("agent_end", ctx);
+			streaming = false;
+			await fire("agent_settled", ctx, { aborted: stopReason === "aborted" });
+		};
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		// Escape moves the waiting text to the editor, then aborts the run.
+		editor = sends[0].text;
+		await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "aborted" } });
+		await fire("agent_end", ctx);
+		streaming = false;
+		await fire("agent_settled", ctx, { aborted: true });
+		const atEscape = sends.length;
+		editor = "";
+		await turn("hello again");
+		const afterClear = sends.length;
+		const beforeAnswer = recado("status", sent.short).trim();
+		await turn(sends[sends.length - 1].text);
+		const afterAnswer = recado("status", sent.short).trim();
+		await turn("and again");
+		await fire("session_shutdown", ctx, { reason: "new" });
+		await fire("session_start", ctx, { reason: "new" });
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, atEscape, afterClear, beforeAnswer, afterAnswer, sends });
+		break;
+	}
+	case "escapeHeld": {
+		const ctx = ctxFor("bob");
+		const held = process.env.HELD;
+		const turn = async (text) => {
+			streaming = true;
+			await fire("agent_start", ctx);
+			await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text }] } });
+			await fire("message_end", ctx, { message: { role: "assistant", content: [], stopReason: "aborted" } });
+			await fire("agent_end", ctx);
+			streaming = false;
+			await fire("agent_settled", ctx, { aborted: true });
+		};
+		await fire("session_start", ctx);
+		streaming = true;
+		await fire("agent_start", ctx);
+		const sent = JSON.parse(await recadoAsync("send", "bob", "for Pi", "--json"));
+		await waitFor(() => sends.length === 1, "the busy session to take the steered message");
+		pending = held === "waiting";
+		if (held === "edited") editor = "look at this first\n" + sends[0].text.split("\n")[0] + " (urgent)\nnot the body";
+		// An input extension rewrote the text Pi took.
+		if (held === "prefixed") await fire("message_start", ctx, { message: { role: "user", content: [{ type: "text", text: "[tagged] " + sends[0].text }] } });
+		await fire("agent_end", ctx);
+		streaming = false;
+		for (let i = 0; i < 6; i++) await turn(held === "rewritten" ? "translated" : "something else");
+		await fire("session_shutdown", ctx);
+		result({ pushed: sent.pushed, sends: sends.length, status: recado("status", sent.short).trim() });
 		break;
 	}
 	case "escapeSubmitted": {
@@ -1359,8 +1429,34 @@ func TestPiNewSessionInTheSameProcessTakesAQueuedMessageOnce(t *testing.T) {
 	}
 }
 
-func TestPiEscapeThenClearedMessageStaysQueuedAndReachesTheNextSession(t *testing.T) {
-	got := runShimWithRecado(t, shimsUnderTest()[0], "escapeCleared")
+func TestPiHandsNothingOverAgainWhileItMayStillHaveTheMessage(t *testing.T) {
+	for held, sends := range map[string]float64{
+		"edited":   1,
+		"waiting":  1,
+		"prefixed": 1,
+		// A rewrite of the whole message hides it, so the repeats are bounded.
+		"rewritten": 4,
+	} {
+		t.Run(held, func(t *testing.T) {
+			got := runShimWithRecado(t, shimsUnderTest()[0], "escapeHeld", "HELD="+held)
+			if got["pushed"] != true || got["sends"] != sends {
+				t.Errorf("got %v, want an accepted push and %v sends", got, sends)
+			}
+			checkShimStatus(t, got, "status", "queued")
+		})
+	}
+}
+
+func TestPiThatCannotTellLeavesAClearedMessageToTheNextSession(t *testing.T) {
+	for _, without := range []string{"NO_EDITOR=1", "NO_PENDING=1", "PI_MODE=rpc"} {
+		t.Run(without, func(t *testing.T) {
+			checkClearedReachesTheNextSession(t, runShimWithRecado(t, shimsUnderTest()[0], "escapeCleared", without))
+		})
+	}
+}
+
+func checkClearedReachesTheNextSession(t *testing.T, got map[string]any) {
+	t.Helper()
 	if got["pushed"] != true {
 		t.Fatalf("the busy push = %v, want the shim to accept it", got)
 	}
@@ -1380,6 +1476,25 @@ func TestPiEscapeThenClearedMessageStaysQueuedAndReachesTheNextSession(t *testin
 	}
 	if msg, _ := sends[1].(map[string]any); !strings.Contains(msg["text"].(string), "for Pi") {
 		t.Errorf("the next session received %v, want the queued message", msg)
+	}
+}
+
+func TestPiEscapeThenClearedMessageIsHandedOverAgainInTheSameSession(t *testing.T) {
+	got := runShimWithRecado(t, shimsUnderTest()[0], "escapeRedelivered")
+	if got["pushed"] != true {
+		t.Fatalf("the busy push = %v, want the shim to accept it", got)
+	}
+	if got["atEscape"] != float64(1) {
+		t.Errorf("sends when the escaped turn ended = %v, want 1: the text is in the editor", got["atEscape"])
+	}
+	if got["afterClear"] != float64(2) {
+		t.Errorf("sends after the turn that followed the clear = %v, want 2", got["afterClear"])
+	}
+	checkShimStatus(t, got, "beforeAnswer", "queued")
+	checkShimStatus(t, got, "afterAnswer", "read")
+	sends, _ := got["sends"].([]any)
+	if len(sends) != 2 || !reflect.DeepEqual(sends[0], sends[1]) {
+		t.Errorf("the session received %v, want the same message once more and never again", sends)
 	}
 }
 
