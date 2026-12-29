@@ -293,7 +293,7 @@ func TestChildScriptLimitsEachSubagent(t *testing.T) {
 
 // TestChildScriptLeavesRoomOnTheMachine checks the shared cap on a 64 GiB
 // Machine: the ceiling is 40265318K, the reserve 10066329K and the floor what
-// the Subagents use plus 3145728K.
+// the Subagents use, without the file cache already on disk, plus 3145728K.
 func TestChildScriptLeavesRoomOnTheMachine(t *testing.T) {
 	const (
 		name    = "subagent-build-cap001"
@@ -308,9 +308,11 @@ func TestChildScriptLeavesRoomOnTheMachine(t *testing.T) {
 	show := func(current int) string {
 		return fmt.Sprintf("ControlGroup=%s\nMemoryCurrent=%d\n", cgroup, current)
 	}
-	stat := func(inactive, active int) string {
-		return fmt.Sprintf("anon 4096\nfile 4096\ninactive_anon 8192\nactive_anon 8192\ninactive_file %d\nactive_file %d\n", inactive, active)
+	unwritten := func(inactive, active, dirty, writeback int) string {
+		return fmt.Sprintf("anon 4096\nfile 4096\ninactive_anon 8192\nactive_anon 8192\ninactive_file %d\nactive_file %d\nfile_dirty %d\nfile_writeback %d\n", inactive, active, dirty, writeback)
 	}
+	stat := func(inactive, active int) string { return unwritten(inactive, active, 0, 0) }
+	const small = "MemTotal:        8388608 kB\nMemAvailable:    6291456 kB\n"
 	tests := []struct {
 		name    string
 		meminfo string // empty: no /proc/meminfo to read
@@ -324,6 +326,12 @@ func TestChildScriptLeavesRoomOnTheMachine(t *testing.T) {
 		{"file cache is not counted twice", meminfo(20000000), show(8 * gib), stat(gib, gib), "16225127K"},
 		{"running Subagents use more than the room", meminfo(2000000), show(30 * gib), stat(0, 0), "34603008K"},
 		{"floor is above the ceiling", meminfo(2000000), show(40 * gib), stat(0, 0), "45088768K"},
+		{"file cache does not raise the floor on an 8 GB Machine", small, show(4 * gib), stat(2*gib, gib+gib/2), "5033164K"},
+		{"dirty file cache raises the floor", small, show(4 * gib), unwritten(2*gib, gib+gib/2, 2*gib+gib/2, 0), "6291456K"},
+		{"file cache being written back raises the floor", small, show(4 * gib), unwritten(2*gib, gib+gib/2, 0, 2*gib+gib/2), "6291456K"},
+		{"more dirty than file cache leaves all of MemoryCurrent in use", small, show(4 * gib), unwritten(2*gib, gib+gib/2, 4*gib, 0), "7340032K"},
+		{"real use without file cache raises the cap", meminfo(2000000), show(30 * gib), stat(gib, gib), "32505856K"},
+		{"file cache larger than MemoryCurrent counts as nothing in use", meminfo(20000000), show(gib), stat(gib, gib), "9933671K"},
 		{"no meminfo", "", "", "", "60%"},
 		{"no MemTotal", "MemAvailable:   20000000 kB\n", "", "", "60%"},
 		{"no MemAvailable", "MemTotal:       67108864 kB\n", "", "", "60%"},
@@ -333,12 +341,14 @@ func TestChildScriptLeavesRoomOnTheMachine(t *testing.T) {
 		{"existing slice without MemoryCurrent", meminfo(20000000), "ControlGroup=" + cgroup + "\nMemoryCurrent=[not set]\n", stat(0, 0), "60%"},
 		{"existing slice without a cgroup path", meminfo(20000000), "ControlGroup=\nMemoryCurrent=4096\n", stat(0, 0), "60%"},
 		{"no memory.stat", meminfo(20000000), show(8 * gib), "", "60%"},
-		{"no active_file", meminfo(20000000), show(8 * gib), "inactive_file 4096\n", "60%"},
+		{"no active_file", meminfo(20000000), show(8 * gib), "inactive_file 4096\nfile_dirty 0\nfile_writeback 0\n", "60%"},
+		{"no file_dirty", meminfo(20000000), show(8 * gib), "inactive_file 4096\nactive_file 0\nfile_writeback 0\n", "60%"},
+		{"no file_writeback", meminfo(20000000), show(8 * gib), "inactive_file 4096\nactive_file 0\nfile_dirty 0\n", "60%"},
 		{"unset MemoryCurrent as a number, no cgroup", meminfo(20000000), "ControlGroup=\nMemoryCurrent=" + unset + "\n", "", "9933671K"},
 		{"unset MemoryCurrent as a number, with a cgroup", meminfo(20000000), "ControlGroup=" + cgroup + "\nMemoryCurrent=" + unset + "\n", stat(0, 0), "60%"},
 		{"MemTotal is too long", "MemTotal:       " + unset + " kB\nMemAvailable:   20000000 kB\n", "", "", "60%"},
 		{"MemAvailable is too long", "MemTotal:       67108864 kB\nMemAvailable:   " + unset + " kB\n", "", "", "60%"},
-		{"memory.stat value is too long", meminfo(20000000), show(8 * gib), "inactive_file " + unset + "\nactive_file 0\n", "60%"},
+		{"memory.stat value is too long", meminfo(20000000), show(8 * gib), "inactive_file " + unset + "\nactive_file 0\nfile_dirty 0\nfile_writeback 0\n", "60%"},
 		{"4 TiB Machine", "MemTotal:       4294967296 kB\nMemAvailable:   1073741824 kB\n", show(2048 * gib), stat(0, 0), "2576980377K"},
 	}
 	for _, sh := range childScriptShells(t) {
