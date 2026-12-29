@@ -40,7 +40,7 @@ func TestPeerDrainReadsEachHeldMessageOnce(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
 	f.svc.PeerSendWindow = time.Minute
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		return PeerResult{Outcome: PeerStored}
 	}
 	enqueueHeld(t, f, 100)
@@ -91,7 +91,7 @@ func TestPeerWaitingSenderReadsNoHeldMessage(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
 	f.svc.PeerSendWindow = 50 * time.Millisecond
-	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(context.Context, machine.Peer, envelope.Envelope) PeerResult {
 		t.Fatal("sent although another process holds the drain lock")
 		return PeerResult{}
 	}
@@ -146,7 +146,7 @@ func TestPeerRefusalNoticeLeavesTheQueueUnlocked(t *testing.T) {
 	f.register(t, "manager", os.Getpid(), store.AgentIdle)
 	slow := slowPush{Harness: f.fake, pushing: make(chan struct{}, 1), release: make(chan struct{})}
 	f.svc.Harnesses = harness.Set{slow}
-	f.svc.SendPeer = func(_ machine.Peer, env envelope.Envelope) PeerResult {
+	f.svc.SendPeerContext = func(_ context.Context, _ machine.Peer, env envelope.Envelope) PeerResult {
 		if env.Body == "body-000" {
 			return PeerResult{Outcome: PeerRefused, Reason: "no such agent"}
 		}

@@ -13,8 +13,10 @@ release notes.
   through the harness's own API. Nothing is typed into a terminal. An idle agent
   is woken; a busy one gets it when its turn ends, except Pi, which gets it
   inside the running turn.
-- **Send and forget.** `recado send` returning 0 means the message is stored
-  and recado owns its delivery. The sender never polls or waits.
+- **Send and forget.** `recado send` returning 0 means recado owns the
+  message's delivery: it is stored, or held until the other machine is on.
+  `recado outbox` lists held messages. The sender never polls, waits or sends
+  it again.
 - **Any machine you can reach.** An agent on your laptop can talk to one over
   SSH, in a Docker or Podman container, or behind NAT; replies find their way
   back.

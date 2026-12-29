@@ -99,10 +99,10 @@ func startStoringThenBlockingPeer(t *testing.T, node *listenerNode) (address str
 		t.Fatal(err)
 	}
 	service := &deliver.Service{
-		Store:     st,
-		Harnesses: harness.Set{&harness.Fake{Dir: t.TempDir()}},
-		Machines:  node.reg,
-		SendPeer:  peer.Sender(node.reg),
+		Store:           st,
+		Harnesses:       harness.Set{&harness.Fake{Dir: t.TempDir()}},
+		Machines:        node.reg,
+		SendPeerContext: peer.SenderContext(node.reg),
 	}
 	real := &peer.Server{Service: service, Machines: node.reg, Key: node.key}
 	storedCh := make(chan struct{})
@@ -627,6 +627,7 @@ func TestHeldQueueDelivers100MessagesFromDifferentAgents(t *testing.T) {
 	alpha.pin(beta)
 	beta.pin(alpha)
 	bedA := newListenerBed(t, alpha)
+	bedA.noSender()
 	bedB := newListenerBed(t, beta)
 	bedB.register("worker", os.Getpid())
 
@@ -806,6 +807,7 @@ func TestMachineRmGivesUpWhileMessagesAreBeingSent(t *testing.T) {
 	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
 	alpha.pin(beta)
 	bed := newListenerBed(t, alpha)
+	bed.noSender()
 	bed.register("asker", deadPID)
 	mustNodeCLI(t, bed, "asker", "send", "recado://beta/worker", "one")
 	release, ok, err := bed.st.TryLockHeldSender(beta.id)

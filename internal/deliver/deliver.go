@@ -24,8 +24,7 @@ type Service struct {
 	Store           *store.Store
 	Harnesses       harness.Set
 	Machines        *machine.Registry
-	SendPeer        PeerSender        // required for a Peer route; nil refuses to fall back
-	SendPeerContext PeerSenderContext // when set, used in place of SendPeer
+	SendPeerContext PeerSenderContext // required for a Peer route; nil refuses to fall back
 	CheckPeer       PeerChecker       // refuses an unsendable message before it is held
 	Warn            io.Writer         // receives damaged held entry warnings
 	PeerSendWindow  time.Duration     // bounds a Peer send; zero uses 3 seconds

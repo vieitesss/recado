@@ -59,8 +59,10 @@ recado reply 7k2q "Reuse the session helper."
   and the session cannot receive messages. When recado adds hooks (this version
   adds `SessionEnd`, `PermissionRequest` and `PostToolUse`), rerun
   `recado skill setup` and trust each new hook once.
-- Send and forget. Exit 0 means the message is stored and recado owns its
-  delivery: carry on with your work. Do not poll, wait for, or check delivery.
+- Send and forget. Exit 0 means recado owns the message's delivery: carry on
+  with your work. Do not poll, wait for, or check delivery. The message is
+  stored, or held because the other machine is off: recado sends it by itself,
+  so do nothing and do not send it again (`recado outbox` lists held messages).
 - A `gone` note means nobody is reading yet; do not keep sending to it.
 - `ask` does not block. End your turn; the answer arrives as your next turn,
   or, on a busy Pi, inside the running turn. A warning with exit code 0 means
@@ -74,7 +76,7 @@ recado reply 7k2q "Reuse the session helper."
 
 ## Exit codes
 
-- `0`: stored.
+- `0`: stored or held.
 - `1`: recado failed. Report the failure; do not work around it.
 - `2`: usage error or unknown address. Fix the command or the address; do
   not retry it unchanged.

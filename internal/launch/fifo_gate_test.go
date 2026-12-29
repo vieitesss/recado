@@ -1,7 +1,6 @@
 package launch_test
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -75,12 +74,9 @@ func TestFIFOGateReleaseUnblocksReaders(t *testing.T) {
 	waitFor(beforeDone, readers/4, "pre-release readers after release")
 	waitFor(raceDone, readers, "racing readers after release")
 
-	// Opening the removed path after release fails as it did before.
-	if f, err := os.Open(path); !errors.Is(err, os.ErrNotExist) {
-		if err == nil {
-			_ = f.Close()
-		}
-		t.Fatalf("open path after release = %v, want not exist", err)
+	// A reader that reaches the path only after release finds a line there.
+	if line, err := os.ReadFile(path); err != nil || string(line) != "\n" {
+		t.Fatalf("read path after release = %q, %v; want one empty line", line, err)
 	}
 
 	// Readers reaching open on the inode after release must not block either.

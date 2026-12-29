@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -261,6 +263,65 @@ func TestSendServerKeyRejectionIsNotSent(t *testing.T) {
 	}
 	if got := handled.Load(); got != 0 {
 		t.Fatalf("handler ran %d times, want none", got)
+	}
+}
+
+// rejectingPeer is a Peer at beta's key that rejects every client's key.
+func rejectingPeer(t *testing.T, beta *testNode) machine.Peer {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = (&Server{Key: beta.key, Machines: beta.reg}).TLSConfig()
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return machine.Peer{Name: "beta", ID: beta.id, Address: srv.Listener.Addr().String(), Key: beta.key.Fingerprint()}
+}
+
+func TestSendForgetsAnEarlierAttemptsKeyRejection(t *testing.T) {
+	alpha := newTestNode(t, "alpha", 0, 0)
+	beta := newTestNode(t, "beta", 0, 0)
+	p := rejectingPeer(t, beta)
+	client := alpha.client()
+	env := newEnvelope(t, "sender", "recv-1", "hello")
+	if res := client.Send(context.Background(), p, env); !errors.Is(res.Err, ErrKey) {
+		t.Fatalf("Send = %+v, want a key failure", res)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Address = ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	res := client.Send(context.Background(), p, env)
+	if errors.Is(res.Err, ErrKey) || !errors.Is(res.Err, ErrUnreachable) {
+		t.Fatalf("Send to a port nothing listens on = %v, want unreachable, not a key failure", res.Err)
+	}
+}
+
+// The transport can report an error of its own for a connection whose read saw
+// the rejection. Here the rejection is read before the request starts, which is
+// then cancelled.
+func TestSendReportsAKeyRejectionTheTransportDidNotReturn(t *testing.T) {
+	alpha := newTestNode(t, "alpha", 0, 0)
+	beta := newTestNode(t, "beta", 0, 0)
+	p := rejectingPeer(t, beta)
+	client := alpha.client()
+	env := newEnvelope(t, "sender", "recv-1", "hello")
+	for i := range 50 {
+		ctx, cancel := context.WithCancel(context.Background())
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				_, _ = info.Conn.Read(make([]byte, 1))
+				cancel()
+			},
+		})
+		res := client.Send(ctx, p, env)
+		cancel()
+		if res.Ambiguous || !errors.Is(res.Err, ErrKey) {
+			t.Fatalf("Send #%d = %+v, want a definite key failure", i+1, res)
+		}
 	}
 }
 
