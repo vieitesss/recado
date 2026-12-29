@@ -29,11 +29,11 @@ One paragraph, then four H2s: `Sub-features`, `How to get to it (user POV)`,
 - [Machines](machines.md): agents on another machine and the relay back
 - [TUI](tui.md): the live view of agents
 - [Skill setup](skill-setup.md): installing and removing skill, shims and hooks
+- [Subagents](subagents.md): launch, talk, report, wait, check and close
 
 ## Not mapped
 
-- `recado subagent launch|wait|check|fetch|close|ls|place`: needs a Rex terminal, which the run does not
-  have; `ls` and `place` exit 1 with `rex not found on PATH or in REX_BIN_DIR`.
-  Only `$v run subagent stages` works.
+- Remote Subagents, `recado subagent fetch` and Placement (`place`, or `launch`
+  without `--host`).
 - `recado update` and `install.sh`: they download releases.
 - Claude Code, Codex, Antigravity and OpenCode sessions.

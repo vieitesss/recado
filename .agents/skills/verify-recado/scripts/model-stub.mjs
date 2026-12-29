@@ -12,11 +12,15 @@ http.createServer((req, res) => {
 	let body = "";
 	req.on("data", (d) => (body += d));
 	req.on("end", () => {
-		let messages;
+		let messages, model;
 		try {
-			messages = JSON.parse(body).messages;
+			({ messages, model } = JSON.parse(body));
 		} catch {}
 		if (!Array.isArray(messages)) return res.writeHead(404).end();
+		if (model !== "stub") {
+			fs.appendFileSync(logFile, JSON.stringify({ refused: model }) + "\n");
+			return res.writeHead(400).end(`verify: only the model stub exists, not ${model}`);
+		}
 		const last = messages.at(-1);
 		const text = textOf(last.content);
 		fs.appendFileSync(logFile, JSON.stringify({ role: last.role, text }) + "\n");
