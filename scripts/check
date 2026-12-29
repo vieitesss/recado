@@ -8,6 +8,35 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# Gives the tests an empty home below a new folder, /tmp/recado-check.XXXXXX,
+# which goes on exit: the second barrier, behind internal/testenv, between a
+# test and the owner's setup. Go keeps its caches and its installed toolchain.
+throwaway_home() {
+	# Asked while HOME is still the owner's: a go on PATH may be a shim that
+	# only starts with it.
+	goroot=$(go env GOROOT)
+	GOCACHE=$(go env GOCACHE)
+	GOMODCACHE=$(go env GOMODCACHE)
+	GOPATH=$(go env GOPATH)
+	GOENV=$(go env GOENV)
+	# The same for node, which the shim tests of internal/harness run.
+	node=$(node -p process.execPath 2>/dev/null) && PATH=$(dirname "$node"):$PATH
+	PATH=$goroot/bin:$PATH
+	export GOCACHE GOMODCACHE GOPATH GOENV PATH
+
+	test_tmp=$(mktemp -d /tmp/recado-check.XXXXXX)
+	trap 'rm -rf "${staticcheck_dir:-}" "$test_tmp"' EXIT
+	# With telemetry on, go leaves a child that writes into the home.
+	for config in .config "Library/Application Support"; do
+		mkdir -p "$test_tmp/home/$config/go/telemetry"
+		echo off >"$test_tmp/home/$config/go/telemetry/mode"
+	done
+	mkdir -m 700 "$test_tmp/run"
+	export HOME="$test_tmp/home" XDG_RUNTIME_DIR="$test_tmp/run" WAYLAND_DISPLAY=wayland-nowhere
+	unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME \
+		RECADO_STATE_DIR CODEX_HOME CLAUDE_CONFIG_DIR CLAUDE_ENV_FILE
+}
+
 if [ "${1:-}" = "--contract" ]; then
 	rex=$(command -v rex) || {
 		echo "contract tests: no rex on PATH" >&2
@@ -17,15 +46,19 @@ if [ "${1:-}" = "--contract" ]; then
 	rex version
 	echo "==> contract tests"
 	packages=$(grep -rl '^func TestContract' --include='*_test.go' cmd internal | xargs -n1 dirname | sort -u | sed 's|^|./|')
+	throwaway_home
 	# shellcheck disable=SC2086 # one argument per package
-	CONTRACT_TESTS=1 exec go test -count=1 -run '^TestContract' $packages
+	CONTRACT_TESTS=1 go test -count=1 -run '^TestContract' $packages
+	exit
 fi
 
 if [ "${1:-}" = "--race" ]; then
 	shift
 	[ "$#" -gt 0 ] || set -- ./...
+	throwaway_home
 	echo "==> go test -race"
-	exec go test -race -count=1 "$@"
+	go test -race -count=1 "$@"
+	exit
 fi
 
 staticcheck=honnef.co/go/tools/cmd/staticcheck@v0.8.2
@@ -56,8 +89,7 @@ echo "==> staticcheck"
 # one, since setup-go pins GOTOOLCHAIN=local on CI. The built tool runs with
 # the caller's GOTOOLCHAIN, so the analysis uses go.mod's Go.
 staticcheck_dir=$(mktemp -d)
-test_tmp=$(mktemp -d /tmp/recado-check.XXXXXX)
-trap 'rm -rf "$staticcheck_dir" "$test_tmp"' EXIT
+trap 'rm -rf "$staticcheck_dir"' EXIT
 GOBIN="$staticcheck_dir" GOTOOLCHAIN=auto go install "$staticcheck"
 "$staticcheck_dir/staticcheck" "$@"
 
@@ -66,6 +98,7 @@ GOOS=darwin "$staticcheck_dir/staticcheck" "$@"
 
 [ "$fast" -eq 1 ] && exit 0
 
+throwaway_home
 echo "==> go test (shuffled; rerun a failure with the printed -shuffle seed)"
 mkdir "$test_tmp/real"
 ln -s real "$test_tmp/link"
