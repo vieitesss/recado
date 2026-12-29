@@ -39,8 +39,12 @@ func (s *Store) entryPath(dir, id string) string {
 	return filepath.Join(s.root, filepath.FromSlash(dir), id+".json")
 }
 
+// registryWait bounds how long a listing waits to hold the writers off.
+const registryWait = time.Second
+
 // lockRegistry takes how's flock on the active directory itself. Archiving
-// holds it exclusively while it moves an entry; writing an entry, and a reader
+// holds it exclusively while it moves an entry, and so does a listing whose
+// reads never settled while it reads once more; writing an entry, and a reader
 // that must look in both directories, share it.
 func (s *Store) lockRegistry(how int) (release func(), err error) {
 	dir, err := os.Open(filepath.Join(s.root, activeDir))
@@ -52,6 +56,19 @@ func (s *Store) lockRegistry(how int) (release func(), err error) {
 		return nil, fmt.Errorf("lock %s: %w", dir.Name(), err)
 	}
 	return func() { Unlock(dir) }, nil
+}
+
+// lockRegistryWithin is lockRegistry, giving up after wait if the lock is
+// still held elsewhere, as by a stopped process.
+func (s *Store) lockRegistryWithin(how int, wait time.Duration) (release func(), err error) {
+	deadline := time.Now().Add(wait)
+	for {
+		release, err = s.lockRegistry(how | syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			return release, err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // ArchiveGone moves the entries of gone agents, other than keepID's, to the

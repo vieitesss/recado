@@ -75,6 +75,34 @@ func stopWhileFrozen(t *testing.T, setup, relay int) {
 	t.Fatal("setup was never seen with the relay frozen")
 }
 
+// freezeRelay stops the Relay, as a setup about to replace it does, at a moment
+// when it does not hold the senders lock: one stopped while holding it would
+// keep every Enroll waiting for as long as the test keeps it stopped.
+func (b *switchbed) freezeRelay(pid int) {
+	b.t.Helper()
+	path := filepath.Join(b.state, "relay", "rpi.senders")
+	for {
+		lock, err := store.LockFile(path, os.O_RDWR|os.O_CREATE, syscall.LOCK_EX)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		defer store.Unlock(lock)
+		// The Relay replaces the file when it prunes it, so take the lock again
+		// if this one is on the old file.
+		locked, err := lock.Stat()
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		if current, err := os.Stat(path); err == nil && os.SameFile(locked, current) {
+			break
+		}
+	}
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		b.t.Fatal(err)
+	}
+	b.waitFor("the relay to stop", func() bool { return processStopped(pid) })
+}
+
 // deliveryLock takes agent's delivery lock, to hand to a Relay that setup must
 // then keep looking at: unlike a push, it does not time out.
 func (b *switchbed) deliveryLock(agent string) *os.File {
@@ -320,10 +348,7 @@ func TestEnrollDoesNotThawRelayALivingSetupHolds(t *testing.T) {
 	b.enroll(store.Agent{ID: "manager"})
 	old := b.startRelay(b.oldBin)
 	b.stopSetupRelays()
-	if err := syscall.Kill(old.Process.Pid, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	b.waitFor("the relay to stop", func() bool { return processStopped(old.Process.Pid) })
+	b.freezeRelay(old.Process.Pid)
 	other, err := os.Open(filepath.Dir(b.lockPath()))
 	if err != nil {
 		t.Fatal(err)
@@ -373,10 +398,7 @@ func TestSetupDoesNotThawRelayALivingSetupHolds(t *testing.T) {
 	b.enroll(store.Agent{ID: "manager"})
 	old := b.startRelay(b.oldBin)
 	b.stopSetupRelays()
-	if err := syscall.Kill(old.Process.Pid, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	b.waitFor("the relay to stop", func() bool { return processStopped(old.Process.Pid) })
+	b.freezeRelay(old.Process.Pid)
 	other, err := os.Open(filepath.Dir(b.lockPath()))
 	if err != nil {
 		t.Fatal(err)

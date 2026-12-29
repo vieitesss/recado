@@ -402,25 +402,25 @@ var readDir = os.ReadDir
 // entry. Directory modification times can tie across a change, so one read is
 // never trusted on its own: read until two consecutive reads see the same
 // names and an unchanged directory, and stop after maxDirReads reads in any
-// case. A name whose entry has gone meanwhile does no harm: callers look each
-// one up and skip the ones that are gone.
-func readDirStable(path string) ([]os.DirEntry, error) {
-	var all []os.DirEntry
+// case, reporting then that the reads never settled. A name whose entry has
+// gone meanwhile does no harm: callers look each one up and skip the ones that
+// are gone.
+func readDirStable(path string) (all []os.DirEntry, settled bool, err error) {
 	seen := make(map[string]bool)
 	var last []string
 	lastStable := false
 	for range maxDirReads {
 		before, err := os.Stat(path)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		entries, err := readDir(path)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		after, err := os.Stat(path)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		stable := os.SameFile(before, after) && before.ModTime().Equal(after.ModTime())
 		names := make([]string, len(entries))
@@ -433,20 +433,24 @@ func readDirStable(path string) ([]os.DirEntry, error) {
 			}
 		}
 		if stable && lastStable && last != nil && slices.Equal(names, last) {
-			break
+			return all, true, nil
 		}
 		last = names
 		lastStable = stable
 	}
-	return all, nil
+	return all, false, nil
 }
 
 // entryIDs are the ids List reads, in file name order. A registry that is not
-// there has none.
+// there has none. When the lock-free reads of a directory never settle, the
+// directories are read once more with every writer held off, so that entries
+// being rewritten are not missed; if the lock for that cannot be had, the ids
+// are the ones already seen.
 func (s *Store) entryIDs(archived func(id string) bool) ([]string, error) {
 	var files []string
-	collect := func(dir string, accept func(string) bool) error {
-		entries, err := readDirStable(filepath.Join(s.root, filepath.FromSlash(dir)))
+	type reader func(path string) ([]os.DirEntry, error)
+	collect := func(dir string, accept func(string) bool, read reader) error {
+		entries, err := read(filepath.Join(s.root, filepath.FromSlash(dir)))
 		if errors.Is(err, os.ErrNotExist) || dir == archiveDir && s.noArchive(err) {
 			return nil
 		}
@@ -461,23 +465,46 @@ func (s *Store) entryIDs(archived func(id string) bool) ([]string, error) {
 		}
 		return nil
 	}
-	if archived != nil {
-		// The archive first, with archiving held off: an entry on its way back is
-		// still there, or already active.
-		release, err := s.lockRegistry(syscall.LOCK_SH)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+	collectAll := func(read reader) error {
+		if archived != nil {
+			if err := collect(archiveDir, archived, read); err != nil {
+				return err
+			}
 		}
-		if err != nil {
-			return nil, err
-		}
-		defer release()
-		if err := collect(archiveDir, archived); err != nil {
-			return nil, err
-		}
+		return collect(activeDir, Every, read)
 	}
-	if err := collect(activeDir, Every); err != nil {
+
+	unsettled := false
+	lockFree := func() error {
+		if archived != nil {
+			// The archive first, with archiving held off: an entry on its way
+			// back is still there, or already active.
+			release, err := s.lockRegistry(syscall.LOCK_SH)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
+		return collectAll(func(path string) ([]os.DirEntry, error) {
+			entries, settled, err := readDirStable(path)
+			unsettled = unsettled || err == nil && !settled
+			return entries, err
+		})
+	}
+	if err := lockFree(); err != nil {
 		return nil, err
+	}
+	// The shared lock is let go by now: it is never upgraded.
+	if unsettled {
+		if release, err := s.lockRegistryWithin(syscall.LOCK_EX, registryWait); err == nil {
+			defer release()
+			if err := collectAll(readDir); err != nil {
+				return nil, err
+			}
+		}
 	}
 	slices.Sort(files)
 	files = slices.Compact(files)

@@ -13,9 +13,11 @@ messages guide, and `recado subagent --help` for the full flag reference.
   remote launch uses the remote `subagents` session.
 - Configure any remote Machine as an ssh machine in `machines.toml` before
   targeting it.
-- Use `rex capture -b BLOCK` to inspect a window, or `rex window close WINDOW`
-  to close one that `recado subagent ls` marks `untracked`. Add `-S MACHINE`
-  before the subcommand when the window is on a remote Machine.
+- Use `rex capture -s BLOCK -b BLOCK` to inspect a window, or
+  `REX_BLOCK= rex window close WINDOW` to close one that `recado subagent ls`
+  marks `untracked`. Add `-S MACHINE` after `rex` when the window is on a remote
+  Machine. Inside Rex, `rex` looks only in your own session without the
+  `-s BLOCK` or the `REX_BLOCK=` shown here.
 
 ## Launch
 
@@ -51,8 +53,9 @@ EOF
 `launch` prints JSON with `name`, `window`, `block`, and `report`, plus
 `fallback` if preflight switched profiles. Keep `name`, `window`, and `block`.
 If `launch` fails after opening a window, it leaves the window open. Close it
-with `recado subagent close WINDOW`, or `rex [-S MACHINE] window close WINDOW`
-when `recado subagent ls` marks it `untracked`, before relaunching.
+with `recado subagent close WINDOW`, or, when `recado subagent ls` marks it
+`untracked`, `REX_BLOCK= rex [-S MACHINE] window close WINDOW`, before
+relaunching.
 
 ## Messages
 
@@ -92,21 +95,21 @@ JSON `reason` it prints:
   idle for `--idle-seconds`. Check `env_problems`, read the report, then accept or
   send a follow-up. No follow-up is possible after `exited`. After a follow-up,
   only a fresh `TASK COMPLETE` means done. On `idle` without one, inspect the
-  window with `rex [-S MACHINE] capture -b BLOCK`.
+  window with `rex [-S MACHINE] capture -s BLOCK -b BLOCK`.
 - `harness-error`. Read `line` in the JSON. It ends `wait` before the first
   report, and for an Antigravity `Quota limit reached` dialog also after a
   report. For a folder-trust prompt, ask the user to approve it in the window
   and run `wait` again. Otherwise close the window and relaunch or report the
   block.
 - `stalled`, local only and before the first report. No worktree file changed in
-  the stall window. Inspect with `rex capture -b BLOCK` before closing, because
-  a long read looks the same.
+  the stall window. Inspect with `rex capture -s BLOCK -b BLOCK` before closing,
+  because a long read looks the same.
 
 For the Antigravity `Quota limit reached` dialog, `wait` ends at once even if
 `recado agents` reports the Subagent busy. Once quota is back, dismiss it with
-`rex [-S MACHINE] send-key -b BLOCK escape`; never press Enter, because Enter picks the
-paid upgrade. Then type a line in its terminal: `recado send` messages
-do not reach it there.
+`rex [-S MACHINE] send-key -s BLOCK -b BLOCK escape`; never press Enter, because
+Enter picks the paid upgrade. Then type a line in its terminal: `recado send`
+messages do not reach it there.
 
 If `wait` exits 1 without JSON, read its error. `exited without writing report`
 means close and relaunch. `unreachable` means the Subagent may still be working,
