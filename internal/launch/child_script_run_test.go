@@ -254,6 +254,7 @@ func TestChildScriptLimitsEachSubagent(t *testing.T) {
 		{"no meminfo", "", "3145728K"},
 		{"no MemTotal", "MemFree:        67108864 kB\n", "3145728K"},
 		{"MemTotal is not a number", "MemTotal:       unknown kB\n", "3145728K"},
+		{"MemTotal is too long", "MemTotal:       18446744073709551615 kB\n", "3145728K"},
 	}
 	for _, sh := range childScriptShells(t) {
 		t.Run(sh.name, func(t *testing.T) {
@@ -299,6 +300,7 @@ func TestChildScriptLeavesRoomOnTheMachine(t *testing.T) {
 		cgroup  = "/user.slice/recado.slice/recado-subagents.slice"
 		gib     = 1 << 30
 		ceiling = "40265318K"
+		unset   = "18446744073709551615" // older systemd prints an unset figure so
 	)
 	meminfo := func(availKB int) string {
 		return fmt.Sprintf("MemTotal:       67108864 kB\nMemFree:         1048576 kB\nMemAvailable:   %d kB\n", availKB)
@@ -332,6 +334,12 @@ func TestChildScriptLeavesRoomOnTheMachine(t *testing.T) {
 		{"existing slice without a cgroup path", meminfo(20000000), "ControlGroup=\nMemoryCurrent=4096\n", stat(0, 0), "60%"},
 		{"no memory.stat", meminfo(20000000), show(8 * gib), "", "60%"},
 		{"no active_file", meminfo(20000000), show(8 * gib), "inactive_file 4096\n", "60%"},
+		{"unset MemoryCurrent as a number, no cgroup", meminfo(20000000), "ControlGroup=\nMemoryCurrent=" + unset + "\n", "", "9933671K"},
+		{"unset MemoryCurrent as a number, with a cgroup", meminfo(20000000), "ControlGroup=" + cgroup + "\nMemoryCurrent=" + unset + "\n", stat(0, 0), "60%"},
+		{"MemTotal is too long", "MemTotal:       " + unset + " kB\nMemAvailable:   20000000 kB\n", "", "", "60%"},
+		{"MemAvailable is too long", "MemTotal:       67108864 kB\nMemAvailable:   " + unset + " kB\n", "", "", "60%"},
+		{"memory.stat value is too long", meminfo(20000000), show(8 * gib), "inactive_file " + unset + "\nactive_file 0\n", "60%"},
+		{"4 TiB Machine", "MemTotal:       4294967296 kB\nMemAvailable:   1073741824 kB\n", show(2048 * gib), stat(0, 0), "2576980377K"},
 	}
 	for _, sh := range childScriptShells(t) {
 		t.Run(sh.name, func(t *testing.T) {
