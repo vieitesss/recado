@@ -204,15 +204,15 @@ func TestCompletedAfterFiltersBySenderAndAnchor(t *testing.T) {
 		}
 	}
 
-	id, ok := recado.CompletedAfter(ctx, "recado://local/manager", "sub", "/r", anchorID)
-	if !ok || id != later3Short {
-		t.Fatalf("CompletedAfter(anchor) = %q, %v; want %q, true", id, ok, later3Short)
+	later, ok := recado.CompletedAfter(ctx, "recado://local/manager", "sub", "/r", anchorID)
+	if !ok || later.Short != later3Short {
+		t.Fatalf("CompletedAfter(anchor) = %q, %v; want %q, true", later.Short, ok, later3Short)
 	}
-	if id, ok := recado.CompletedAfter(ctx, "recado://local/manager", "sub", "/r", later3ID); ok || id != "" {
-		t.Fatalf("CompletedAfter(later3) = %q, %v; want no later completion", id, ok)
+	if got, ok := recado.CompletedAfter(ctx, "recado://local/manager", "sub", "/r", later3ID); ok || got.Short != "" {
+		t.Fatalf("CompletedAfter(later3) = %q, %v; want no later completion", got.Short, ok)
 	}
-	if id, ok := recado.Completed(ctx, "recado://local/manager", "sub", "/r"); !ok || id != later3Short {
-		t.Fatalf("Completed = %q, %v; want %q, true", id, ok, later3Short)
+	if got, ok := recado.Completed(ctx, "recado://local/manager", "sub", "/r"); !ok || got.Short != later3Short {
+		t.Fatalf("Completed = %q, %v; want %q, true", got.Short, ok, later3Short)
 	}
 	for _, query := range []string{msg1ID, other3ID, idPrefix + "A9BZ"} {
 		if _, err := recado.ResolveCompletion(ctx, "recado://local/manager", "sub", "/r", query); !errors.Is(err, recado.ErrNoMatchingCompletion) {

@@ -86,8 +86,9 @@ a Subagent writing its report and going idle without waking you. Act on the
 JSON `reason` it prints:
 
 - `complete`, `idle`, or `exited`. The report exists. On `complete`, `message`
-  carries the completion message's short id (absent for every other reason).
-  `wait` finds completions already read too, so after a follow-up pass
+  carries the completion message's short id and `text` the message itself (both
+  absent for every other reason). A completion `wait` reported won't arrive
+  again as a message, unless a delivery had already taken it. `wait` finds completions already read too, so after a follow-up pass
   `--after ID` with the previous `message` id. Completions up to and including ID
   are ignored; only a later completion from the same Subagent ends `wait`. An
   ID matching no completion of that Subagent is an error. The existing report

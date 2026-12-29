@@ -11,8 +11,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/vieitesss/recado/internal/store"
 )
 
 type waitResponse struct {
@@ -354,7 +352,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("report exists and complete outranks exited and idle without claiming", func(t *testing.T) {
+	t.Run("report exists and complete outranks exited and idle", func(t *testing.T) {
 		f := newFixture(t)
 		launched := launchLocalForWait(t, f, "watch")
 		f.setRexProcessBlock(launched.Block, `{"last_exit":{"exit_code":0}}`)
@@ -1603,47 +1601,6 @@ func TestWaitReadsStoredStateWithoutRecadoOnPath(t *testing.T) {
 			t.Fatalf("reason = %q, want idle", resp.Reason)
 		}
 	})
-}
-
-func TestWaitCompletionReadLeavesMessageClaimable(t *testing.T) {
-	f := newFixture(t)
-	window, block, name, report := seedWaitRecord(t, f, "peekclaim")
-	if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	seedManagerMessage(t, f, "", "recado://local/"+name, "complete", report)
-	f.setRexProcessBlock(block, `{"last_exit":null}`)
-
-	stdout, stderr, code := f.run("wait", window)
-	if code != 0 {
-		t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
-	}
-	if resp := parseWaitJSON(t, stdout); resp.Reason != "complete" {
-		t.Fatalf("reason = %q, want complete", resp.Reason)
-	}
-
-	st := fixtureRecadoStore(t, f)
-	claimable, err := st.Mailbox("manager", store.MailboxOptions{ClaimableOnly: true})
-	if err != nil {
-		t.Fatalf("read claimable messages: %v", err)
-	}
-	if len(claimable) != 1 || claimable[0].Envelope.ID != defaultCompletionID || claimable[0].State != store.StateStored {
-		t.Fatalf("after wait peek: claimable = %+v, want the stored completion %s", claimable, defaultCompletionID)
-	}
-	claimed, err := st.Mailbox("manager", store.MailboxOptions{Claim: true})
-	if err != nil {
-		t.Fatalf("claim stored completion: %v", err)
-	}
-	if len(claimed) != 1 || claimed[0].Envelope.ID != defaultCompletionID || claimed[0].State != store.StateQueued {
-		t.Fatalf("claim = %+v, want queued completion %s", claimed, defaultCompletionID)
-	}
-	msgs, err := st.Messages("manager")
-	if err != nil {
-		t.Fatalf("read mailbox after claim: %v", err)
-	}
-	if len(msgs) != 1 || msgs[0].State != store.StateQueued {
-		t.Fatalf("mailbox after claim = %+v, want queued completion", msgs)
-	}
 }
 
 func TestWaitSurvivesDamagedMailboxLine(t *testing.T) {

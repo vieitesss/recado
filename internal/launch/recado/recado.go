@@ -32,62 +32,56 @@ func Whoami(r caller.Resolver) (addr.Address, error) {
 }
 
 // Completed checks caller's mailbox for a completion message from name or
-// referencing report without claiming messages, and returns the latest match's
-// short id.
-func Completed(ctx context.Context, caller, name, report string) (string, bool) {
+// referencing report without claiming messages, and returns the latest match.
+func Completed(ctx context.Context, caller, name, report string) (store.Message, bool) {
 	msgs, err := readMailbox(ctx, caller)
 	if err != nil {
-		return "", false
+		return store.Message{}, false
 	}
-	id, matched, _ := completeAfter(msgs, name, report, "")
-	return id, matched
+	return latestCompletion(msgs, name, report)
 }
 
 // CompletedAfter returns the latest completion for name after the completion
 // with full envelope id afterID. It reports false until a later completion arrives.
-func CompletedAfter(ctx context.Context, caller, name, report, afterID string) (string, bool) {
+func CompletedAfter(ctx context.Context, caller, name, report, afterID string) (store.Message, bool) {
 	msgs, err := readMailbox(ctx, caller)
 	if err != nil {
-		return "", false
+		return store.Message{}, false
 	}
-	id, matched, found := completeAfter(msgs, name, report, afterID)
-	if !found {
-		return "", false
+	for i, msg := range msgs {
+		if isCompletionFor(msg, name, report) && strings.EqualFold(messageFullID(msg), afterID) {
+			return latestCompletion(msgs[i+1:], name, report)
+		}
 	}
-	return id, matched
+	return store.Message{}, false
 }
 
-func completeAfter(msgs []store.Message, name, report, after string) (string, bool, bool) {
-	if after == "" {
-		var id string
-		matched := false
-		for _, msg := range msgs {
-			if isCompletionFor(msg, name, report) {
-				id = msg.Short
-				matched = true
-			}
-		}
-		return id, matched, true
-	}
-	anchor := -1
-	for i, msg := range msgs {
-		if isCompletionFor(msg, name, report) && strings.EqualFold(messageFullID(msg), after) {
-			anchor = i
-			break
+func latestCompletion(msgs []store.Message, name, report string) (store.Message, bool) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if isCompletionFor(msgs[i], name, report) {
+			return msgs[i], true
 		}
 	}
-	if anchor == -1 {
-		return "", false, false
+	return store.Message{}, false
+}
+
+// MarkPrinted records msgID read, so that it isn't delivered as well, when r
+// runs as owner, whose Mailbox holds it, and it is still stored. Anyone else
+// changes nothing. Call it only once the message was printed.
+func MarkPrinted(r caller.Resolver, owner, msgID string) error {
+	self, err := r.Whoami()
+	if err != nil || !self.IsLocal() {
+		return nil // Not owner: no identity here, or an Agent of another Machine.
 	}
-	var id string
-	matched := false
-	for _, msg := range msgs[anchor+1:] {
-		if isCompletionFor(msg, name, report) {
-			id = msg.Short
-			matched = true
-		}
+	st, mailbox, err := openMailbox(owner)
+	if err != nil {
+		return err
 	}
-	return id, matched, true
+	id, err := st.ResolveMailbox(self.Agent, true)
+	if err != nil || id != mailbox {
+		return err
+	}
+	return st.MarkStoredRead(mailbox, msgID)
 }
 
 func isCompletionFor(msg store.Message, name, report string) bool {
@@ -151,22 +145,7 @@ func readMailbox(ctx context.Context, caller string) (msgs []store.Message, err 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	root, err := store.DefaultRoot()
-	if err != nil {
-		return nil, err
-	}
-	st := store.At(root)
-	a, err := addr.Parse(caller)
-	if err != nil {
-		return nil, err
-	}
-	if a.Upstream {
-		a = addr.Local(a.Agent)
-	}
-	if !a.IsLocal() {
-		return nil, fmt.Errorf("%s: machines not supported yet", a)
-	}
-	id, err := st.ResolveMailbox(a.Agent, true)
+	st, id, err := openMailbox(caller)
 	if err != nil {
 		return nil, err
 	}
@@ -201,6 +180,30 @@ func readMailbox(ctx context.Context, caller string) (msgs []store.Message, err 
 		}
 		return result.msgs, nil
 	}
+}
+
+// openMailbox returns the store and the id of the Mailbox caller's Address names.
+func openMailbox(caller string) (*store.Store, string, error) {
+	root, err := store.DefaultRoot()
+	if err != nil {
+		return nil, "", err
+	}
+	st := store.At(root)
+	a, err := addr.Parse(caller)
+	if err != nil {
+		return nil, "", err
+	}
+	if a.Upstream {
+		a = addr.Local(a.Agent)
+	}
+	if !a.IsLocal() {
+		return nil, "", fmt.Errorf("%s: machines not supported yet", a)
+	}
+	id, err := st.ResolveMailbox(a.Agent, true)
+	if err != nil {
+		return nil, "", err
+	}
+	return st, id, nil
 }
 
 func listAgents(ctx context.Context, machine string) ([]agents.Agent, error) {
