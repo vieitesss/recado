@@ -2,6 +2,7 @@ package listener
 
 import (
 	"context"
+	"errors"
 	"io"
 	stdlog "log"
 	"net"
@@ -478,4 +479,113 @@ func TestRunTellsTheSenderOfARefusedMessage(t *testing.T) {
 	if len(msgs) != 1 || msgs[0].Envelope.Kind != envelope.KindUndeliverable {
 		t.Errorf("asker got %+v, want one undeliverable notice", msgs)
 	}
+}
+
+func TestRunCountsFromNowWhenTheLastAgentTimeIsInTheFuture(t *testing.T) {
+	const hour = int64(time.Hour)
+	for name, tc := range map[string]struct {
+		onDisk  time.Duration // written before the process runs, from now
+		setBack int64         // moves the clock while it runs
+	}{
+		"a future time on disk": {onDisk: 100 * time.Hour},
+		"a clock set back":      {setBack: -10 * hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			alpha, beta := pairOff(t)
+			alpha.hold(t, beta, "one")
+			var offset atomic.Int64
+			l := alpha.listener()
+			l.heldFor = time.Hour
+			l.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+			l.noteAgent()
+			if tc.onDisk != 0 {
+				at := time.Now().Add(tc.onDisk).UTC().Format(time.RFC3339Nano)
+				if err := os.WriteFile(l.lastAgentPath(), []byte(at), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := run(t, l)
+			waitListener(t, "a try", func() bool { return logCount(l, "cannot reach") > 0 })
+			offset.Add(tc.setBack)
+			waitListener(t, "the time to be counted from now", func() bool {
+				data, _ := os.ReadFile(l.lastAgentPath())
+				at, err := time.Parse(time.RFC3339Nano, string(data))
+				return err == nil && !at.After(l.clock())
+			})
+			offset.Add(2 * hour)
+			r.wait(t)
+		})
+	}
+}
+
+func TestSenderNeverWaitsLongerThanTheLongestDelayAfterAClockSetBack(t *testing.T) {
+	const longest = time.Second
+	for name, tc := range map[string]struct {
+		failedAfter time.Duration // when the try ended, after it started
+		setBack     time.Duration // the next poll, after the try started
+	}{
+		"by less than a second":           {setBack: -500 * time.Millisecond},
+		"by an hour":                      {setBack: -time.Hour},
+		"back over the time a try lasted": {failedAfter: time.Hour, setBack: 100 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, p, queued := heldSender(t, longest, longest)
+			start := time.Now()
+			s.tick(p, queued, start)
+			fail(t, s, start.Add(tc.failedAfter))
+			back := start.Add(tc.setBack)
+			s.tick(p, queued, back)
+			if !trying(s) {
+				s.tick(p, queued, back.Add(longest))
+			}
+			if !trying(s) {
+				t.Fatalf("no try %v after the clock was set back", longest)
+			}
+			fail(t, s, back.Add(longest))
+		})
+	}
+}
+
+// heldSender returns a sender with one message held for a Peer that is off, for
+// a test that calls tick and finish with its own times.
+func heldSender(t *testing.T, first, longest time.Duration) (*sender, []machine.Peer, map[string]string) {
+	t.Helper()
+	alpha, beta := pairOff(t)
+	alpha.hold(t, beta, "one")
+	l := alpha.listener()
+	l.retryFirst, l.retryMax = first, longest
+	if err := os.MkdirAll(l.dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	peers, queued, err := l.sendable()
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("sendable = %v, %v; want one queue", queued, err)
+	}
+	return l.newSender(openLog(l.logPath(), l.clock), nil), peers, queued
+}
+
+// trying reports whether a try is under way.
+func trying(s *sender) bool {
+	for _, st := range s.peers {
+		if st.cancel != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// fail waits for the try under way and finishes it at now as one that did not
+// reach the Peer.
+func fail(t *testing.T, s *sender, now time.Time) {
+	t.Helper()
+	finishAs(t, s, deliver.HeldSend{Failed: &deliver.PeerResult{Err: errors.New("off")}}, now)
+}
+
+func finishAs(t *testing.T, s *sender, result deliver.HeldSend, now time.Time) {
+	t.Helper()
+	if !trying(s) {
+		t.Fatal("no try is under way")
+	}
+	d := <-s.done
+	s.finish(sendDone{id: d.id, result: result}, now)
 }
