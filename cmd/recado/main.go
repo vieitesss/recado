@@ -104,6 +104,9 @@ type app struct {
 	// unpinTimeout bounds asking another recado to unpin; zero uses the default.
 	// Tests shorten it.
 	unpinTimeout time.Duration
+	// checkTimeout bounds asking another recado to check this machine; zero uses
+	// the default. Tests shorten it.
+	checkTimeout time.Duration
 	execCmd      func(*osexec.Cmd) error
 	executable   func() (string, error)
 	rex          agents.Rex

@@ -135,23 +135,9 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 		ForceAttemptHTTP2:     false,
 		ExpectContinueTimeout: time.Second,
 		DialTLSContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, address)
+			tlsConn, err := dialTLS(ctx, &dialer, tlsConfig, network, address)
 			if err != nil {
-				if ctx.Err() != nil {
-					return nil, fmt.Errorf("%w: %w", ErrUnreachable, ctx.Err())
-				}
-				return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
-			}
-			tlsConn := tls.Client(conn, tlsConfig)
-			if err := tlsConn.HandshakeContext(ctx); err != nil {
-				_ = conn.Close()
-				if isKeyFailure(err) {
-					return nil, fmt.Errorf("%w: %w", ErrKey, err)
-				}
-				if ctx.Err() != nil {
-					return nil, fmt.Errorf("%w: %w", ErrUnreachable, ctx.Err())
-				}
-				return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
+				return nil, err
 			}
 			rec := &errorRecorder{Conn: tlsConn}
 			recorder.Store(rec)
@@ -218,6 +204,30 @@ func (c *Client) attempt(ctx context.Context, p machine.Peer, env envelope.Envel
 		return Result{Outcome: TryAgain, Ambiguous: true, Err: fmt.Errorf("peer %q answered %s", p.Name, resp.Status)}
 	}
 	return Result{Outcome: TryAgain, Err: fmt.Errorf("peer %q answered %s", p.Name, resp.Status)}
+}
+
+// dialTLS connects to address and completes the TLS handshake. Its error is an
+// ErrKey or an ErrUnreachable.
+func dialTLS(ctx context.Context, dialer *net.Dialer, cfg *tls.Config, network, address string) (*tls.Conn, error) {
+	conn, err := dialer.DialContext(ctx, network, address)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("%w: %w", ErrUnreachable, ctx.Err())
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	tlsConn := tls.Client(conn, cfg)
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		if isKeyFailure(err) {
+			return nil, fmt.Errorf("%w: %w", ErrKey, err)
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("%w: %w", ErrUnreachable, ctx.Err())
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	return tlsConn, nil
 }
 
 func wireEnvelope(env envelope.Envelope, selfID, peerID string) envelope.Envelope {

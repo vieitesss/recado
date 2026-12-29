@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/vieitesss/recado/internal/testenv"
 )
 
 var (
@@ -43,6 +45,12 @@ var gitMaintenanceOffEnv = []string{
 func TestMain(m *testing.M) {
 	if os.Getenv("SUBAGENT_TEST_HOLD_LOCK") == "1" {
 		os.Exit(m.Run())
+	}
+	// First, so the build and the git template below see the throwaway home too.
+	cleanup, err := testenv.Guard()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "launch test guard:", err)
+		os.Exit(1)
 	}
 	for _, kv := range gitMaintenanceOffEnv {
 		key, value, _ := strings.Cut(kv, "=")
@@ -113,6 +121,7 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 	os.RemoveAll(tmpDir)
+	cleanup()
 	os.Exit(code)
 }
 

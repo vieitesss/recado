@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/store"
+	"github.com/vieitesss/recado/internal/testenv"
 )
 
 const (
@@ -79,7 +80,7 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Minute)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testenv.Run(m))
 }
 
 // busyThreads is how many threads the helper keeps running at once: far more

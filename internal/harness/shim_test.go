@@ -12,12 +12,19 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/store"
+	"github.com/vieitesss/recado/internal/testenv"
 )
 
 func TestMain(m *testing.M) {
 	os.Unsetenv("REX_SESSION")
 	os.Unsetenv("REX_BLOCK")
-	os.Exit(m.Run())
+	// The shim tests run node, and a node on PATH may be a shim that only
+	// starts with the owner's home. Ask it where it is while that is HOME.
+	if out, err := exec.Command("node", "-p", "process.execPath").Output(); err == nil {
+		dir := filepath.Dir(strings.TrimSpace(string(out)))
+		os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	os.Exit(testenv.Run(m))
 }
 
 func requireNode(t *testing.T) string {

@@ -35,6 +35,9 @@ type Client struct {
 	// UnpinTimeout bounds asking another recado to unpin; zero uses
 	// UnpinTimeout.
 	UnpinTimeout time.Duration
+	// CheckTimeout bounds asking another recado to check this machine; zero uses
+	// CheckTimeout.
+	CheckTimeout time.Duration
 }
 
 func (c Client) command(machineName string, args ...string) (*exec.Cmd, error) {
