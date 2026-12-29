@@ -139,6 +139,13 @@ func (a *app) newMachineCmd() *cobra.Command {
 				}
 				list = append(list, machine.Machine{Name: p.Name, Kind: "peer", Target: p.Address})
 			}
+			upstreams, err := r.ListUpstreams()
+			if err != nil {
+				return err
+			}
+			for _, u := range upstreams {
+				list = append(list, machine.Machine{Name: u.Name, Kind: upstreamKind, Target: u.ID})
+			}
 			sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 			rows := a.routes(list, peers)
 			if jsonFlag(cmd) {
@@ -156,11 +163,11 @@ func (a *app) newMachineCmd() *cobra.Command {
 			return t.Flush()
 		}),
 	})
-	cmd.AddCommand(a.newMachineIdentifyCmd(), a.newMachinePinCmd())
+	cmd.AddCommand(a.newMachineIdentifyCmd(), a.newMachinePinCmd(), a.newMachineUnpinCmd())
 	return cmd
 }
 
-// senderWait is how long machine rm waits for a send to a Peer to end.
+// senderWait is how long machine rm and unpin wait for a send to a Peer to end.
 const senderWait = 5 * time.Second
 
 // lockHeldSender waits for the lock that allows one process at a time to send

@@ -221,6 +221,17 @@ through each way, counting one the other side refused; `-` means never, and
 `--json` gives the times as `last_sent` and `last_received`. It reads only files
 on this machine.
 
+`recado machine unpin NAME` makes two Peers reach each other as before they were
+pinned, and `machine add` pins them again. It takes a name or a permanent id.
+Run it on the side that has the command prefix and it unpins both. Run it on the
+other side and it unpins that one and prints the command to run on the first;
+until you do, what that one sends stays held. Messages already held go the old
+way, oldest first. If it fails or is interrupted, run it again.
+
+The side without a command prefix keeps the name it knew the other machine by,
+so that replies and addresses agents already hold still work. `machine ls` shows
+it as `upstream`, reached through the `outbox`; `machine rm` removes it.
+
 ## For scripts and tools
 
 The CLI is the interface. Every command takes `--json`; exit codes are `0`

@@ -83,3 +83,34 @@ func (c Client) PinPeer(machineName string, p machine.Peer) error {
 	_, err = run(machineName, cmd, nil, false, nil)
 	return err
 }
+
+// UnpinAnswer is what another recado answers when asked to unpin.
+type UnpinAnswer struct {
+	Name     string `json:"name"`
+	Unpinned bool   `json:"unpinned"`
+}
+
+// Unpin asks the recado on machineName to unpin the machine with the permanent
+// id, moving what it holds for it to the way it reached it before. It succeeds
+// when that machine has no such Peer.
+func (c Client) Unpin(machineName, id string) error {
+	cmd, err := c.command(machineName, "machine", "unpin", "--asked", id, "--json")
+	if err != nil {
+		return err
+	}
+	out, err := run(machineName, cmd, nil, false, nil)
+	if err != nil {
+		if errors.Is(err, ErrRemoteUsage) {
+			return fmt.Errorf("%w: %v", ErrPeerTooOld, err)
+		}
+		return err
+	}
+	var answer UnpinAnswer
+	if err := decode(machineName, "machine unpin", out, &answer); err != nil || !answer.Unpinned {
+		if bytes.HasPrefix(out, mainIdentifyHelp) {
+			return ErrPeerTooOld
+		}
+		return fmt.Errorf("%w: machine unpin", ErrPeerAnswerUnknown)
+	}
+	return nil
+}

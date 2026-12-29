@@ -21,6 +21,9 @@ type listedMachine struct {
 	sentAge, receivedAge string
 }
 
+// upstreamKind is the KIND machine ls gives a name kept from unpinning.
+const upstreamKind = "upstream"
+
 // routes says how messages reach each machine in list. It only reads files
 // here.
 func (a *app) routes(list []machine.Machine, peers []machine.Peer) []listedMachine {
@@ -44,7 +47,9 @@ func (a *app) routes(list []machine.Machine, peers []machine.Peer) []listedMachi
 	out := []listedMachine{}
 	for _, m := range list {
 		row := listedMachine{Machine: m, Route: "command", sentAge: "-", receivedAge: "-"}
-		if id, ok := ids[m.Name]; ok {
+		if m.Kind == upstreamKind {
+			row.Route = "outbox"
+		} else if id, ok := ids[m.Name]; ok {
 			row.Route = "direct"
 			row.LastSent, row.sentAge = reached(id, store.Sent)
 			row.LastReceived, row.receivedAge = reached(id, store.Received)
