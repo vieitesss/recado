@@ -248,6 +248,16 @@ func TestLaunchRegistrationRetriesAfterFailedCall(t *testing.T) {
 	assertNotContains(t, f.readLog("recado.log"), "agents --json")
 }
 
+// hangUntilTestOver returns shell text for a stand-in that must outlast the
+// call to it. The call's cancellation may not reach the stand-in (see
+// keepRemoteShellAsParent), so it blocks on a gate the test's cleanup releases.
+func hangUntilTestOver(t *testing.T, rf *remoteFixture) string {
+	t.Helper()
+	gate := filepath.Join(rf.root, "hang-gate")
+	t.Cleanup(newFIFOGate(t, gate))
+	return fmt.Sprintf("read _ < %q || true\n    exit 1", gate)
+}
+
 // keepRemoteShellAsParent makes the ssh stand-in outlive the remote command's
 // shell, as dash does where it is /bin/sh: cancelling an ssh call then kills
 // only the parent, and whatever it started runs on.
@@ -269,10 +279,10 @@ func TestLaunchRegistrationTimeoutBoundsSlowCall(t *testing.T) {
 	rf := newRemoteFixture(t)
 	rf.setEnv("SUBAGENT_REGISTER_TIMEOUT_MS", "80")
 	keepRemoteShellAsParent(t, rf)
-	wrapRemoteRecado(t, rf, `
+	wrapRemoteRecado(t, rf, fmt.Sprintf(`
 if [ "${1:-}" = agents ]; then
-    while :; do sleep 0.05; done
-fi`)
+    %s
+fi`, hangUntilTestOver(t, rf)))
 
 	start := time.Now()
 	stdout, stderr, code := rf.runInDir(rf.workRepo, "Slow recado.\n",
@@ -306,8 +316,8 @@ if [ "${1:-}" = agents ]; then
         printf '{"agents":[]}\n'
         exit 0
     fi
-    while :; do sleep 0.05; done
-fi`, counter, counter, counter))
+    %s
+fi`, counter, counter, counter, hangUntilTestOver(t, rf)))
 
 	start := time.Now()
 	stdout, stderr, code := rf.runInDir(rf.workRepo, "Slow after success.\n",
