@@ -246,16 +246,13 @@ hostnames. The default port is `17236`. Open that port if a firewall blocks it.
 
 To pair `laptop` and `rpi`:
 
-1. If a machine does not have a `[self]` table yet, run
-   `RECADO_ADDR=init recado whoami --upstream` first so recado generates its
-   `id`. On both machines, add `listen` under `[self]` in `machines.toml`. Add
+1. On both machines, add `listen` under `[self]` in `machines.toml`. Add
    `:PORT` after the IP address to use a port other than `17236`.
 
    On `laptop`:
 
    ```toml
    [self]
-   id = "..."
    listen = "192.0.2.10"
    ```
 
@@ -263,7 +260,6 @@ To pair `laptop` and `rpi`:
 
    ```toml
    [self]
-   id = "..."
    listen = "192.0.2.20"
    ```
 
@@ -271,8 +267,8 @@ To pair `laptop` and `rpi`:
    `--as NAME` to choose the name `rpi` uses for `laptop`. Without `--as`,
    recado uses `laptop`'s short hostname. If `rpi` is already added, run the
    same command again to pair it.
-3. Compare both printed fingerprints against the two machines, then answer `y`
-   to pin both sides.
+3. Run `recado machine identify` on each machine and compare what it says with
+   the two printed lines, then answer `y` to pin both sides.
 4. Run `recado machine ls` on both machines and check that `ROUTE` says
    `direct`. Send a message each way between live agents, then run
    `recado machine ls` again to confirm `LAST SENT` and `LAST RECEIVED` update.
