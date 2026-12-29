@@ -73,16 +73,21 @@ func TestShimsKeepTextSplitAcrossSocketReadsIntact(t *testing.T) {
 
 // runShimWithRecado runs a scenario against the real recado binary, on state of
 // its own.
-func runShimWithRecado(t *testing.T, shim shimUnderTest, scenario string) map[string]any {
+func runShimWithRecado(t *testing.T, shim shimUnderTest, scenario string, extraEnv ...string) map[string]any {
 	t.Helper()
 	requireNode(t)
 	root := shimRoot(t)
 	bin, _ := realRecado(t, root)
-	return runShimIn(t, root, shim.file, shim.body, shim.runner, map[string]string{
+	env := map[string]string{
 		"SCENARIO":        scenario,
 		"XDG_CONFIG_HOME": filepath.Join(root, "config"),
 		"PATH":            bin + ":/usr/bin:/bin",
-	}, 30*time.Second)
+	}
+	for _, pair := range extraEnv {
+		name, value, _ := strings.Cut(pair, "=")
+		env[name] = value
+	}
+	return runShimIn(t, root, shim.file, shim.body, shim.runner, env, 30*time.Second)
 }
 
 // assertDeliveredOnce wants a push recado gave up on to reach the session once,

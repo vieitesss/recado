@@ -41,12 +41,19 @@ once an assistant message in the same session ends with a `stopReason` other
 than `aborted` or `error` after Pi took it. Neither a turn start nor the end of
 a run marks queued messages read, and an `aborted` or `error` answer leaves a
 message Pi took pending for a retry or a later turn in the same session. One
-still waiting inside Pi, restored to the editor and cleared after Escape, or cut
-short by an abort or error with no later answer in the same session stays queued
-and the next session receives it again. If the owner submits the restored text,
-Pi takes it as the user message and the following answer reports it read, so it
-is not sent again. Older Pi shims that send no `message-read` keep the
-turn-start behavior until `recado skill setup` installs the current shim.
+still waiting inside Pi, or cut short by an abort or error with no later answer
+in the same session, stays queued and the next session receives it again.
+
+Escape moves the messages waiting inside Pi to the editor, where the owner may
+clear them. At the end of a turn that started after Pi was given a message, the
+extension hands it over again to the same session if no user message has held
+its first line, Pi has nothing waiting, and the editor doesn't hold that line.
+If the owner submits the restored text, Pi takes it as the user message and the
+following answer reports it read, so it is not sent again. Pi outside its TUI,
+or one that lacks these calls, leaves a cleared message to the next session, as
+does `/reload`, after which the extension no longer remembers it. Older Pi shims
+that send no `message-read` keep the turn-start behavior until `recado skill
+setup` installs the current shim.
 
 ## Considered Options
 
