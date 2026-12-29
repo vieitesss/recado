@@ -627,6 +627,7 @@ func TestHeldQueueDelivers100MessagesFromDifferentAgents(t *testing.T) {
 	alpha.pin(beta)
 	beta.pin(alpha)
 	bedA := newListenerBed(t, alpha)
+	bedA.noSender()
 	bedB := newListenerBed(t, beta)
 	bedB.register("worker", os.Getpid())
 
@@ -806,6 +807,7 @@ func TestMachineRmGivesUpWhileMessagesAreBeingSent(t *testing.T) {
 	beta := newListenerNode(t, "beta", "beta1111", listenerLoopbackAddr(t))
 	alpha.pin(beta)
 	bed := newListenerBed(t, alpha)
+	bed.noSender()
 	bed.register("asker", deadPID)
 	mustNodeCLI(t, bed, "asker", "send", "recado://beta/worker", "one")
 	release, ok, err := bed.st.TryLockHeldSender(beta.id)
