@@ -41,7 +41,7 @@ func (a *app) routes(list []machine.Machine, peers []machine.Peer) []listedMachi
 		}
 		return at, tui.FormatAge(now, t, ok)
 	}
-	var out []listedMachine
+	out := []listedMachine{}
 	for _, m := range list {
 		row := listedMachine{Machine: m, Route: "command", sentAge: "-", receivedAge: "-"}
 		if id, ok := ids[m.Name]; ok {
