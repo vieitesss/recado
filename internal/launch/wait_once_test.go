@@ -22,6 +22,7 @@ const (
 // completion, which waits in the manager's Mailbox.
 func seedFinished(t *testing.T, f *fixture) (window, from, report string) {
 	t.Helper()
+	registerCaller(t, f, "claude")
 	window, _, name, report := seedWaitRecord(t, f, "once")
 	writeDoneReport(t, report)
 	from = "recado://local/" + name
@@ -94,6 +95,7 @@ func TestWaitHandsOverTheCompletion(t *testing.T) {
 
 func TestWaitLeavesOtherMessagesQueued(t *testing.T) {
 	f := newFixture(t)
+	registerCaller(t, f, "claude")
 	window, _, name, report := seedWaitRecord(t, f, "once")
 	writeDoneReport(t, report)
 	from := "recado://local/" + name
@@ -224,4 +226,33 @@ func TestWaitAfterAnIDItConsumed(t *testing.T) {
 		t.Fatalf("message = %q twice", second.Message)
 	}
 	assertContains(t, second.Text, "TASK COMPLETE")
+}
+
+// registerCaller registers the manager, whom the completion is addressed to, as
+// an Agent of harness.
+func registerCaller(t *testing.T, f *fixture, harness string) {
+	t.Helper()
+	err := fixtureRecadoStore(t, f).Register(store.Agent{ID: "manager", Harness: harness, PID: os.Getpid(), Name: "manager", CWD: f.repoDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A consumed completion starts no turn, so only a caller the end of its
+// background wait resumes may consume it.
+func TestWaitKeepsTheCompletionOfACallerItMayNotResume(t *testing.T) {
+	for _, harness := range []string{"codex", "agy", "pi", "opencode", "unheard-of"} {
+		t.Run(harness, func(t *testing.T) {
+			f := newFixture(t)
+			window, _, _ := seedFinished(t, f)
+			registerCaller(t, f, harness)
+
+			resp := waitComplete(t, f, window)
+
+			assertContains(t, resp.Text, "TASK COMPLETE")
+			if ids := waitingForDelivery(t, f); strings.Join(ids, " ") != onceLatestID {
+				t.Fatalf("waiting for delivery = %v, want %s", ids, onceLatestID)
+			}
+		})
+	}
 }
