@@ -170,6 +170,7 @@ func newCloseNoGitFixture(t *testing.T) *fixture {
 	t.Parallel()
 
 	root := t.TempDir()
+	failOnLeaks(t, root)
 	home := filepath.Join(root, "home")
 	stateDir := filepath.Join(root, "state")
 	tmpDir := filepath.Join(root, "tmp")

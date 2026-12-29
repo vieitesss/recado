@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/vieitesss/recado/internal/rexcli"
 )
 
 const rexWaitDelay = 100 * time.Millisecond
@@ -272,7 +274,7 @@ func pathRunner(ctx context.Context) Runner {
 		}
 		ctx, cancel := context.WithTimeout(ctx, rexTimeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, path, args...)
+		cmd := rexcli.Command(ctx, path, args...)
 		cmd.WaitDelay = rexWaitDelay
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout

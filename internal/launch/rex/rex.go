@@ -15,7 +15,10 @@ import (
 	"time"
 
 	"github.com/vieitesss/recado/internal/launch/state"
+	"github.com/vieitesss/recado/internal/rexcli"
 )
+
+const waitDelay = 200 * time.Millisecond
 
 var (
 	blockNotFoundPattern  = regexp.MustCompile(`(?i)block target .*not found`)
@@ -137,7 +140,7 @@ func (c *Client) Alive(ctx context.Context, server, block string) (AliveStatus, 
 // It returns combined stdout/stderr (without trailing newlines), the exit code,
 // and any non-ExitError execution error.
 func (c *Client) CloseWindow(ctx context.Context, server, window string) (string, int, error) {
-	cmd := exec.CommandContext(ctx, c.BinPath, c.buildArgs(server, "window", "close", window)...)
+	cmd := rexcli.Command(ctx, c.BinPath, c.buildArgs(server, "window", "close", window)...)
 	out, err := cmd.CombinedOutput()
 	trimmed := strings.TrimRight(string(out), "\r\n")
 	if err == nil {
@@ -152,7 +155,13 @@ func (c *Client) CloseWindow(ctx context.Context, server, window string) (string
 
 // WhoamiSession queries `rex whoami --json` and returns the caller's session_id.
 func (c *Client) WhoamiSession(ctx context.Context) (string, error) {
-	raw, err := c.run(ctx, "local", "whoami", "--json")
+	// Not rexcli.Command: whoami answers from where the caller sits.
+	cmd := exec.CommandContext(ctx, c.BinPath, c.buildArgs("local", "whoami", "--json")...)
+	cmd.WaitDelay = waitDelay
+	raw, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
+	}
 	if err != nil {
 		return "", errors.New("rex whoami failed; run from a live Rex terminal")
 	}
@@ -344,8 +353,8 @@ func (c *Client) run(ctx context.Context, server string, args ...string) ([]byte
 }
 
 func (c *Client) runWithStderr(ctx context.Context, server string, args ...string) ([]byte, string, error) {
-	cmd := exec.CommandContext(ctx, c.BinPath, c.buildArgs(server, args...)...)
-	cmd.WaitDelay = 200 * time.Millisecond
+	cmd := rexcli.Command(ctx, c.BinPath, c.buildArgs(server, args...)...)
+	cmd.WaitDelay = waitDelay
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
