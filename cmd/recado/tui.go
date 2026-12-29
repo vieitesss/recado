@@ -12,6 +12,7 @@ import (
 	"github.com/vieitesss/recado/internal/agents"
 	"github.com/vieitesss/recado/internal/clipboard"
 	"github.com/vieitesss/recado/internal/launch/state"
+	"github.com/vieitesss/recado/internal/store"
 	"github.com/vieitesss/recado/internal/tui"
 )
 
@@ -27,8 +28,9 @@ Agents are grouped by machine. Those waiting on the owner come first, with
 Subagents nested under the agent that launched them, marked @MACHINE when
 they run on another one. A Subagent whose launch record is still open stays
 visible as gone once its machine lists it as no longer live, or as unknown
-while its machine hasn't answered. When a machine can't be reached, its
-heading says so and its last known agents stay, dimmed. Machines added while
+while its machine hasn't answered. A machine's heading counts the messages
+held for it here. When a machine can't be reached, its heading says so and
+its last known agents stay, dimmed. Machines added while
 the view is open show the next time it starts. Up/down and j/k select, Enter
 jumps to the selected agent in the Rex app (the agent shown in detail),
 d opens the selected agent's detail and esc goes back to the list, r
@@ -51,7 +53,8 @@ terminal on stdin and stdout.`,
 			defer cancel()
 			var running jumpRun
 			m := tui.New(local, records, running.track(tuiCtx, a.tuiJump(tuiCtx)), remotes...).
-				WithClipboard(a.tuiCopy(), a.tuiUpstream())
+				WithClipboard(a.tuiCopy(), a.tuiUpstream()).
+				WithHeld(a.tuiHeld())
 			err = tui.RunWith(in, out, m)
 			cancel()
 			running.stop()
@@ -69,6 +72,33 @@ func (a *app) tuiSources(ctx context.Context) (tui.Source, tui.RecordSource, []t
 		return nil, nil, nil, err
 	}
 	return tui.LocalSource(lister), tuiRecords, remotes, nil
+}
+
+// tuiHeld counts the messages held for each Peer, by the id it is pinned under
+// now. A Peer whose queue can't be listed is left out.
+func (a *app) tuiHeld() tui.HeldSource {
+	return func() (map[string]int, error) {
+		registry, err := a.machineRegistry()
+		if err != nil {
+			return nil, err
+		}
+		peers, err := registry.ListPeers()
+		if err != nil || len(peers) == 0 {
+			return nil, err
+		}
+		root, err := a.storeRoot()
+		if err != nil {
+			return nil, err
+		}
+		st := store.At(root)
+		counts := make(map[string]int, len(peers))
+		for _, p := range peers {
+			if n, err := st.CountHeld(p.ID); err == nil {
+				counts[p.Name] = n
+			}
+		}
+		return counts, nil
+	}
 }
 
 // tuiCopy copies text with the system clipboard, or asks the view to send
