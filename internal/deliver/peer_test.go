@@ -272,11 +272,31 @@ func TestNonPeerMachineKeepsCommandRoute(t *testing.T) {
 	}
 }
 
-func TestUpstreamAddressToPeerStaysOnOutbox(t *testing.T) {
+func TestUpstreamAddressOfAPeerUsesThePeerRoute(t *testing.T) {
+	f := setup(t, false)
+	f.svc.Machines = peerRegistry(t, "beta")
+	var sentTo string
+	f.svc.SendPeer = func(p machine.Peer, _ envelope.Envelope) PeerResult {
+		sentTo = p.Name
+		return PeerResult{Outcome: PeerStored}
+	}
+	env := peerEnvelope(t, "recado+upstream://beta1111/worker", false)
+	if _, err := f.svc.Send(env, nil); err != nil {
+		t.Fatalf("Send = %v", err)
+	}
+	if sentTo != "beta" {
+		t.Errorf("sent to Peer %q, want beta", sentTo)
+	}
+	assertNothingStored(t, f, env.ID)
+}
+
+// An Upstream address names an installation id, so a Peer's name in one is
+// not that Peer.
+func TestUpstreamAddressOfNoPeerStaysOnOutbox(t *testing.T) {
 	f := setup(t, false)
 	f.svc.Machines = peerRegistry(t, "beta")
 	f.svc.SendPeer = func(machine.Peer, envelope.Envelope) PeerResult {
-		t.Fatal("an Upstream address used the Peer route")
+		t.Fatal("an address of no Peer used the Peer route")
 		return PeerResult{}
 	}
 	env := peerEnvelope(t, "recado+upstream://beta/worker", true)
