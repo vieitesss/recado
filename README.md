@@ -68,7 +68,8 @@ match wins over any number of gone ones; if several live agents match, or
 several gone ones and no live one, recado lists them and exits 2. If one agent's
 registry file cannot be read, `recado agents` warns about it and the other
 agents keep working. `recado tui` opens a live view of the agents on this
-machine and on every configured one, grouped by machine. Subagents are nested
+machine and on every configured one, grouped by machine. A machine's heading
+says how many messages are held for it here. Subagents are nested
 under the agent that launched them, marked `@machine` when they run on another
 one. A machine that can't be reached says so and keeps its last known agents,
 dimmed. Arrows or `j`/`k` move, `Enter` jumps to the selected agent in the Rex

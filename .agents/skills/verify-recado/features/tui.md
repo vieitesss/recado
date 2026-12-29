@@ -13,6 +13,7 @@ itself.
 - `tui-keys` selects with Up/down or `j`/`k`, jumps to the selected agent in the Rex app with `Enter`, opens detail with `d`, copies an address with `y`/`Y`, refreshes with `r`, and quits with `q`, `esc` or `ctrl+c`.
 - `tui-detail` shows the selected agent's fields; `d` opens it, `Enter` jumps to the agent shown, `y`/`Y` copy that agent's address or upstream address, and `esc` goes back.
 - `tui-copy` copies the selected agent's address with `y` and its upstream address with `Y`, says `Copied ADDRESS` until the next key, and for an agent on another Machine says upstream addresses are only for this machine's agents.
+- `tui-held` says `NAME   2 held` in a pinned machine's heading when messages wait for it on this machine.
 - `tui-gone` shows a stopped agent whose launch record is still open as `gone`.
 
 ## How to get to it (user POV)
@@ -30,6 +31,7 @@ Preconditions: baseline, then one turn each: `$v type alice hello`, `$v type bob
 - **Gone.** `$v wait tui '2 waiting on you'` once alice's turn ends, `$v stop bob`, then `$v wait tui '1 waiting on you'`. Bob's row is gone.
 - **Gone record.** Write a launch record by hand for the stopped bob: `mkdir -p "$RV/local/.local/state/subagent/windows" && printf '{"version":1,"window":"bob","name":"bob","host":"local","cwd":"%s","caller":"recado://local/alice"}\n' "$RV/local/work/bob" > "$RV/local/.local/state/subagent/windows/bob.json"`. `$v wait tui 'gone'` and `$v wait tui '~/work/bob'`: bob has a `gone` row under alice, then `$v screen tui gone-record`.
 - **Machines.** Before opening: `$v machine`, `$v agent worker remote`. After `$v tui`, `$v wait tui far`; worker's row is under `far`. Select worker and check `$v key tui y` copies its `recado://far/...` address (`$v wait tui 'Copied recado://far/'`) and `$v key tui Y` copies nothing and says `upstream addresses are only for this machine's agents` (`$v screen tui upstream-refused`). Then `mv $RV/bin/ssh $RV/bin/ssh.off; ln -s /bin/false $RV/bin/ssh` (without a stand-in, the real ssh would run), `$v key tui r`, `$v wait tui 'far   unreachable, as of'`: the row stays. `mv -f $RV/bin/ssh.off $RV/bin/ssh` and press `r`: the heading is `far` again.
+- **Held.** After `$v machine`, pin `far` at an address that refuses connections: `$v run machine pin --name far --id farid --address 127.0.0.1:1 --key sha256:$(printf 'a%.0s' $(seq 64))`. Then `$v run --as asker send recado://far/worker hello` says the message is held, and in `$v tui`, `$v wait tui 'far   1 held'`, `$v screen tui held`.
 - **Quit.** `$v key tui q`. The window closes: `$v screen tui` then fails.
 - **No terminal.** `$v run tui` exits non-zero.
 
