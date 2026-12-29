@@ -69,7 +69,8 @@ it to the id once the pin is gone.
 - A Peer takes a message only while an agent is alive there, so one sent to a
   machine with no live agent waits on the sender. SSH could store it at once.
 - A wrong or unknown key never falls back either. The message is held, and tried
-  again only at the next send or session start.
+  again only when the pinned entry changes, or at the next send or session
+  start.
 - Peers live in `[peers.NAME]`, apart from `[machines.NAME]`, because an older
   recado rejects a machine without a kind and a target.
 - The private key sits in recado's configuration directory with mode 0600.
