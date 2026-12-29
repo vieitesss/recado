@@ -95,6 +95,7 @@ func (a *app) newMachineCmd() *cobra.Command {
 				if err := a.dropHeldForPeer(cmd, args[0], peer); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "warning: the %s machine was removed, but its held messages could not be dropped: %v\n", args[0], err)
 				}
+				a.forgetReached(cmd, args[0], peer)
 			}
 			// The machine is removed whatever becomes of its relay state.
 			rl, err := a.relay()
@@ -138,27 +139,35 @@ func (a *app) newMachineCmd() *cobra.Command {
 				}
 				list = append(list, machine.Machine{Name: p.Name, Kind: "peer", Target: p.Address})
 			}
+			upstreams, err := r.ListUpstreams()
+			if err != nil {
+				return err
+			}
+			for _, u := range upstreams {
+				list = append(list, machine.Machine{Name: u.Name, Kind: upstreamKind, Target: u.ID})
+			}
 			sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+			rows := a.routes(list, peers)
 			if jsonFlag(cmd) {
 				return printJSON(cmd.OutOrStdout(), struct {
-					Machines []machine.Machine `json:"machines"`
-				}{list})
+					Machines []listedMachine `json:"machines"`
+				}{rows})
 			}
-			if len(list) == 0 {
+			if len(rows) == 0 {
 				return nil
 			}
-			t := newTable(cmd.OutOrStdout(), "NAME", "KIND", "TARGET")
-			for _, m := range list {
-				t.row(m.Name, m.Kind, m.Target)
+			t := newTable(cmd.OutOrStdout(), "NAME", "KIND", "TARGET", "ROUTE", "LAST SENT", "LAST RECEIVED")
+			for _, m := range rows {
+				t.row(m.Name, m.Kind, m.Target, m.Route, m.sentAge, m.receivedAge)
 			}
 			return t.Flush()
 		}),
 	})
-	cmd.AddCommand(a.newMachineIdentifyCmd(), a.newMachinePinCmd())
+	cmd.AddCommand(a.newMachineIdentifyCmd(), a.newMachinePinCmd(), a.newMachineUnpinCmd())
 	return cmd
 }
 
-// senderWait is how long machine rm waits for a send to a Peer to end.
+// senderWait is how long machine rm and unpin wait for a send to a Peer to end.
 const senderWait = 5 * time.Second
 
 // lockHeldSender waits for the lock that allows one process at a time to send

@@ -381,17 +381,17 @@ func (r *Registry) putPeer(p Peer, refuseOtherOwner bool) error {
 		return err
 	}
 	nl := lineEnding(raw)
-	data, err := removeTables(raw, p.Name, false, true)
+	data, err := removeTables(raw, p.Name, "peers")
 	if err != nil {
+		return err
+	}
+	if data, err = removeUpstreams(data, c, p.Name, p.ID); err != nil {
 		return err
 	}
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		data = append(data, nl...)
 	}
-	key := p.Name
-	if strings.Contains(p.Name, ".") {
-		key = strconv.Quote(p.Name)
-	}
+	key := tableKey(p.Name)
 	data = append(data, fmt.Appendf(nil, "%s[peers.%s]%sid = %s%saddress = %s%skey = %s%s",
 		nl, key, nl, strconv.Quote(p.ID), nl, strconv.Quote(p.Address), nl, strconv.Quote(p.Key), nl)...)
 	return r.write(data)
@@ -429,7 +429,7 @@ func (r *Registry) RemovePeer(name string) error {
 	if err != nil {
 		return err
 	}
-	data, err := removeTables(raw, name, false, true)
+	data, err := removeTables(raw, name, "peers")
 	if err != nil {
 		return err
 	}

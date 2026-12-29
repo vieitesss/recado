@@ -44,6 +44,11 @@ switches it back. For one version the Relay still runs for a new Peer, only to
 bring back what its Outbox already held. After that version it runs only for
 machines that aren't Peers.
 
+Unpinning on a side without a command prefix keeps the Peer's name and id as
+`[upstreams.NAME]`, which sends `recado://NAME/AGENT` to the Outbox. Agents hold
+addresses with that name from messages that came directly, and nothing else maps
+it to the id once the pin is gone.
+
 ## Considered Options
 
 - **A Hub**, one always-on process that holds messages for every machine: one

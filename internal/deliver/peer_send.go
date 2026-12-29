@@ -98,6 +98,7 @@ func (s *Service) cancelOnRemoval(ctx context.Context, peerID string, cancel con
 // still waiting for it gets the outcome; otherwise, with tell, the sender of a
 // refused message gets a notice first.
 func (s *Service) settleHeld(p machine.Peer, env envelope.Envelope, res PeerResult, tell bool, before settling) error {
+	s.NoteReached(p.ID, store.Sent)
 	if before != nil {
 		release, err := before()
 		if err != nil {

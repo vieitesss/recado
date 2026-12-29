@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -407,4 +408,32 @@ func TestHeldMessageAndOutcomeReachTheDisk(t *testing.T) {
 	}
 	results := filepath.Join(dir, "result")
 	assertSynced(t, synced, filepath.Join(results, env.ID), results, dir, queue)
+}
+
+func TestAFailedMoveLeavesEveryMessageHeldInOrder(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"first", "second", "third"}
+	for i, body := range want {
+		if err := st.EnqueueHeld("beta1111", heldTestEnv(t, body, 0), time.Unix(int64(i+1), 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := errors.New("the move failed")
+	if _, err := st.EmptyHeld("beta1111", func([]HeldMessage) error { return failed }); !errors.Is(err, failed) {
+		t.Fatalf("EmptyHeld = %v, want the move's error", err)
+	}
+	held, err := st.HeldForPeer("beta1111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range held {
+		got = append(got, m.Envelope.Body)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("held = %q, want %q", got, want)
+	}
 }

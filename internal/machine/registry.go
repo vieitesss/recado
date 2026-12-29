@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -100,6 +101,8 @@ func (r *Registry) validate(m Machine) error {
 type contents struct {
 	machines []Machine
 	peers    []Peer
+	// upstreams are the [upstreams.NAME] tables; see Upstream.
+	upstreams []Upstream
 	// settings are the keys set directly under [machines], whose names Add
 	// cannot use for a table.
 	settings map[string]bool
@@ -137,15 +140,18 @@ func (r *Registry) read() (contents, error) {
 	}
 	var machines []Machine
 	var peers []Peer
+	var upstreams []Upstream
 	var peerLines []int
 	var selfID, listen string
 	inSelf, hasSelf, hasListen := false, false, false
 	seen := map[string]bool{}
 	seenPeers := map[string]bool{}
+	seenUpstreams := map[string]bool{}
 	keys := map[string]bool{}
 	settings := map[string]bool{}
 	line := 0
 	top, inMachines, inMachine, inPeers, inPeer := true, false, false, false, false
+	inUpstream := false
 	failAt := func(line int, err error) (contents, error) {
 		return contents{}, fmt.Errorf("%s:%d: %w", r.Path, line, err)
 	}
@@ -156,6 +162,9 @@ func (r *Registry) read() (contents, error) {
 		}
 		if inPeer && len(peers) > 0 {
 			return validatePeer(peers[len(peers)-1])
+		}
+		if inUpstream {
+			return validateUpstream(upstreams[len(upstreams)-1])
 		}
 		return nil
 	}
@@ -196,7 +205,11 @@ func (r *Registry) read() (contents, error) {
 				}
 				hasSelf = true
 			}
-			if !inMachine && !inPeer {
+			inUpstream = len(path) == 2 && path[0] == "upstreams"
+			if array && inUpstream {
+				return fail(fmt.Errorf("invalid table %q", s))
+			}
+			if !inMachine && !inPeer && !inUpstream {
 				continue
 			}
 			name := path[1]
@@ -206,6 +219,12 @@ func (r *Registry) read() (contents, error) {
 				}
 				seen[name] = true
 				machines = append(machines, Machine{Name: name})
+			} else if inUpstream {
+				if seenUpstreams[name] {
+					return fail(fmt.Errorf("duplicate upstream %q", name))
+				}
+				seenUpstreams[name] = true
+				upstreams = append(upstreams, Upstream{Name: name})
 			} else {
 				if seenPeers[name] {
 					return fail(fmt.Errorf("duplicate peer %q", name))
@@ -305,6 +324,16 @@ func (r *Registry) read() (contents, error) {
 			}
 			continue
 		}
+		if inUpstream && key == "id" {
+			if len(path) > 1 || keys[key] {
+				return fail(fmt.Errorf("invalid or duplicate key %q", key))
+			}
+			keys[key] = true
+			if upstreams[len(upstreams)-1].ID, err = parseString(value); err != nil {
+				return fail(err)
+			}
+			continue
+		}
 		if !inMachine || (key != "kind" && key != "target") {
 			continue
 		}
@@ -363,7 +392,7 @@ func (r *Registry) read() (contents, error) {
 	if peers == nil {
 		peers = []Peer{}
 	}
-	return contents{machines: machines, peers: peers, settings: settings, selfID: selfID, listen: listen, hasSelf: hasSelf}, nil
+	return contents{machines: machines, peers: peers, upstreams: upstreams, settings: settings, selfID: selfID, listen: listen, hasSelf: hasSelf}, nil
 }
 
 // SelfListen returns the [self] listen address as host:port, including the
@@ -479,14 +508,14 @@ func (r *Registry) Add(name, kind, target string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if data, err = removeTables(data, name, "upstreams"); err != nil {
+		return err
+	}
 	nl := lineEnding(data)
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		data = append(data, nl...)
 	}
-	key := name
-	if strings.Contains(name, ".") {
-		key = strconv.Quote(name)
-	}
+	key := tableKey(name)
 	data = append(data, fmt.Appendf(nil, "%s[machines.%s]%skind = %s%starget = %s%s", nl, key, nl, strconv.Quote(kind), nl, strconv.Quote(target), nl)...)
 	return r.write(data)
 }
@@ -522,6 +551,15 @@ func (r *Registry) Remove(name string) error {
 			found = true
 		}
 	}
+	for _, u := range c.upstreams {
+		if !seen[u.Name] {
+			seen[u.Name] = true
+			names = append(names, u.Name)
+		}
+		if u.Name == name {
+			found = true
+		}
+	}
 	if !found {
 		sort.Strings(names)
 		list := strings.Join(names, ", ")
@@ -534,14 +572,14 @@ func (r *Registry) Remove(name string) error {
 	if err != nil {
 		return err
 	}
-	data, err := removeTables(raw, name, true, true)
+	data, err := removeTables(raw, name, "machines", "peers", "upstreams")
 	if err != nil {
 		return err
 	}
 	return r.write(data)
 }
 
-func removeTables(data []byte, name string, machines, peers bool) ([]byte, error) {
+func removeTables(data []byte, name string, tables ...string) ([]byte, error) {
 	stmts, err := statements(string(data))
 	if err != nil {
 		return nil, err
@@ -556,8 +594,7 @@ func removeTables(data []byte, name string, machines, peers bool) ([]byte, error
 				return nil, err
 			}
 			// Nested tables belong to their machine or peer and go with it.
-			skip = len(path) > 1 && path[1] == name &&
-				((machines && path[0] == "machines") || (peers && path[0] == "peers"))
+			skip = len(path) > 1 && path[1] == name && slices.Contains(tables, path[0])
 		}
 		if !skip || s == "" || strings.HasPrefix(s, "#") {
 			out.WriteString(st.text)
