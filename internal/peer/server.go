@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -99,11 +100,11 @@ func (s *Server) TLSConfig() *tls.Config {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != messagePath {
-		w.WriteHeader(http.StatusNotFound)
+		writeStatus(w, http.StatusNotFound)
 		return
 	}
 	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
+		writeStatus(w, http.StatusMethodNotAllowed)
 		return
 	}
 	peerInfo, err := s.peerForRequest(r)
@@ -111,10 +112,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, errNotPinned) {
 			s.logf("refused %s: certificate is not pinned\n", refusedSender)
 			w.Header().Set("Connection", "close")
-			w.WriteHeader(http.StatusForbidden)
+			writeStatus(w, http.StatusForbidden)
 			return
 		}
-		w.WriteHeader(http.StatusServiceUnavailable)
+		writeStatus(w, http.StatusServiceUnavailable)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxEnvelopeBytes))
@@ -126,7 +127,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				peerInfo, "", "", "", true)
 			return
 		}
-		w.WriteHeader(http.StatusServiceUnavailable)
+		writeStatus(w, http.StatusServiceUnavailable)
 		return
 	}
 	env, err := envelope.Decode(body)
@@ -144,12 +145,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	env.From = addr.Local(fromAgent)
 	selfID, err := s.Machines.SelfID()
 	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		writeStatus(w, http.StatusServiceUnavailable)
 		return
 	}
 	release, err := s.beforeStore()
 	if err != nil {
-		http.Error(w, "peer listener busy", http.StatusServiceUnavailable)
+		writeAnswer(w, http.StatusServiceUnavailable, "text/plain; charset=utf-8", []byte("peer listener busy\n"))
 		return
 	}
 	defer func() {
@@ -171,7 +172,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case deliver.AlreadyHad:
 		from, err := storedSender(ctx, s.Service.Store, ans.File, env.ID)
 		if err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			writeStatus(w, http.StatusServiceUnavailable)
 			return
 		}
 		if !samePeerSender(from, peerInfo) {
@@ -181,14 +182,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := syncStored(s.Service.Store, ans.File); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			writeStatus(w, http.StatusServiceUnavailable)
 			return
 		}
 		writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
 	case deliver.Refused, deliver.TryLater:
 		if ans.Stored && ans.Agent != "" {
 			if err := syncStored(s.Service.Store, s.Service.Store.MailboxPath(ans.Agent)); err != nil {
-				w.WriteHeader(http.StatusServiceUnavailable)
+				writeStatus(w, http.StatusServiceUnavailable)
 				return
 			}
 			writeJSON(w, http.StatusOK, ackResponse{ID: env.ID})
@@ -198,10 +199,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status, code := refusalFor(ans.Refusal)
 			s.refuse(w, status, code, ans.Reason, peerInfo, fromAgent, toAgent, env.ID, true)
 		} else {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			writeStatus(w, http.StatusServiceUnavailable)
 		}
 	default:
-		w.WriteHeader(http.StatusServiceUnavailable)
+		writeStatus(w, http.StatusServiceUnavailable)
 	}
 }
 
@@ -333,10 +334,24 @@ func writeRefusal(w http.ResponseWriter, status int, code, reason string) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+		writeStatus(w, http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
+	writeAnswer(w, status, "application/json", data)
+}
+
+// writeStatus answers with a status and no body.
+func writeStatus(w http.ResponseWriter, status int) {
+	writeAnswer(w, status, "", nil)
+}
+
+// writeAnswer writes the whole answer. Its length is given, so that a flush
+// sends all of it: the handler may be stopped before it returns.
+func writeAnswer(w http.ResponseWriter, status int, contentType string, body []byte) {
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(status)
-	_, _ = w.Write(data)
+	_, _ = w.Write(body)
 }
