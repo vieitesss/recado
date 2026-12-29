@@ -2,6 +2,7 @@
 package machine
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
@@ -109,6 +110,10 @@ type contents struct {
 	selfID   string // [self] id, empty when there is none
 	listen   string // [self] listen as host:port, empty when there is none
 	hasSelf  bool   // the file defines self, with or without an id
+	// data is the file as read, and selfEnd the offset in it just after the
+	// [self] table header, 0 when there is no such table.
+	data    []byte
+	selfEnd int
 }
 
 // List reads the [machines.NAME] tables with their quoted kind and target,
@@ -149,7 +154,7 @@ func (r *Registry) read() (contents, error) {
 	seenUpstreams := map[string]bool{}
 	keys := map[string]bool{}
 	settings := map[string]bool{}
-	line := 0
+	line, end, selfEnd := 0, 0, 0
 	top, inMachines, inMachine, inPeers, inPeer := true, false, false, false, false
 	inUpstream := false
 	failAt := func(line int, err error) (contents, error) {
@@ -175,6 +180,7 @@ func (r *Registry) read() (contents, error) {
 	}
 	for _, st := range stmts {
 		line = st.line
+		end += len(st.text)
 		s := st.trimmed()
 		if s == "" || strings.HasPrefix(s, "#") {
 			continue
@@ -204,6 +210,7 @@ func (r *Registry) read() (contents, error) {
 					return fail(fmt.Errorf("invalid or duplicate table %q", s))
 				}
 				hasSelf = true
+				selfEnd = end
 			}
 			inUpstream = len(path) == 2 && path[0] == "upstreams"
 			if array && inUpstream {
@@ -392,7 +399,7 @@ func (r *Registry) read() (contents, error) {
 	if peers == nil {
 		peers = []Peer{}
 	}
-	return contents{machines: machines, peers: peers, upstreams: upstreams, settings: settings, selfID: selfID, listen: listen, hasSelf: hasSelf}, nil
+	return contents{machines: machines, peers: peers, upstreams: upstreams, settings: settings, selfID: selfID, listen: listen, hasSelf: hasSelf, data: data, selfEnd: selfEnd}, nil
 }
 
 // SelfListen returns the [self] listen address as host:port, including the
@@ -425,8 +432,8 @@ func (r *Registry) SelfID() (string, error) {
 	if err != nil || c.selfID != "" {
 		return c.selfID, err
 	}
-	if c.hasSelf {
-		// Adding a second [self] would make the file invalid.
+	if c.hasSelf && c.selfEnd == 0 {
+		// Adding a [self] table would define self a second time.
 		return "", fmt.Errorf("%s: self has no id: add one to a [self] table, or remove self", r.Path)
 	}
 	var b [10]byte
@@ -434,22 +441,33 @@ func (r *Registry) SelfID() (string, error) {
 		return "", err
 	}
 	id := strings.ToLower(base32.StdEncoding.EncodeToString(b[:]))
-	data, err := os.ReadFile(r.Path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	nl := lineEnding(data)
-	if len(data) > 0 {
-		if data[len(data)-1] != '\n' {
-			data = append(data, nl...)
-		}
-		data = append(data, nl...)
-	}
-	data = append(data, fmt.Appendf(nil, "[self]%sid = %s%s", nl, strconv.Quote(id), nl)...)
-	if err := r.write(data); err != nil {
+	if err := r.write(withSelfID(c.data, c.selfEnd, id)); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+// withSelfID returns data with the id as the first line of the [self] table
+// whose header ends at selfEnd, or in a new table at the end when selfEnd is 0.
+// Every byte of data stays.
+func withSelfID(data []byte, selfEnd int, id string) []byte {
+	nl := lineEnding(data)
+	line := "id = " + strconv.Quote(id)
+	if selfEnd == 0 {
+		if len(data) > 0 {
+			if data[len(data)-1] != '\n' {
+				data = append(data, nl...)
+			}
+			data = append(data, nl...)
+		}
+		return append(data, "[self]"+nl+line+nl...)
+	}
+	if header := data[:selfEnd]; header[selfEnd-1] == '\n' {
+		line += lineEnding(header[bytes.LastIndexByte(header[:selfEnd-1], '\n')+1:])
+	} else {
+		line = nl + line
+	}
+	return slices.Insert(data, selfEnd, []byte(line)...)
 }
 
 func (r *Registry) Lookup(name string) (Machine, error) {
