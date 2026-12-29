@@ -41,6 +41,8 @@ func (f *Fake) SessionID(env []string) (string, bool) {
 
 func (f *Fake) QueuesWhileBusy() bool { return f.Queue }
 
+func (f *Fake) ResumesOnBackgroundExit() bool { return false }
+
 func (f *Fake) SingleSession() bool { return f.Single }
 
 func (f *Fake) Push(_ store.Agent, msg Outgoing) error {

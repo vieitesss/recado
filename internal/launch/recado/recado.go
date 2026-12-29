@@ -67,7 +67,9 @@ func latestCompletion(msgs []store.Message, name, report string) (store.Message,
 
 // MarkPrinted records msgID read, so that it isn't delivered as well, when r
 // runs as owner, whose Mailbox holds it, and it is still stored. Anyone else
-// changes nothing. Call it only once the message was printed.
+// changes nothing, and so does an owner whose harness may not resume it when
+// this command ends in the background: the delivery is then what wakes it.
+// Call it only once the message was printed.
 func MarkPrinted(r caller.Resolver, owner, msgID string) error {
 	self, err := r.Whoami()
 	if err != nil || !self.IsLocal() {
@@ -80,6 +82,14 @@ func MarkPrinted(r caller.Resolver, owner, msgID string) error {
 	id, err := st.ResolveMailbox(self.Agent, true)
 	if err != nil || id != mailbox {
 		return err
+	}
+	agent, err := st.Lookup(mailbox)
+	if err != nil {
+		return err
+	}
+	h, ok := r.Harnesses.Lookup(agent.Harness)
+	if !ok || !h.ResumesOnBackgroundExit() {
+		return nil
 	}
 	return st.MarkStoredRead(mailbox, msgID)
 }
