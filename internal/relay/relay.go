@@ -507,7 +507,10 @@ func (s *pullStop) isStopping() bool {
 	return s.stopping
 }
 
-func (s *pullStop) signal(ctx context.Context, stopWatch <-chan struct{}) {
+// signal stops the pull. It calls interrupt to end a delivery's wait for a
+// lock, and cancels the stream once no delivery is under way.
+func (s *pullStop) signal(ctx context.Context, stopWatch <-chan struct{}, interrupt context.CancelFunc) {
+	interrupt()
 	s.mu.Lock()
 	if s.stopping {
 		s.mu.Unlock()
@@ -709,8 +712,7 @@ func (p *puller) pull(ctx context.Context, stderr io.Writer, mayExit func() (boo
 			case <-ctx.Done():
 				return
 			case <-p.stopSignals:
-				cancelDeliver()
-				stop.signal(ctx, stopWatch)
+				stop.signal(ctx, stopWatch, cancelDeliver)
 				return
 			case <-ticker.C:
 				if stop.checkExit(mayExit, func() error {
