@@ -23,6 +23,7 @@ type waitResponse struct {
 	Message     string `json:"message,omitempty"`
 	EnvProblems int    `json:"env_problems"`
 	Line        string `json:"line,omitempty"`
+	Text        string `json:"text,omitempty"`
 }
 
 func parseWaitJSON(t *testing.T, stdout string) waitResponse {
