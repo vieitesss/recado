@@ -7,9 +7,12 @@ import (
 	osExec "os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/vieitesss/recado/internal/lifecycle"
 	"github.com/vieitesss/recado/internal/relay"
@@ -549,4 +552,51 @@ func TestUnpinOfAnUnknownMachineIsAUsageError(t *testing.T) {
 	if exitCodeOf(err) != 2 {
 		t.Fatalf("unpin = %v: %s", err, errOut)
 	}
+}
+
+// The other side answers identify, then keeps the connection and says nothing.
+func TestUnpinGivesUpOnASideThatHangs(t *testing.T) {
+	b := newUnpinBed(t)
+	b.hold(b.alpha, "asker", "recado://beta/worker", "a1")
+	pidFile := filepath.Join(b.dir, "hung.pid")
+	// exec leaves the hang in the one process, as a hung ssh is.
+	b.hook("beta", "before", "unpin", `echo $$ > "$HOSTS/hung.pid"; exec sleep 8`)
+
+	t.Setenv("PATH", b.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOSTS", b.dir)
+	t.Setenv("HOME", t.TempDir())
+	a := newApp()
+	a.Root, a.Machines, a.unpinTimeout = b.alpha.node.state, b.alpha.node.reg, time.Second
+	start := time.Now()
+	out, errOut, err := execStreams(t, a, "", "machine", "unpin", "beta")
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("unpin took %s, want the wait bounded", elapsed)
+	}
+	if exitCode(err) != 1 {
+		t.Fatalf("unpin = %v: %s%s; want exit 1", err, out, errOut)
+	}
+	for _, want := range []string{"the beta machine was not unpinned here", "timed out", "run recado machine unpin beta again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("the hung process %d is still there: %v", pid, err)
+	}
+	b.mustBePinned(b.alpha, "beta", true)
+	if got := b.held(b.alpha, b.beta); !slices.Equal(got, []string{"a1"}) {
+		t.Fatalf("held = %q", got)
+	}
+
+	b.mustUnpin(b.alpha, "beta")
+	b.mustBePinned(b.alpha, "beta", false)
+	arrives(t, b.beta, "worker", "a1")
 }
