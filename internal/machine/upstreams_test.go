@@ -90,3 +90,19 @@ func TestAMachineOrPeerWinsOverAHandWrittenUpstream(t *testing.T) {
 	writeFile(t, r, "[upstreams.a]\nid = \"id-a\"\n\n[machines.a]\nkind = \"ssh\"\ntarget = \"a\"\n")
 	mustNoUpstream(t, r, "a")
 }
+
+func TestAPeerOrMachineWinsOverAnUpstreamInTheListing(t *testing.T) {
+	for what, table := range map[string]string{
+		"peer":    "[peers.a]\nid = \"id-new\"\naddress = \"10.0.0.1:1\"\nkey = \"" + peerKey('a') + "\"\n",
+		"machine": "[machines.a]\nkind = \"ssh\"\ntarget = \"a\"\n",
+	} {
+		t.Run(what, func(t *testing.T) {
+			r := newRegistry(t)
+			writeFile(t, r, "[upstreams.a]\nid = \"id-a\"\n\n"+table)
+			got, err := r.ListUpstreams()
+			if err != nil || len(got) != 0 {
+				t.Fatalf("ListUpstreams = %+v, %v; want none", got, err)
+			}
+		})
+	}
+}

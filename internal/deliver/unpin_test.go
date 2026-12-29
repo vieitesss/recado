@@ -2,6 +2,9 @@ package deliver
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/vieitesss/recado/internal/envelope"
@@ -59,5 +62,32 @@ func TestASendOvertakenByUnpinTakesTheOldRoute(t *testing.T) {
 	held, err := f.st.HeldForPeer("beta1111")
 	if err != nil || len(held) != 0 {
 		t.Fatalf("held = %+v, %v; want none", held, err)
+	}
+}
+
+func TestAPeerOrMachineWinsOverAnUpstreamInTheRoute(t *testing.T) {
+	for what, tc := range map[string]struct {
+		table string
+		want  OutboundRoute
+	}{
+		"peer":    {"[peers.beta]\nid = \"id-new\"\naddress = \"127.0.0.1:1\"\nkey = \"sha256:" + strings.Repeat("a", 64) + "\"\n", RoutePeer},
+		"machine": {"[machines.beta]\nkind = \"fake\"\ntarget = \"beta\"\n", RouteCommand},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := setup(t, false)
+			f.svc.Machines = peerRegistry(t)
+			path := f.svc.Machines.Path
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("[upstreams.beta]\nid = \"beta1111\"\n\n"+tc.table), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := peerEnvelope(t, "recado://beta/worker", false)
+			route, _, sent, err := f.svc.routeOf(env)
+			if err != nil || route != tc.want || sent.To != env.To {
+				t.Fatalf("routeOf = %q to %s, %v; want %q to %s", route, sent.To, err, tc.want, env.To)
+			}
+		})
 	}
 }
