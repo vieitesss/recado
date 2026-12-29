@@ -19,12 +19,12 @@ func TestGuardClipboardShadowsRealToolsAndPointsWaylandAway(t *testing.T) {
 	t.Setenv("PATH", real)
 	t.Setenv("WAYLAND_DISPLAY", "")
 
-	cleanup, err := GuardClipboard()
+	cleanup, err := guardClipboard(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := os.Getenv("WAYLAND_DISPLAY"); got == "" {
-		t.Error("GuardClipboard left WAYLAND_DISPLAY empty, want a compositor that is not there")
+		t.Error("guardClipboard left WAYLAND_DISPLAY empty, want a compositor that is not there")
 	}
 	for _, name := range []string{"wl-copy", "pbcopy"} {
 		if err := exec.Command(name).Run(); err == nil {
