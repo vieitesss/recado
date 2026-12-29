@@ -163,7 +163,7 @@ func (a *app) newMachineCmd() *cobra.Command {
 			return t.Flush()
 		}),
 	})
-	cmd.AddCommand(a.newMachineIdentifyCmd(), a.newMachinePinCmd(), a.newMachineUnpinCmd())
+	cmd.AddCommand(a.newMachineIdentifyCmd(), a.newMachinePinCmd(), a.newMachineUnpinCmd(), a.newMachineCheckCmd())
 	return cmd
 }
 

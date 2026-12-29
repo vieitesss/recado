@@ -87,6 +87,64 @@ func (c Client) PinPeer(machineName string, p machine.Peer) error {
 	return err
 }
 
+// CheckTimeout bounds how long asking another recado to check this machine
+// waits.
+const CheckTimeout = 20 * time.Second
+
+// CheckDirection is what testing one direction between two Peers came to.
+type CheckDirection struct {
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Address string `json:"address,omitempty"`
+	Result  string `json:"result"`
+	Error   string `json:"error,omitempty"`
+	Advice  string `json:"advice,omitempty"`
+	// Run is the command that tests an untested direction on the other machine.
+	Run string `json:"run,omitempty"`
+}
+
+// CheckReport is what machine check prints. ID is the answering machine's, set
+// when another machine asked.
+type CheckReport struct {
+	Name       string           `json:"name"`
+	ID         string           `json:"id,omitempty"`
+	Directions []CheckDirection `json:"directions"`
+}
+
+// Check asks the recado on machineName to test the way from there to the
+// machine with the permanent id.
+func (c Client) Check(machineName, id string) (CheckReport, error) {
+	timeout := c.CheckTimeout
+	if timeout <= 0 {
+		timeout = CheckTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd, err := c.commandContext(ctx, machineName, "machine", "check", "--asked", id, "--json")
+	if err != nil {
+		return CheckReport{}, err
+	}
+	cmd.WaitDelay = 200 * time.Millisecond
+	out, err := run(machineName, cmd, nil, false, nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			return CheckReport{}, fmt.Errorf("no answer over the command route within %s: %w", timeout, ctx.Err())
+		}
+		if errors.Is(err, ErrRemoteUsage) {
+			return CheckReport{}, fmt.Errorf("%w: %v", ErrPeerTooOld, err)
+		}
+		return CheckReport{}, err
+	}
+	var report CheckReport
+	if err := decode(machineName, "machine check", out, &report); err != nil || len(report.Directions) != 1 {
+		if bytes.HasPrefix(out, mainIdentifyHelp) {
+			return CheckReport{}, ErrPeerTooOld
+		}
+		return CheckReport{}, ErrPeerAnswerUnknown
+	}
+	return report, nil
+}
+
 // UnpinAnswer is what another recado answers when asked to unpin.
 type UnpinAnswer struct {
 	Name     string `json:"name"`
