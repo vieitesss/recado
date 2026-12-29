@@ -433,6 +433,70 @@ func TestListWhenTheDirectoryChangesOnEveryRead(t *testing.T) {
 	}
 }
 
+// An entry that every lock-free read misses, each one racing a change, is found
+// by a read that holds the writers off. A process that holds the lock meanwhile
+// does not hang the listing, which then lists what it saw.
+func TestListWhenEveryLockFreeReadRacesARewrite(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		archived func(string) bool
+		held     bool // another process holds the registry lock
+		want     []string
+	}{
+		{name: "active", want: []string{"sub-1", "sub-2"}},
+		{name: "every", archived: Every, want: []string{"sub-1", "sub-2"}},
+		{name: "active, lock held", held: true, want: []string{"sub-2"}},
+		{name: "every, lock held", archived: Every, held: true, want: []string{"sub-2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, root := open(t)
+			register(t, s, "sub-1", deadPID)
+			register(t, s, "sub-2", deadPID)
+			active := filepath.Join(root, "agents")
+			if tc.held {
+				release, err := s.lockRegistry(syscall.LOCK_SH)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+
+			old := readDir
+			reads := 0
+			readDir = func(path string) ([]os.DirEntry, error) {
+				entries, err := old(path)
+				if err != nil || path != active {
+					return entries, err
+				}
+				// Writers share the lock, so none can be at work while a
+				// read holds it exclusively.
+				probe, perr := s.lockRegistry(syscall.LOCK_SH | syscall.LOCK_NB)
+				if errors.Is(perr, syscall.EWOULDBLOCK) {
+					return entries, nil
+				}
+				if perr != nil {
+					return nil, perr
+				}
+				probe()
+				reads++
+				if err := os.WriteFile(filepath.Join(active, fmt.Sprintf(".probe-%d", reads)), nil, FileMode); err != nil {
+					return nil, err
+				}
+				return slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == "sub-1.json" }), nil
+			}
+			defer func() { readDir = old }()
+
+			agents, _, err := s.List(tc.archived)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ids(agents); !slices.Equal(got, tc.want) {
+				t.Errorf("List = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // An entry missed by one read is kept from a later read that sees it.
 func TestListKeepsAnEntryMissedByOneRead(t *testing.T) {
 	s, root := open(t)
