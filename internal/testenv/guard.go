@@ -32,11 +32,11 @@ func Guard() (func(), error) {
 	if os.Getenv(guardedEnv) != "" {
 		return func() {}, nil
 	}
-	restoreHome, err := guardHome()
+	dir, restoreHome, err := guardHome()
 	if err != nil {
 		return nil, err
 	}
-	restoreClipboard, err := GuardClipboard()
+	restoreClipboard, err := guardClipboard(dir)
 	if err != nil {
 		restoreHome()
 		return nil, err
@@ -56,16 +56,17 @@ var ownerVars = []string{
 	"RECADO_STATE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_ENV_FILE",
 }
 
-func guardHome() (func(), error) {
+// guardHome also returns the throwaway folder, which holds the home.
+func guardHome() (string, func(), error) {
 	// Asked while HOME is still the owner's: the Go tools keep their caches
 	// there, and a go on PATH may be a shim that only starts with it.
 	toolchain, err := goToolchain()
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	dir, remove, err := throwawayDir()
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	old := map[string]*string{}
 	restore := func() {
@@ -111,9 +112,9 @@ func guardHome() (func(), error) {
 	}
 	if err != nil {
 		restore()
-		return nil, err
+		return "", nil, err
 	}
-	return restore, nil
+	return dir, restore, nil
 }
 
 // goToolchain is what keeps the go commands of a test on the owner's caches and

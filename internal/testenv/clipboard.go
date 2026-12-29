@@ -6,12 +6,12 @@ import (
 	"path/filepath"
 )
 
-// GuardClipboard puts failing stand-ins for wl-copy and pbcopy first on PATH
-// and points WAYLAND_DISPLAY at a compositor that does not exist. Even a
-// broken clipboard path in the code under test therefore cannot reach the
-// owner's real clipboard. Guard calls it; the returned cleanup undoes it.
-func GuardClipboard() (func(), error) {
-	dir, err := os.MkdirTemp("", "recado-clipboard-guard-")
+// guardClipboard puts failing stand-ins for wl-copy and pbcopy, in a folder
+// below parent, first on PATH and points WAYLAND_DISPLAY at a compositor that
+// does not exist. Even a broken clipboard path in the code under test therefore
+// cannot reach the owner's real clipboard. The returned cleanup undoes it.
+func guardClipboard(parent string) (func(), error) {
+	dir, err := os.MkdirTemp(parent, "recado-clipboard-guard-")
 	if err != nil {
 		return nil, err
 	}
