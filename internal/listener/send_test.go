@@ -315,6 +315,7 @@ func TestRunSendsToAPeerThatIsOnWhileAnotherIsOff(t *testing.T) {
 	alpha.hold(t, gamma, "to gamma")
 	alpha.hold(t, beta, "to beta")
 	run(t, alpha.listener())
+	waitSending(t, alpha, gamma.id)
 	beta.on(t)
 	waitListener(t, "beta's message to arrive", func() bool { return heldCount(t, alpha.st, beta.id) == 0 })
 	if heldCount(t, alpha.st, gamma.id) != 1 {
@@ -411,6 +412,18 @@ func TestRunDoesNotSendToAMachinePinnedAgainUnderAnotherID(t *testing.T) {
 	}
 }
 
+// waitSending waits for a try to the Peer to hold the lock to send.
+func waitSending(t *testing.T, from *sendNode, peerID string) {
+	t.Helper()
+	waitListener(t, "a try to hold the lock to send", func() bool {
+		release, ok, err := from.st.TryLockHeldSender(peerID)
+		if ok {
+			release()
+		}
+		return err == nil && !ok
+	})
+}
+
 func TestRunGivesUpATryToAPeerBeingRemoved(t *testing.T) {
 	alpha, beta := pairOff(t)
 	alpha.register(t, "asker", os.Getpid())
@@ -422,13 +435,7 @@ func TestRunGivesUpATryToAPeerBeingRemoved(t *testing.T) {
 	defer silent.Close()
 	l := alpha.listener()
 	run(t, l)
-	waitListener(t, "the try to hold the lock to send", func() bool {
-		release, ok, err := alpha.st.TryLockHeldSender(beta.id)
-		if ok {
-			release()
-		}
-		return err == nil && !ok
-	})
+	waitSending(t, alpha, beta.id)
 	release, err := alpha.st.MarkHeldRemoval(beta.id)
 	if err != nil {
 		t.Fatal(err)

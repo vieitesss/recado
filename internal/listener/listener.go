@@ -92,6 +92,7 @@ const (
 	readMachines = "machines.toml"
 	readRegistry = "the registry"
 	readKey      = "the key"
+	readHeld     = "the held messages"
 )
 
 // readError names what could not be read.
@@ -152,7 +153,7 @@ func (l Listener) needed() (need, error) {
 	}
 	_, queued, sendErr := l.sendable()
 	if err == nil && sendErr != nil {
-		err = readError{readMachines, sendErr}
+		err = sendErr
 	}
 	n.send = (sendErr != nil || len(queued) > 0) && l.withinLimit()
 	return n, err
@@ -167,11 +168,11 @@ func (l Listener) sendable() (peers []machine.Peer, queued map[string]string, er
 	}
 	all, err := l.delivery.Store.HeldQueued()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, readError{readHeld, err}
 	}
 	peers, err = l.delivery.Machines.ListPeers()
 	if err != nil && len(all) > 0 {
-		return nil, all, err
+		return nil, all, readError{readMachines, err}
 	}
 	queued = map[string]string{}
 	for _, p := range peers {
