@@ -68,9 +68,12 @@ Usage:
   recado subagent wait WINDOW|NAME [--idle-seconds SECONDS] [--stall-seconds SECONDS] [--after ID]
       Wait until the window's report file is non-empty and either a completion
       message from the Subagent has arrived (reason complete, with "message"
-      set to its short id), the Subagent process exits, or the Subagent stays
-      idle in recado agents for SECONDS (default 60), and prints
-      {"window", "name", "report", "reason", "env_problems"} as JSON.
+      set to its short id and "text" to the message), the Subagent process
+      exits, or the Subagent stays idle in recado agents for SECONDS (default
+      60), and prints {"window", "name", "report", "reason", "env_problems"}
+      as JSON. Run by the Claude Code agent the completion is addressed to,
+      wait marks it read once printed, so it isn't delivered too, unless a
+      delivery had already taken it. In other harnesses it is still delivered.
       "complete" finds completions already read and uses the latest;
       --after ID ignores completions up to and including ID (the "message" from
       an earlier wait) and accepts only a later completion from the same

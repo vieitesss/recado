@@ -12,6 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vieitesss/recado/internal/caller"
+	"github.com/vieitesss/recado/internal/deliver"
+	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/launch/poll"
 	"github.com/vieitesss/recado/internal/launch/recado"
 	"github.com/vieitesss/recado/internal/launch/remote"
@@ -19,6 +22,7 @@ import (
 	"github.com/vieitesss/recado/internal/launch/state"
 	"github.com/vieitesss/recado/internal/launch/util"
 	"github.com/vieitesss/recado/internal/launch/wait"
+	"github.com/vieitesss/recado/internal/store"
 )
 
 type waitOptions struct {
@@ -34,6 +38,7 @@ type waitResult struct {
 	Report      string `json:"report"`
 	Reason      string `json:"reason"`
 	Message     string `json:"message,omitempty"`
+	Text        string `json:"text,omitempty"`
 	EnvProblems int    `json:"env_problems"`
 	Line        string `json:"line,omitempty"`
 }
@@ -136,8 +141,8 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
-	store := state.Open()
-	rec, _, ok, err := store.Resolve(opts.target)
+	windows := state.Open()
+	rec, _, ok, err := windows.Resolve(opts.target)
 	if err != nil {
 		return err
 	}
@@ -210,6 +215,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		now := time.Now()
 		var copyErr error
 		copyTried := false
+		var completion store.Message
 		if isRemote && rec.RemoteReport != "" && !reportNonEmpty(rec.Report) &&
 			now.Sub(lastRemotePoll) >= remoteReportPoll {
 			lastRemotePoll = now
@@ -241,10 +247,11 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 			}
 		} else {
 			if opts.after != "" {
-				obs.Message, obs.Complete = recado.CompletedAfter(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
+				completion, obs.Complete = recado.CompletedAfter(ctx, rec.Caller, rec.Name, rec.Report, opts.after)
 			} else {
-				obs.Message, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
+				completion, obs.Complete = recado.Completed(ctx, rec.Caller, rec.Name, rec.Report)
 			}
+			obs.Message = completion.Short
 			if !obs.Complete {
 				if line, immediate := wait.HarnessError(rexClient.CaptureTail(ctx, rec.Host, rec.Block, wait.HarnessErrorLines)); immediate {
 					obs.ErrorLine = line
@@ -278,7 +285,7 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 		case dec.Err != nil:
 			return dec.Err
 		default:
-			return json.NewEncoder(stdout).Encode(waitResult{
+			result := waitResult{
 				Window:      rec.Window,
 				Name:        rec.Name,
 				Report:      rec.Report,
@@ -286,7 +293,20 @@ func runWait(ctx context.Context, args []string, stdout io.Writer) error {
 				Message:     dec.Message,
 				EnvProblems: wait.EnvProblems(rec.Report),
 				Line:        dec.Line,
-			})
+			}
+			completed := dec.Reason == "complete"
+			if completed {
+				result.Text = envelope.RenderAt(completion.Envelope, completion.Short, time.Now())
+			}
+			if err := json.NewEncoder(stdout).Encode(result); err != nil {
+				return err
+			}
+			// Print first, mark after: a failure from here on only repeats the
+			// notice, so it doesn't fail a wait that has already answered.
+			if completed && !deliver.IsNullDevice(stdout) {
+				_ = recado.MarkPrinted(caller.Current(), rec.Caller, completion.Envelope.ID)
+			}
+			return nil
 		}
 
 		if copyTried {

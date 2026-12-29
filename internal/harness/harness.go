@@ -88,6 +88,9 @@ type Harness interface {
 	Name() string
 	// QueuesWhileBusy reports whether Push may run mid-turn.
 	QueuesWhileBusy() bool
+	// ResumesOnBackgroundExit reports whether the harness is known to start a
+	// turn when a command its agent left running in the background ends.
+	ResumesOnBackgroundExit() bool
 	// Push hands one message to the agent as a new user turn.
 	Push(agent store.Agent, msg Outgoing) error
 	// Shims are the files `recado skill setup` installs for this harness.

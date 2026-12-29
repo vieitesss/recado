@@ -30,6 +30,10 @@ func (o *OpenCode) Name() string { return "opencode" }
 // "queue" mid-turn becomes its own turn once the running one ends.
 func (o *OpenCode) QueuesWhileBusy() bool { return true }
 
+// ResumesOnBackgroundExit is false: OpenCode is not known to start a turn when a
+// background command ends.
+func (o *OpenCode) ResumesOnBackgroundExit() bool { return false }
+
 // SingleSession reports that OpenCode's shared server runs several sessions at
 // once, so a session start retires none of the ids it registered.
 func (o *OpenCode) SingleSession() bool { return false }

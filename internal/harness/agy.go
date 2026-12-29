@@ -104,6 +104,10 @@ func (a *Agy) MayReplaceEndpoint(stored, captured string) bool {
 // while idle and lets Stop hand over messages that arrived mid-turn.
 func (a *Agy) QueuesWhileBusy() bool { return false }
 
+// ResumesOnBackgroundExit is false: Antigravity is not known to start a turn when a
+// background command ends.
+func (a *Agy) ResumesOnBackgroundExit() bool { return false }
+
 // SingleSession reports false: one Antigravity language-server process can host
 // multiple conversations (such as built-in subagents or side questions), so a
 // session start must not retire other ids sharing its PID.

@@ -72,6 +72,10 @@ func (c *Codex) SessionVars() []string {
 // hand over messages that arrived mid-turn.
 func (c *Codex) QueuesWhileBusy() bool { return false }
 
+// ResumesOnBackgroundExit is false: Codex is not known to start a turn when a
+// background command ends.
+func (c *Codex) ResumesOnBackgroundExit() bool { return false }
+
 // SingleSession reports that a process of this harness runs one session. Codex
 // runs them all: hooks are spawned by the shared `codex app-server`, so every
 // session's hook records the same parent pid. Starting one session retires
