@@ -4,6 +4,7 @@
 #   scripts/check --fast            skip tests (the pre-commit hook)
 #   scripts/check ./internal/ui/... vet, lint and test only these packages
 #   scripts/check --contract        only the contract tests, against the rex on PATH
+#   scripts/check --race [packages] only the tests, with the race detector (all packages by default)
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -18,6 +19,13 @@ if [ "${1:-}" = "--contract" ]; then
 	packages=$(grep -rl '^func TestContract' --include='*_test.go' cmd internal | xargs -n1 dirname | sort -u | sed 's|^|./|')
 	# shellcheck disable=SC2086 # one argument per package
 	CONTRACT_TESTS=1 exec go test -count=1 -run '^TestContract' $packages
+fi
+
+if [ "${1:-}" = "--race" ]; then
+	shift
+	[ "$#" -gt 0 ] || set -- ./...
+	echo "==> go test -race"
+	exec go test -race -count=1 "$@"
 fi
 
 staticcheck=honnef.co/go/tools/cmd/staticcheck@v0.8.2
