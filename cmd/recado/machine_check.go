@@ -202,9 +202,14 @@ func (a *app) checkBack(r *machine.Registry, p machine.Peer) (remote.CheckDirect
 		d.Result = checkNoListen
 		return d, nil
 	}
-	self, err := r.SelfID()
+	self, err := r.SelfIDIfSet()
 	if err != nil {
 		return d, err
+	}
+	// Without an id, p can't have paired this machine.
+	if self == "" {
+		d.Address, d.Result = listen, checkNotPaired
+		return d, nil
 	}
 	untested := func(why string) (remote.CheckDirection, error) {
 		d.Address, d.Result, d.Error = listen, checkUntested, terminalText(why)

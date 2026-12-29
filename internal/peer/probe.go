@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +14,9 @@ import (
 	"github.com/vieitesss/recado/internal/atomicfile"
 	"github.com/vieitesss/recado/internal/machine"
 )
+
+// maxProbeReplyBytes is far more than a listener's answer to Probe takes.
+const maxProbeReplyBytes = 64 << 10
 
 // LoadExisting returns the Key beside machinesPath without generating one. It is
 // os.ErrNotExist when there is none.
@@ -45,9 +49,16 @@ func (c *Client) Probe(ctx context.Context, p machine.Peer, timeout time.Duratio
 	// A listener that rejected the key may already have closed: what it said
 	// is still there to read.
 	_, writeErr := fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", p.Address)
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	// Closing the body reads what is left of it, so the limit covers it too.
+	reply := &io.LimitedReader{R: conn, N: maxProbeReplyBytes}
+	resp, err := http.ReadResponse(bufio.NewReader(reply), nil)
 	if err == nil {
-		return resp.Body.Close()
+		if err = resp.Body.Close(); err == nil {
+			return nil
+		}
+	}
+	if reply.N <= 0 {
+		return fmt.Errorf("%w: its reply is over %d bytes", ErrUnreachable, maxProbeReplyBytes)
 	}
 	if isKeyFailure(err) || isKeyFailure(writeErr) {
 		return fmt.Errorf("%w: %w", ErrKey, errors.Join(err, writeErr))
