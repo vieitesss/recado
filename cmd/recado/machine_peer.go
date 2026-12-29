@@ -98,8 +98,14 @@ func notPeer(w io.Writer, name, reason string) error {
 	return err
 }
 
+// identityText is how a machine is described, so that what identify prints can
+// be compared with what add prints.
+func identityText(id, address, fingerprint string) string {
+	return fmt.Sprintf("id %s, address %s, fingerprint %s", id, address, fingerprint)
+}
+
 func peerLine(label, id, address, fingerprint, pinnedKey string) string {
-	line := fmt.Sprintf("machine %s: id %s, address %s, fingerprint %s", label, id, address, fingerprint)
+	line := fmt.Sprintf("machine %s: %s", label, identityText(id, address, fingerprint))
 	if pinnedKey != "" && pinnedKey != fingerprint {
 		line += fmt.Sprintf(" (differs from pinned %s)", pinnedKey)
 	}
@@ -224,7 +230,7 @@ func (a *app) tryPinMachine(cmd *cobra.Command, r *machine.Registry, name, kind,
 
 func (a *app) newMachineIdentifyCmd() *cobra.Command {
 	return &cobra.Command{
-		Use: "identify", Hidden: true, Args: cobra.NoArgs,
+		Use: "identify", Short: "Show this machine's id, listen address and fingerprint", Args: cobra.NoArgs,
 		RunE: run(func(cmd *cobra.Command, _ []string) error {
 			r, err := a.machineRegistry()
 			if err != nil {
@@ -235,7 +241,11 @@ func (a *app) newMachineIdentifyCmd() *cobra.Command {
 				return err
 			}
 			if listen == "" {
-				return printJSON(cmd.OutOrStdout(), remote.PeerIdentity{})
+				if jsonFlag(cmd) {
+					return printJSON(cmd.OutOrStdout(), remote.PeerIdentity{})
+				}
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "this machine has no [self] listen address; set listen under [self] in %s to this machine's IP address on the network the two machines share\n", r.Path)
+				return err
 			}
 			id, err := r.SelfID()
 			if err != nil {
@@ -243,6 +253,10 @@ func (a *app) newMachineIdentifyCmd() *cobra.Command {
 			}
 			key, err := peer.Load(r.Path)
 			if err != nil {
+				return err
+			}
+			if !jsonFlag(cmd) {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "this machine: %s\n", identityText(id, listen, key.Fingerprint()))
 				return err
 			}
 			pinned, err := r.ListPeers()

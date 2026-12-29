@@ -44,6 +44,11 @@ switches it back. For one version the Relay still runs for a new Peer, only to
 bring back what its Outbox already held. After that version it runs only for
 machines that aren't Peers.
 
+Unpinning on a side without a command prefix keeps the Peer's name and id as
+`[upstreams.NAME]`, which sends `recado://NAME/AGENT` to the Outbox. Agents hold
+addresses with that name from messages that came directly, and nothing else maps
+it to the id once the pin is gone.
+
 ## Considered Options
 
 - **A Hub**, one always-on process that holds messages for every machine: one
@@ -64,7 +69,8 @@ machines that aren't Peers.
 - A Peer takes a message only while an agent is alive there, so one sent to a
   machine with no live agent waits on the sender. SSH could store it at once.
 - A wrong or unknown key never falls back either. The message is held, and tried
-  again only at the next send or session start.
+  again only when the pinned entry changes, or at the next send or session
+  start.
 - Peers live in `[peers.NAME]`, apart from `[machines.NAME]`, because an older
   recado rejects a machine without a kind and a target.
 - The private key sits in recado's configuration directory with mode 0600.

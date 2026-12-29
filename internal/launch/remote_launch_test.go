@@ -2141,7 +2141,7 @@ func TestLaunchRemoteReturnAddress(t *testing.T) {
 	t.Run("fails before touching the host when recado cannot give one", func(t *testing.T) {
 		rf := newRemoteFixture(t)
 		rf.writeMachinesTOML(`
-[self]
+self = {}
 
 [machines.rpi]
 kind = "ssh"

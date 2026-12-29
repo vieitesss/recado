@@ -101,12 +101,15 @@ type app struct {
 	// peerTimeout bounds asking another recado for its identity; zero uses the
 	// default. Tests shorten it.
 	peerTimeout time.Duration
-	execCmd     func(*osexec.Cmd) error
-	executable  func() (string, error)
-	rex         agents.Rex
-	focusRex    focus.Runner
-	stopWait    time.Duration        // relay.Relay.StopWait
-	fsync       func(*os.File) error // tests inject Store.Fsync
+	// unpinTimeout bounds asking another recado to unpin; zero uses the default.
+	// Tests shorten it.
+	unpinTimeout time.Duration
+	execCmd      func(*osexec.Cmd) error
+	executable   func() (string, error)
+	rex          agents.Rex
+	focusRex     focus.Runner
+	stopWait     time.Duration        // relay.Relay.StopWait
+	fsync        func(*os.File) error // tests inject Store.Fsync
 }
 
 func newApp() *app { return &app{Harnesses: harness.Default()} }

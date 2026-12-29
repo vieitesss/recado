@@ -115,12 +115,56 @@ func TestSelfIDRejectsBrokenTables(t *testing.T) {
 	}
 }
 
-// A newer recado may add keys to self, so they stop nothing but the generation
-// of an id, which would have to define [self] a second time.
-func TestSelfWithoutAnIDIsLeftAlone(t *testing.T) {
+// The id goes into the table the owner already wrote, as its first line, and
+// every other byte stays.
+func TestSelfIDIsWrittenIntoATableWithoutOne(t *testing.T) {
+	for name, tc := range map[string]struct{ before, head, tail string }{
+		"empty table":        {"[self]\n", "[self]\n", ""},
+		"listen":             {"# mine\n\n[self]\nlisten = '192.0.2.10' # tailnet\n\n[machines.rpi]\nkind = 'ssh'\ntarget = 'pi'\n", "# mine\n\n[self]\n", "listen = '192.0.2.10' # tailnet\n\n[machines.rpi]\nkind = 'ssh'\ntarget = 'pi'\n"},
+		"unknown key":        {"[self]\nname = 'x'\n", "[self]\n", "name = 'x'\n"},
+		"CRLF":               {"# a\r\n[self]\r\nlisten = '192.0.2.10'\r\n", "# a\r\n[self]\r\n", "listen = '192.0.2.10'\r\n"},
+		"no final newline":   {"[self]\nlisten = '192.0.2.10'", "[self]\n", "listen = '192.0.2.10'"},
+		"last line":          {"a = 1\n[self]", "a = 1\n[self]", ""},
+		"last line, CRLF":    {"a = 1\r\n[self]", "a = 1\r\n[self]", ""},
+		"comment":            {"[self] # this installation\nlisten = '192.0.2.10'\n", "[self] # this installation\n", "listen = '192.0.2.10'\n"},
+		"spaced header":      {"  [ self ]  \n", "  [ self ]  \n", ""},
+		"quoted header":      {"[\"self\"]\n", "[\"self\"]\n", ""},
+		"literal header":     {"['self']\n", "['self']\n", ""},
+		"byte order mark":    {"\ufeff[self]\n", "\ufeff[self]\n", ""},
+		"header in a string": {"a = \"\"\"\n[self]\n\"\"\"\n[self]\n", "a = \"\"\"\n[self]\n\"\"\"\n[self]\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRegistry(t)
+			writeFile(t, r, tc.before)
+			id, err := r.SelfID()
+			if err != nil || id == "" {
+				t.Fatalf("SelfID = %q, %v", id, err)
+			}
+			nl := "\n"
+			if strings.Contains(tc.before, "\r\n") {
+				nl = "\r\n"
+			}
+			line := `id = "` + id + `"`
+			// A header without a line end gets one before the id, and the file
+			// still ends without one.
+			if strings.HasSuffix(tc.head, "\n") {
+				line += nl
+			} else {
+				line = nl + line
+			}
+			assertFile(t, r, tc.head+line+tc.tail)
+			if again, err := r.SelfID(); err != nil || again != id {
+				t.Fatalf("second SelfID = %q, %v; want %q", again, err, id)
+			}
+			assertFile(t, r, tc.head+line+tc.tail)
+		})
+	}
+}
+
+// Without a [self] table there is nowhere to write the id, and adding the table
+// would define self a second time.
+func TestSelfWrittenAsAKeyIsLeftAlone(t *testing.T) {
 	for name, content := range map[string]string{
-		"empty table":  "[self]\n",
-		"unknown key":  "[self]\nname = 'x'\n",
 		"dotted key":   "self.name = 'x'\n",
 		"inline table": "self = { name = 'x' }\n",
 	} {
@@ -169,7 +213,19 @@ func TestAddAndRemoveKeepSelf(t *testing.T) {
 }
 
 func TestConcurrentSelfIDAgree(t *testing.T) {
-	r := newRegistry(t)
+	for name, content := range map[string]string{"no file": "", "table without an id": "[self]\n"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRegistry(t)
+			if content != "" {
+				writeFile(t, r, content)
+			}
+			assertConcurrentSelfID(t, r)
+		})
+	}
+}
+
+func assertConcurrentSelfID(t *testing.T, r *Registry) {
+	t.Helper()
 	ids := make([]string, 8)
 	var wg sync.WaitGroup
 	for i := range ids {
@@ -188,5 +244,12 @@ func TestConcurrentSelfIDAgree(t *testing.T) {
 		if id != ids[0] || id == "" {
 			t.Fatalf("ids = %v", ids)
 		}
+	}
+	data, err := os.ReadFile(r.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "id = "); n != 1 {
+		t.Fatalf("id written %d times: %s", n, data)
 	}
 }

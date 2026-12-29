@@ -148,7 +148,7 @@ func BuildRows(groups []Group, now time.Time, home string) []Row {
 		models[i] = displayModel(a.Model)
 		if a.Live {
 			times[i], knownTime[i] = stateTime(a)
-			ages[i] = formatAge(now, times[i], knownTime[i])
+			ages[i] = FormatAge(now, times[i], knownTime[i])
 			since[i] = a.StateTS
 			if since[i] == "" {
 				since[i] = a.Started
@@ -256,7 +256,8 @@ func stateTime(a agents.Agent) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func formatAge(now, ts time.Time, ok bool) string {
+// FormatAge is how long before now ts was, in one unit, and - when ok is false.
+func FormatAge(now, ts time.Time, ok bool) string {
 	if !ok {
 		return "-"
 	}

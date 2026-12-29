@@ -213,6 +213,82 @@ it (accept the host key once with `ssh rpi true`), have `recado` on the
 non-interactive `PATH` (`ssh rpi 'recado --version'` must work), and on macOS
 have Remote Login turned on.
 
+`recado machine ls` shows how messages reach each machine. `direct` is a Peer:
+`machine add` pinned a key on each side, and each machine sends straight to the
+other. `command` is any other machine, reached by running a command there. For a
+Peer, `LAST SENT` and `LAST RECEIVED` say how long ago a message last got
+through each way, counting one the other side refused; `-` means never, and
+`--json` gives the times as `last_sent` and `last_received`. It reads only files
+on this machine.
+
+`recado machine unpin NAME` makes two Peers reach each other as before they were
+pinned, and `machine add` pins them again. It takes a name or a permanent id.
+Run it on the side that has the command prefix and it unpins both. Run it on the
+other side and it unpins that one and prints the command to run on the first;
+until you do, what that one sends stays held. Messages already held go the old
+way, oldest first. If it fails or is interrupted, run it again.
+
+The side without a command prefix keeps the name it knew the other machine by,
+so that replies and addresses agents already hold still work. `machine ls` shows
+it as `upstream`, reached through the `outbox`; `machine rm` removes it.
+
+### Pairing two machines
+
+Pairing makes two machines Peers. Messages go straight between them, both ways,
+and wait in the sender's Outbox when the other machine is off. Without pairing,
+everything works as before over the command prefix.
+
+Both machines need the same recado and a private network where each can reach
+the other's port, such as Tailscale. Set `listen` under `[self]` in
+`machines.toml` on both machines to a real IP address on that network. recado
+rejects wildcard addresses such as `0.0.0.0` and `::`, and it rejects
+hostnames. The default port is `17236`. Open that port if a firewall blocks it.
+
+To pair `laptop` and `rpi`:
+
+1. On both machines, add `listen` under `[self]` in `machines.toml`. Add
+   `:PORT` after the IP address to use a port other than `17236`.
+
+   On `laptop`:
+
+   ```toml
+   [self]
+   listen = "192.0.2.10"
+   ```
+
+   On `rpi`:
+
+   ```toml
+   [self]
+   listen = "192.0.2.20"
+   ```
+
+2. On `laptop`, run `recado machine add rpi ssh rpi` in a terminal. Pass
+   `--as NAME` to choose the name `rpi` uses for `laptop`. Without `--as`,
+   recado uses `laptop`'s short hostname. If `rpi` is already added, run the
+   same command again to pair it.
+3. Run `recado machine identify` on each machine and compare what it says with
+   the two printed lines, then answer `y` to pin both sides.
+4. Run `recado machine ls` on both machines and check that `ROUTE` says
+   `direct`. Send a message each way between live agents, then run
+   `recado machine ls` again to confirm `LAST SENT` and `LAST RECEIVED` update.
+
+A machine opens its listen port only while at least one local agent session is
+live. After the last local agent ends, the peer listener keeps trying to send
+held messages for up to 24 hours. After 24 hours, it stops until the next local
+session starts or you run `recado send`.
+
+When a message does not get through, run `recado outbox` to see held messages
+and the `LAST ERROR` for each. Check `peer-listener/listener.log` in the state
+directory for bind errors, connection failures, and refused messages. If a
+machine was reinstalled and its key changed, run
+`recado machine add rpi ssh rpi` again in a terminal to pin the new key. To go
+back to the command prefix and Relay, run `recado machine unpin rpi`.
+
+Both sides must pin each other's key fingerprint before any connection succeeds
+over mutual TLS 1.3. recado refuses a wrong or unknown key and never falls back
+to the command prefix or Relay.
+
 ## For scripts and tools
 
 The CLI is the interface. Every command takes `--json`; exit codes are `0`
@@ -303,7 +379,8 @@ rm "$(command -v recado)"
 `recado skill setup` also restarts every running relay of its state directory
 with the new binary, after any push the relay has in progress, so no reply is
 lost in the switch. A relay it cannot stop is left running, with a warning that
-says how to stop it. Run it yourself after installing by hand.
+says how to stop it. It replaces a running peer listener the same way, after
+any request it is storing. Run it yourself after installing by hand.
 
 State lives in `${XDG_STATE_HOME:-~/.local/state}/recado` (override with
 `RECADO_STATE_DIR`); delete it to forget every agent and message.

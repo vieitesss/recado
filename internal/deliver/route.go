@@ -63,17 +63,18 @@ func (s *Service) PassOn(env envelope.Envelope) (Result, error) {
 
 // routeOf is the one place that maps a recipient to its outbound route. A
 // recado address names a Peer by the name it was pinned under, and an Upstream
-// address by its permanent id.
-func (s *Service) routeOf(env envelope.Envelope) (OutboundRoute, machine.Peer, error) {
+// address by its permanent id. The envelope returned is the one to send: a name
+// kept from unpinning becomes its Upstream address.
+func (s *Service) routeOf(env envelope.Envelope) (OutboundRoute, machine.Peer, envelope.Envelope, error) {
 	if env.To.IsLocal() {
-		return RouteMailbox, machine.Peer{}, nil
+		return RouteMailbox, machine.Peer{}, env, nil
 	}
 	other := RouteCommand
 	if env.To.Upstream {
 		other = RouteOutbox
 	}
 	if s.Machines == nil {
-		return other, machine.Peer{}, nil
+		return other, machine.Peer{}, env, nil
 	}
 	lookup := s.Machines.LookupPeer
 	if env.To.Upstream {
@@ -82,17 +83,33 @@ func (s *Service) routeOf(env envelope.Envelope) (OutboundRoute, machine.Peer, e
 	p, err := lookup(env.To.Machine)
 	switch {
 	case err == nil:
-		return RoutePeer, p, nil
-	case errors.Is(err, machine.ErrUnknownPeer):
-		return other, machine.Peer{}, nil
+		return RoutePeer, p, env, nil
+	case !errors.Is(err, machine.ErrUnknownPeer):
+		return "", machine.Peer{}, env, err
+	case env.To.Upstream:
+		return other, machine.Peer{}, env, nil
 	}
-	return "", machine.Peer{}, err
+	u, err := s.Machines.LookupUpstream(env.To.Machine)
+	switch {
+	case err == nil:
+		env.To = upstreamAddress(u.ID, env.To)
+		return RouteOutbox, machine.Peer{}, env, nil
+	case errors.Is(err, machine.ErrUnknownPeer):
+		return other, machine.Peer{}, env, nil
+	}
+	return "", machine.Peer{}, env, err
+}
+
+// upstreamAddress is to on the machine with the permanent id id, which reached
+// this one.
+func upstreamAddress(id string, to addr.Address) addr.Address {
+	return addr.Address{Machine: id, Agent: to.Agent, Upstream: true}
 }
 
 // deliverOnRoute sends an envelope along routeOf's choice and reports the
 // result. One method per route does the route's work.
 func (s *Service) deliverOnRoute(env envelope.Envelope, sending bool, enroll Enroller) (Result, error) {
-	route, peer, err := s.routeOf(env)
+	route, peer, env, err := s.routeOf(env)
 	if err != nil {
 		return Result{}, err
 	}
@@ -100,7 +117,11 @@ func (s *Service) deliverOnRoute(env envelope.Envelope, sending bool, enroll Enr
 	case RouteOutbox:
 		return s.toOutbox(env)
 	case RoutePeer:
-		return s.toPeer(env, peer)
+		res, err := s.toPeer(env, peer)
+		if errors.Is(err, errUnpinned) {
+			return s.deliverOnRoute(env, sending, enroll)
+		}
+		return res, err
 	case RouteCommand:
 		return s.toCommand(env, sending, enroll)
 	case RouteMailbox:

@@ -551,11 +551,22 @@ func (s *Store) ListHeld() ([]HeldMessage, error) {
 // EnqueueHeld saves a whole envelope at the end of the Peer's queue, on disk
 // before it returns, in a file of its own that is never rewritten.
 func (s *Store) EnqueueHeld(peerID string, env envelope.Envelope, now time.Time) error {
+	return s.EnqueueHeldIf(peerID, env, now, nil)
+}
+
+// EnqueueHeldIf is EnqueueHeld when check, run under the queue's lock, returns
+// nil; else it saves nothing and returns what check did.
+func (s *Store) EnqueueHeldIf(peerID string, env envelope.Envelope, now time.Time, check func() error) error {
 	dir, release, err := s.lockHeldQueue(peerID)
 	if err != nil {
 		return err
 	}
 	defer release()
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	s.cleanupHeldOutcomesLocked(dir)
 	names, err := s.heldEntryNames(dir)
 	if err != nil {
@@ -676,6 +687,11 @@ func (s *Store) resolveHeld(peerID, id string, outcome HeldOutcome, reason strin
 	if !found {
 		return false, false, false, nil
 	}
+	return s.removeHeldLocked(dir, name, id, outcome, reason, untold)
+}
+
+// removeHeldLocked is resolveHeld for an entry known to be in the queue.
+func (s *Store) removeHeldLocked(dir, name, id string, outcome HeldOutcome, reason string, untold bool) (notified, found, tell bool, err error) {
 	active, stalePath, staleFile, err := waiterActive(dir, id)
 	if err != nil {
 		return false, false, false, err
@@ -708,6 +724,43 @@ func (s *Store) resolveHeld(peerID, id string, outcome HeldOutcome, reason strin
 	_ = os.Remove(s.heldAttemptPath(dir, name))
 	_ = s.syncDirs(entryPath)
 	return notified, true, false, nil
+}
+
+// EmptyHeld hands move every message held for a Peer, oldest first, and removes
+// them once it returns nil, telling a waiting command each was stored. The queue
+// stays locked meanwhile, so none comes in between. It returns how many it
+// removed.
+func (s *Store) EmptyHeld(peerID string, move func([]HeldMessage) error) (int, error) {
+	dir, release, err := s.lockHeldQueue(peerID)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	s.cleanupHeldOutcomesLocked(dir)
+	names, err := s.sortedHeldNames(dir)
+	if err != nil {
+		return 0, err
+	}
+	var msgs []HeldMessage
+	var kept []string
+	for _, name := range names {
+		m, ok, err := s.readHeldEntry(peerID, dir, name)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			msgs, kept = append(msgs, m), append(kept, name)
+		}
+	}
+	if err := move(msgs); err != nil {
+		return 0, err
+	}
+	for i, m := range msgs {
+		if _, _, _, err := s.removeHeldLocked(dir, kept[i], m.Envelope.ID, HeldStored, "", false); err != nil {
+			return i, err
+		}
+	}
+	return len(msgs), nil
 }
 
 // TakeHeldResult consumes a waiting command's outcome, closing its waiter

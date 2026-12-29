@@ -13,6 +13,9 @@ import (
 // IdentifyTimeout bounds how long asking another recado for its identity waits.
 const IdentifyTimeout = 15 * time.Second
 
+// UnpinTimeout bounds how long asking another recado to unpin waits.
+const UnpinTimeout = 30 * time.Second
+
 // ErrPeerTooOld means the recado on the machine rejected the identify command
 // as usage or printed the help an older recado gives for it.
 var ErrPeerTooOld = errors.New("recado on the machine is too old to answer")
@@ -82,4 +85,45 @@ func (c Client) PinPeer(machineName string, p machine.Peer) error {
 	}
 	_, err = run(machineName, cmd, nil, false, nil)
 	return err
+}
+
+// UnpinAnswer is what another recado answers when asked to unpin.
+type UnpinAnswer struct {
+	Name     string `json:"name"`
+	Unpinned bool   `json:"unpinned"`
+}
+
+// Unpin asks the recado on machineName to unpin the machine with the permanent
+// id, moving what it holds for it to the way it reached it before. It succeeds
+// when that machine has no such Peer.
+func (c Client) Unpin(machineName, id string) error {
+	timeout := c.UnpinTimeout
+	if timeout <= 0 {
+		timeout = UnpinTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd, err := c.commandContext(ctx, machineName, "machine", "unpin", "--asked", id, "--json")
+	if err != nil {
+		return err
+	}
+	cmd.WaitDelay = 200 * time.Millisecond
+	out, err := run(machineName, cmd, nil, false, nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("machine %q: unpin timed out after %s: %w", machineName, timeout, ctx.Err())
+		}
+		if errors.Is(err, ErrRemoteUsage) {
+			return fmt.Errorf("%w: %v", ErrPeerTooOld, err)
+		}
+		return err
+	}
+	var answer UnpinAnswer
+	if err := decode(machineName, "machine unpin", out, &answer); err != nil || !answer.Unpinned {
+		if bytes.HasPrefix(out, mainIdentifyHelp) {
+			return ErrPeerTooOld
+		}
+		return fmt.Errorf("%w: machine unpin", ErrPeerAnswerUnknown)
+	}
+	return nil
 }

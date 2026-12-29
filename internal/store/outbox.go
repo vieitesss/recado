@@ -20,16 +20,25 @@ import (
 
 // AppendOutbox stores an upstream envelope as a complete line under flock.
 func (s *Store) AppendOutbox(env envelope.Envelope) error {
-	line, err := env.Line()
-	if err != nil {
-		return err
+	return s.AppendOutboxAll([]envelope.Envelope{env})
+}
+
+// AppendOutboxAll is AppendOutbox for several envelopes, in one write.
+func (s *Store) AppendOutboxAll(envs []envelope.Envelope) error {
+	var lines []byte
+	for _, env := range envs {
+		line, err := env.Line()
+		if err != nil {
+			return err
+		}
+		lines = append(lines, line...)
 	}
 	f, err := LockFile(filepath.Join(s.root, "outbox.jsonl"), os.O_RDWR|os.O_APPEND|os.O_CREATE, syscall.LOCK_EX)
 	if err != nil {
 		return err
 	}
 	defer Unlock(f)
-	return s.AppendLines(f, line, Synced)
+	return s.AppendLines(f, lines, Synced)
 }
 
 // ErrInvalidOutboxOffset means an offset is not a complete record boundary.
