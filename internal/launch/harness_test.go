@@ -408,6 +408,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		root = rawRoot
 	}
+	failOnLeaks(t, rawRoot, root)
 	home := filepath.Join(root, "home")
 	stateDir := filepath.Join(root, "state")
 	tmpDir := filepath.Join(root, "tmp")
