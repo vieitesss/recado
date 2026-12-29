@@ -87,7 +87,7 @@ subagent_memory_kb=0
 subagent_is_number "$subagent_total_kb" && subagent_memory_kb=$((subagent_total_kb * ` + strconv.Itoa(subagentRAMPercent) + ` / 100))
 [ "$subagent_memory_kb" -ge ` + strconv.Itoa(subagentMemoryMinKB) + ` ] || subagent_memory_kb=` + strconv.Itoa(subagentMemoryMinKB) + `
 # The shared cap leaves room for the owner's programs, but is never below what the Subagents use plus one budget, or the kernel would kill them.
-# Their use does not count file cache: the kernel frees it before it kills anything.
+# Their use does not count file cache already written to disk: the kernel frees it before it kills, but not the rest.
 subagent_shared_cap() {
 	subagent_shared_max=` + strconv.Itoa(sharedCapPercent) + `%
 	subagent_is_number "$subagent_total_kb" && subagent_is_number "$subagent_available_kb" || return 0
@@ -105,19 +105,24 @@ EOF
 	# A slice that does not exist yet holds nothing.
 	subagent_used_kb=0
 	if [ "$subagent_current" != "[not set]" ] || [ -n "$subagent_cgroup" ]; then
-		subagent_inactive= subagent_active=
+		subagent_inactive= subagent_active= subagent_dirty= subagent_writeback=
 		subagent_stat="${SUBAGENT_PLACE_ROOT:-}/sys/fs/cgroup$subagent_cgroup/memory.stat"
 		if [ -n "$subagent_cgroup" ] && [ -r "$subagent_stat" ]; then
 			while read -r subagent_key subagent_value; do
 				case $subagent_key in
 				inactive_file) subagent_inactive=$subagent_value ;;
 				active_file) subagent_active=$subagent_value ;;
+				file_dirty) subagent_dirty=$subagent_value ;;
+				file_writeback) subagent_writeback=$subagent_value ;;
 				esac
 			done <"$subagent_stat"
 		fi
-		subagent_is_number "$subagent_current" && subagent_is_number "$subagent_inactive" && subagent_is_number "$subagent_active" || return 0
-		subagent_used_kb=$((subagent_current / 1024 - (subagent_inactive + subagent_active) / 1024))
-		# The two figures are read at different moments, so the cache can be the larger.
+		subagent_is_number "$subagent_current" && subagent_is_number "$subagent_inactive" && subagent_is_number "$subagent_active" &&
+			subagent_is_number "$subagent_dirty" && subagent_is_number "$subagent_writeback" || return 0
+		subagent_clean=$((subagent_inactive + subagent_active - subagent_dirty - subagent_writeback))
+		[ "$subagent_clean" -ge 0 ] || subagent_clean=0
+		subagent_used_kb=$((subagent_current / 1024 - subagent_clean / 1024))
+		# The figures are read at different moments, so the cache can be the larger.
 		[ "$subagent_used_kb" -ge 0 ] || subagent_used_kb=0
 	fi
 	subagent_ceiling_kb=$((subagent_total_kb * ` + strconv.Itoa(sharedCapPercent) + ` / 100))
