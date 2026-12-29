@@ -137,7 +137,7 @@ func (r Rex) run(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, rexTimeout)
 	defer cancel()
-	cmd := rexcli.Command(ctx, path, args...)
+	cmd := rexcli.Command(ctx, path, append([]string{"--autostart=false"}, args...)...)
 	cmd.WaitDelay = rexWaitDelay
 	return cmd.Output()
 }
