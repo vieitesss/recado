@@ -120,7 +120,7 @@ func heldMessages(n int, one, many string) string {
 // askToUnpin has the machine p, reached over its command prefix, unpin this
 // one.
 func (a *app) askToUnpin(r *machine.Registry, p machine.Peer) error {
-	client := remote.Client{Machines: r, IdentifyTimeout: a.peerTimeout}
+	client := remote.Client{Machines: r, IdentifyTimeout: a.peerTimeout, UnpinTimeout: a.unpinTimeout}
 	identity, err := client.PeerIdentity(p.Name)
 	if err == nil && identity.ID != "" && identity.ID != p.ID {
 		return fmt.Errorf("its command reaches a different machine, with id %q and not %q", identity.ID, p.ID)
