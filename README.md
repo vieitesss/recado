@@ -242,7 +242,29 @@ Both machines need the same recado and a private network where each can reach
 the other's port, such as Tailscale. Set `listen` under `[self]` in
 `machines.toml` on both machines to a real IP address on that network. recado
 rejects wildcard addresses such as `0.0.0.0` and `::`, and it rejects
-hostnames. The default port is `17236`. Open that port if a firewall blocks it.
+hostnames. The default port is `17236`.
+
+If a host firewall blocks port `17236`, open it for incoming TCP on both
+machines. With `ufw` on Tailscale, run:
+
+```sh
+sudo ufw allow in on tailscale0 to any port 17236 proto tcp
+```
+
+If your Tailscale policy does not allow all traffic, allow port `17236` in both
+directions in your access rules too. One grant covers every machine because
+`src` and `dst` are lists:
+
+```jsonc
+{
+    "src": ["you@example.com", "tag:server"],
+    "dst": ["you@example.com", "tag:server"],
+    "ip":  ["tcp:17236"],
+}
+```
+
+Your account covers your untagged devices. Put each tagged device's tag in both
+`src` and `dst`.
 
 To pair `laptop` and `rpi`:
 
@@ -279,11 +301,15 @@ held messages for up to 24 hours. After 24 hours, it stops until the next local
 session starts or you run `recado send`.
 
 When a message does not get through, run `recado outbox` to see held messages
-and the `LAST ERROR` for each. Check `peer-listener/listener.log` in the state
-directory for bind errors, connection failures, and refused messages. If a
-machine was reinstalled and its key changed, run
-`recado machine add rpi ssh rpi` again in a terminal to pin the new key. To go
-back to the command prefix and Relay, run `recado machine unpin rpi`.
+and the `LAST ERROR` for each. In `LAST ERROR`, `context deadline exceeded`
+usually means a firewall or access rule drops the connection.
+`connection refused` means the port is reachable, but nothing listens on it.
+That error is normal while no agent is live on the other machine. Check
+`peer-listener/listener.log` in the state directory for bind errors, connection
+failures, and refused messages. If a machine was reinstalled and its key
+changed, run `recado machine add rpi ssh rpi` again in a terminal to pin the
+new key. To go back to the command prefix and Relay, run
+`recado machine unpin rpi`.
 
 Both sides must pin each other's key fingerprint before any connection succeeds
 over mutual TLS 1.3. recado refuses a wrong or unknown key and never falls back
