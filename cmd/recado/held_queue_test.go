@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vieitesss/recado/internal/addr"
 	"github.com/vieitesss/recado/internal/deliver"
 	"github.com/vieitesss/recado/internal/envelope"
 	"github.com/vieitesss/recado/internal/harness"
@@ -646,7 +647,21 @@ func TestHeldQueueDelivers100MessagesFromDifferentAgents(t *testing.T) {
 	}
 
 	startPeerListener(t, bedB)
-	mustNodeCLI(t, bedA, "trigger-sender", "send", "recado://beta/worker", "trigger", "--json")
+	// The command gives its whole queue 3 s, which a busy machine spends before
+	// the last message, so the trigger is sent here with a longer window.
+	trigger := &deliver.Service{
+		Store:           bedA.st,
+		Machines:        alpha.reg,
+		SendPeerContext: peer.SenderContext(alpha.reg),
+		PeerSendWindow:  time.Minute,
+	}
+	env, err := envelope.New(addr.Local("trigger-sender"), addr.Address{Machine: "beta", Agent: "worker"}, envelope.KindMessage, "trigger", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := trigger.Send(env, nil); err != nil || res.Held {
+		t.Fatalf("trigger send = %+v, %v; want stored by beta", res, err)
+	}
 	msgs := storedMessages(t, bedB, "worker")
 	if len(msgs) != count+1 {
 		t.Fatalf("beta worker mailbox has %d messages, want %d", len(msgs), count+1)
