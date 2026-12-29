@@ -62,7 +62,7 @@ func TestLSOpenAndExited(t *testing.T) {
 	}
 	assertNotContains(t, stdout, "brief unread")
 
-	f.setRexProcessServer("local", `{"last_exit":0}`)
+	f.setRexProcessServer("local", `{"last_exit":{"exit_code":0}}`)
 	stdout, stderr, code = f.run("ls")
 	if code != 0 {
 		t.Fatalf("ls (exited) exit code = %d, want 0; stderr:\n%s", code, stderr)
@@ -402,7 +402,7 @@ target = "pi-ssh"
 	}
 	assertContains(t, f.readLog("rex.log"), "rpi block call -b block-rpi-1 process")
 
-	f.setRexProcessBlock("block-rpi-1", `{"last_exit":0}`)
+	f.setRexProcessBlock("block-rpi-1", `{"last_exit":{"exit_code":0}}`)
 	stdout, stderr, code = f.run("ls")
 	if code != 0 {
 		t.Fatalf("ls (exited remote) exit code = %d, want 0; stderr:\n%s", code, stderr)

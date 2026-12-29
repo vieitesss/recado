@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 
 	"github.com/vieitesss/recado/internal/launch/proc"
@@ -15,8 +14,6 @@ import (
 	"github.com/vieitesss/recado/internal/launch/state"
 	"github.com/vieitesss/recado/internal/launch/util"
 )
-
-var windowTargetNotFoundRe = regexp.MustCompile(`(?i)window target .*not found`)
 
 func runClose(ctx context.Context, errOut io.Writer, args []string) error {
 	if len(args) != 1 {
@@ -77,7 +74,7 @@ func closeWindow(ctx context.Context, rexClient *rex.Client, errOut io.Writer, r
 	switch {
 	case closeCode == 0:
 		fmt.Fprintf(errOut, "[subagent] closed window %s%s\n", rec.Window, on)
-	case closeCode == 3 && windowTargetNotFoundRe.MatchString(closeOut):
+	case rex.WindowGone(closeOut, closeCode):
 		fmt.Fprintf(errOut, "[subagent] window %s%s is already gone\n", rec.Window, on)
 	default:
 		msg := closeOut

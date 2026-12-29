@@ -111,7 +111,7 @@ if [ "$calls" -eq 2 ]; then
 fi
 if [ "$calls" -ge 4 ]; then
     printf 'Done.\n' > %q
-    printf '{"last_exit":0}\n' > %q
+    printf '{"last_exit":{"exit_code":0}}\n' > %q
 fi`, calls, calls, calls, editPath, report, procFile))
 }
 
@@ -309,7 +309,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 	t.Run("exited without report fails", func(t *testing.T) {
 		f := newFixture(t)
 		launched := launchLocalForWait(t, f, "watch")
-		f.setRexProcessBlock(launched.Block, `{"last_exit":0}`)
+		f.setRexProcessBlock(launched.Block, `{"last_exit":{"exit_code":0}}`)
 		_, stderr, code := f.run("wait", launched.Window)
 		if code == 0 {
 			t.Fatalf("expected non-zero exit when exited without report")
@@ -320,7 +320,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 	t.Run("report exists and exited returns exited without line", func(t *testing.T) {
 		f := newFixture(t)
 		launched := launchLocalForWait(t, f, "watch")
-		f.setRexProcessBlock(launched.Block, `{"last_exit":0}`)
+		f.setRexProcessBlock(launched.Block, `{"last_exit":{"exit_code":0}}`)
 		if err := os.WriteFile(launched.Report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -339,7 +339,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 	t.Run("resolve by subagent name", func(t *testing.T) {
 		f := newFixture(t)
 		launched := launchLocalForWait(t, f, "watch")
-		f.setRexProcessBlock(launched.Block, `{"last_exit":0}`)
+		f.setRexProcessBlock(launched.Block, `{"last_exit":{"exit_code":0}}`)
 		if err := os.WriteFile(launched.Report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -356,7 +356,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 	t.Run("report exists and complete outranks exited and idle without claiming", func(t *testing.T) {
 		f := newFixture(t)
 		launched := launchLocalForWait(t, f, "watch")
-		f.setRexProcessBlock(launched.Block, `{"last_exit":0}`)
+		f.setRexProcessBlock(launched.Block, `{"last_exit":{"exit_code":0}}`)
 		if err := os.WriteFile(launched.Report, []byte("Summary\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -407,7 +407,7 @@ func TestWaitExitsOnInboxExitedIdleAndNoReportFailure(t *testing.T) {
 
 		// An empty mailbox and unrelated sender complete message must not trigger inbox;
 		// once exited, wait falls through to exited.
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait (no mailbox) exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -552,7 +552,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 	t.Run("harness error outranks exited without report", func(t *testing.T) {
 		f := newFixture(t)
 		window, block, _, _ := seedWaitRecord(t, f, "watch")
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		f.writeFixtureFile("rex-capture", "quota has been exceeded. Please try again later.\n")
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
@@ -626,7 +626,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 		f := newFixture(t)
 		window, block, _, _ := seedWaitRecord(t, f, "watch")
 		f.writeFixtureFile("rex-capture", "Working...\nError: No API key found for opencode-go.\n\nUse /login to log into a provider via OAuth or API key. See:\n  /home/user/.pi/docs/providers.md\n")
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -779,7 +779,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 		line := "Quota limit reached  (Google AI Pro)"
 		setRecadoAgent(t, f, name, name, "busy")
 		f.writeFixtureFile("rex-capture", line+"\n> Upgrade to AI Ultra\n")
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -822,7 +822,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 		}
 		line := "Quota limit reached  (Google AI Pro)"
 		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n> Upgrade to AI Ultra\n")
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -844,7 +844,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 		f.writeFixtureFile("rex-capture", "Working...\n"+line+"\n> Upgrade to AI Ultra\n")
 		seedManagerMessage(t, f, "", "recado://local/"+name, "complete", report)
 		wantMessage := recadoShortID(t, f, "manager", defaultCompletionID)
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -862,7 +862,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.writeFixtureFile("rex-capture", "Working...\nQuota limit reached  (Google AI Pro)\n")
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -880,7 +880,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.writeFixtureFile("rex-capture", "Error: No API key found for opencode-go.\n")
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code != 0 {
 			t.Fatalf("wait exit = %d, want 0; stderr:\n%s", code, stderr)
@@ -894,7 +894,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 		f := newFixture(t)
 		window, block, _, _ := seedWaitRecord(t, f, "watch")
 		f.writeFixtureFile("rex-capture", "return `No API key found for ${providerDisplay}.\n\n${getProviderLoginHelp()}`;\nNo API key found for deepseek.\nThe report says: Error: No API key found for deepseek.\n")
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		stdout, stderr, code := f.run("wait", window)
 		if code == 0 {
 			t.Fatalf("expected non-zero exit; stdout:\n%s", stdout)
@@ -907,7 +907,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 		f := newFixture(t)
 		window, block, _, _ := seedWaitRecord(t, f, "watch")
 		f.writeFixtureFile("rex-capture", "Reading subagent/internal/wait/wait.go\n1500 lines\nbuilding the payload\n")
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		_, stderr, code := f.run("wait", window)
 		if code == 0 {
 			t.Fatalf("expected non-zero exit")
@@ -925,7 +925,7 @@ func TestWaitHarnessErrors(t *testing.T) {
 		}
 		b.WriteString("reading\n")
 		f.writeFixtureFile("rex-capture", b.String())
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 		_, stderr, code := f.run("wait", window)
 		if code == 0 {
 			t.Fatalf("expected non-zero exit")
@@ -1071,7 +1071,7 @@ func TestWaitRexFailuresAndRecovery(t *testing.T) {
 		waitForCondition(t, "at least 3 block calls after failed call", func() bool {
 			return strings.Count(f.readLog("rex.log"), "block call -b "+block+" process") >= 3
 		})
-		f.setRexProcessBlock(block, `{"last_exit":0}`)
+		f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 
 		res := <-done
 		if res.code != 0 {
@@ -1147,7 +1147,7 @@ case "$calls" in
         printf '{"last_exit":null}\n'
         ;;
     *)
-        printf '{"last_exit":0}\n'
+        printf '{"last_exit":{"exit_code":0}}\n'
         ;;
 esac
 `)
@@ -1393,7 +1393,7 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 			Host:   "rpi",
 			Report: filepath.Join(f.repoDir, ".agents", "reports", "remote-build.md"),
 		})
-		f.setRexProcessBlock("blk-rpi-1", `{"last_exit":0}`)
+		f.setRexProcessBlock("blk-rpi-1", `{"last_exit":{"exit_code":0}}`)
 		_, stderr, code := f.run("wait", "win-rpi-1")
 		if code == 0 {
 			t.Fatalf("expected non-zero exit for remote wait")
@@ -1491,7 +1491,7 @@ func TestWaitRemoteHostAndValidation(t *testing.T) {
 		if err := os.WriteFile(remoteReportPath, []byte("Remote report.\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		f.setRexProcessBlock("blk-rpi", `{"last_exit":0}`)
+		f.setRexProcessBlock("blk-rpi", `{"last_exit":{"exit_code":0}}`)
 		stdout, stderr, code = f.run("wait", "recado://rpi/subagent-build-remote")
 		if code != 0 {
 			t.Fatalf("wait recado://rpi exit=%d stderr:\n%s", code, stderr)
@@ -1551,7 +1551,7 @@ func TestWaitIgnoredSignalsDoNotStopWait(t *testing.T) {
 			if err := os.WriteFile(report, []byte("Summary\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			f.setRexProcessBlock(block, `{"last_exit":0}`)
+			f.setRexProcessBlock(block, `{"last_exit":{"exit_code":0}}`)
 			if err := proc.wait(); err != nil {
 				t.Fatalf("wait failed after ignored %s: %v\nstderr:\n%s", tc.name, err, stderr.String())
 			}
@@ -1785,7 +1785,7 @@ func TestWaitGoodCopyStopsCopyFailureTimer(t *testing.T) {
 	})
 
 	writeRemoteReport(t, rec.RemoteReport, "Done.\n")
-	rf.setRexProcessBlock(resp.Block, `{"last_exit":0}`)
+	rf.setRexProcessBlock(resp.Block, `{"last_exit":{"exit_code":0}}`)
 	var res runResult
 	select {
 	case res = <-done:

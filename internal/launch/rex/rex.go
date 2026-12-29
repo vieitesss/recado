@@ -17,7 +17,16 @@ import (
 	"github.com/vieitesss/recado/internal/launch/state"
 )
 
-var blockNotFoundPattern = regexp.MustCompile(`(?i)block target .*not found`)
+var (
+	blockNotFoundPattern  = regexp.MustCompile(`(?i)block target .*not found`)
+	windowNotFoundPattern = regexp.MustCompile(`(?i)window target .*not found`)
+)
+
+// WindowGone reports whether a CloseWindow output and exit code say that the
+// window was not there to close.
+func WindowGone(out string, code int) bool {
+	return code == 3 && windowNotFoundPattern.MatchString(out)
+}
 
 // ErrWindowNewOutput indicates rex window new exited 0 but its JSON output could not be parsed.
 var ErrWindowNewOutput = errors.New("cannot read rex window new output")

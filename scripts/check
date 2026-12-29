@@ -3,8 +3,22 @@
 #   scripts/check                   everything (the merge gate)
 #   scripts/check --fast            skip tests (the pre-commit hook)
 #   scripts/check ./internal/ui/... vet, lint and test only these packages
+#   scripts/check --contract        only the contract tests, against the rex on PATH
 set -eu
 cd "$(dirname "$0")/.."
+
+if [ "${1:-}" = "--contract" ]; then
+	rex=$(command -v rex) || {
+		echo "contract tests: no rex on PATH" >&2
+		exit 1
+	}
+	echo "==> $rex"
+	rex version
+	echo "==> contract tests"
+	packages=$(grep -rl '^func TestContract' --include='*_test.go' cmd internal | xargs -n1 dirname | sort -u | sed 's|^|./|')
+	# shellcheck disable=SC2086 # one argument per package
+	CONTRACT_TESTS=1 exec go test -count=1 -run '^TestContract' $packages
+fi
 
 staticcheck=honnef.co/go/tools/cmd/staticcheck@v0.8.2
 

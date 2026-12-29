@@ -89,18 +89,12 @@ func Jump(ctx context.Context, target Target, rexClient string, run Runner) (Res
 		return Result{}, fmt.Errorf("cannot read Rex block inspect output for %s", targetLabel(target))
 	}
 
-	out, stderr, err = run("--autostart=false", "client", "ls", "--json")
+	clients, err := listClients(run)
 	if err != nil {
-		return Result{}, callError(out, stderr, err)
+		return Result{}, err
 	}
-	var doc struct {
-		Clients []client `json:"clients"`
-	}
-	if json.Unmarshal(out, &doc) != nil {
-		return Result{}, errors.New("cannot read Rex client ls output")
-	}
-	apps := make([]client, 0, len(doc.Clients))
-	for _, c := range doc.Clients {
+	apps := make([]client, 0, len(clients))
+	for _, c := range clients {
 		if c.Info.Kind == "app" {
 			apps = append(apps, c)
 		}
@@ -160,6 +154,20 @@ type client struct {
 type info struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
+}
+
+func listClients(run Runner) ([]client, error) {
+	out, stderr, err := run("--autostart=false", "client", "ls", "--json")
+	if err != nil {
+		return nil, callError(out, stderr, err)
+	}
+	var doc struct {
+		Clients []client `json:"clients"`
+	}
+	if json.Unmarshal(out, &doc) != nil {
+		return nil, errors.New("cannot read Rex client ls output")
+	}
+	return doc.Clients, nil
 }
 
 func chooseApp(apps []client, sessionID, rexClient string) (string, error) {

@@ -13,6 +13,10 @@
 #   verify term WINDOW ARGS...         open recado ARGS in WINDOW with a terminal
 #   verify exit WINDOW [SECONDS]       wait for WINDOW's command to end; print its exit code
 #   verify machine                     register the stand-in machine "far"
+#   verify caller NAME                 start a Pi session in a window of this run's own Rex server
+#   verify launch CALLER ITEM [FLAGS...] < BRIEF   have CALLER launch a Subagent; print the launch JSON
+#   verify rex ARGS...                 run rex against this run's own server
+#   verify procs [ADDRESS]             list this run's processes, or those of the agent ADDRESS
 #   verify down                        stop everything this run started; keeps evidence
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -21,7 +25,7 @@ die() { echo "verify: $*" >&2; exit 1; }
 wayland_display=wayland-nowhere
 
 cmd=${1:-}
-[ -n "$cmd" ] || { sed -n '2,16p' "$0"; exit 2; }
+[ -n "$cmd" ] || { sed -n '2,20p' "$0"; exit 2; }
 shift
 
 if [ "$cmd" = up ]; then
@@ -35,7 +39,24 @@ if [ "$cmd" = up ]; then
 	echo "$evidence" >"$RV/evidence"
 	(cd "$repo" && go build -o "$RV/bin/recado" ./cmd/recado)
 	ln -s "$(node -p process.execPath)" "$RV/bin/node"
-	ln -s "$(command -v pi)" "$RV/bin/pi"
+	# Pi runs only with the stub model, whoever starts it.
+	cat >"$RV/bin/pi" <<PI
+#!/bin/sh
+[ "\$*" = --version ] && exec '$(command -v pi)' "\$@"
+models= prev=
+for arg; do
+	[ "\$arg" = -- ] && break
+	[ "\$prev" = --model ] && models="\$models \$arg"
+	case \$arg in --model=*) models="\$models \${arg#*=}" ;; esac
+	prev=\$arg
+done
+if [ "\$models" != ' stub/stub' ]; then
+	echo "verify: refusing pi with model '\${models# }': a run uses only stub/stub" >&2
+	exit 97
+fi
+exec '$(command -v pi)' "\$@"
+PI
+	chmod +x "$RV/bin/pi"
 	# Stand-ins for the clipboard tools: they keep the copied text in the run.
 	for tool in wl-copy pbcopy; do
 		printf '#!/bin/sh\nexec /bin/cat > "%s"\n' "$RV/clip" >"$RV/bin/$tool"
@@ -76,9 +97,27 @@ fi
 [ -f "$RV/.recado-verify" ] || die "$RV is not a verify run"
 evidence=$(cat "$RV/evidence")
 tm() { env -u TMUX tmux -L "$(basename "$RV")" -f /dev/null "$@"; }
+# The run's own Rex server lives below rexdir; it exists once rexup has run.
+rexdir=$RV/rex
+endpoint=unix://$rexdir/s.sock
+repodir=$RV/local/work/repo
+treedir=$RV/local/work/tree
+rexenv() { # sets x to what every call of the run's Rex needs; never the caller's REX_*
+	x=("PATH=$rexdir/bin:$RV/bin:/usr/bin:/bin" "REX_SERVER=$endpoint" "REX_RUNTIME_DIR=$rexdir" \
+		"XDG_RUNTIME_DIR=$rexdir" REX_AUTOSTART=false "TMPDIR=$RV/tmp")
+}
+rx() {
+	rexenv
+	env -i "HOME=$RV/local" "${x[@]}" "$rexdir/bin/rex" "$@"
+}
 cleanenv() { # SIDE: sets e to the clean environment every recado and Pi runs in
 	e=(env -i "HOME=$RV/$1" "PATH=$RV/bin:/usr/bin:/bin" SHELL=/bin/sh LANG=C.UTF-8 \
-		TERM=xterm-256color PI_OFFLINE=1)
+		TERM=xterm-256color PI_OFFLINE=1 "RECADO_VERIFY_RUN=$RV")
+	# Once the run has a Rex server, local commands reach it and nothing else.
+	if [ "$1" = local ] && [ -s "$rexdir/pid" ]; then
+		rexenv
+		e+=("${x[@]}")
+	fi
 	# Never the caller's display. Setting WAYLAND_DISPLAY empty in the calling
 	# shell leaves it out of the run, to drive OSC 52 instead.
 	if [ "${WAYLAND_DISPLAY+x}" != x ] || [ -n "$WAYLAND_DISPLAY" ]; then
@@ -92,6 +131,131 @@ owned() { # processes running this run's own binary, by its unique path
 	for p in /proc/[0-9]*; do
 		if [ "$(readlink "$p/exe" 2>/dev/null)" = "$RV/bin/recado" ]; then echo "${p#/proc/}"; fi
 	done
+}
+marked() { # [ADDRESS]: pids carrying this run's mark, and with ADDRESS, that agent's
+	local p
+	if [ -d /proc/self ]; then
+		for p in $(grep -lszxF "RECADO_VERIFY_RUN=$RV" /proc/[0-9]*/environ 2>/dev/null || true); do
+			if [ -z "${1:-}" ] || grep -qszxF "RECADO_ADDR=$1" "$p"; then
+				p=${p#/proc/}
+				echo "${p%/environ}"
+			fi
+		done
+	else
+		ps -axEww -o pid=,command= | awk -v r="RECADO_VERIFY_RUN=$RV" -v a="${1:+RECADO_ADDR=$1}" \
+			'index($0 " ", r " ") && (a == "" || index($0 " ", a " ")) {print $1}'
+	fi
+}
+serverpid() { # prints the pid of the run's Rex server while it is alive
+	local pid
+	[ -s "$rexdir/pid" ] || return 1
+	pid=$(cat "$rexdir/pid")
+	ps -p "$pid" -o args= | grep -F "$endpoint" >/dev/null && echo "$pid"
+}
+rexup() { # starts the run's Rex server and the git repository its Subagents work in
+	local real
+	serverpid >/dev/null && return
+	[ ! -e "$rexdir" ] || die "the run's Rex server is gone or half started (see $RV/rex.log); start a new run"
+	real=$(command -v rex) || die "rex is not on PATH"
+	mkdir -p "$rexdir/bin" "$RV/tmp" "$repodir"
+	: >"$rexdir/init.lua"
+	# As internal/testenv: a rex that runs only against this run's server.
+	cat >"$rexdir/bin/rex" <<REX
+#!/bin/sh
+refuse() {
+	echo "verify: refusing a rex call that may not reach the run's own server" >&2
+	exit 97
+}
+[ "\${REX_SERVER:-}" = '$endpoint' ] && [ "\${REX_RUNTIME_DIR:-}" = '$rexdir' ] || refuse
+for arg; do
+	case \$arg in
+	--) break ;;
+	-S* | --server*) refuse ;;
+	esac
+done
+exec '$real' "\$@"
+REX
+	# The other harnesses a launch can name are on /usr/bin of some machines.
+	for tool in agy claude opencode; do
+		printf '#!/bin/sh\necho "verify: a run has only Pi with stub/stub, not %s" >&2\nexit 97\n' "$tool" >"$rexdir/bin/$tool"
+	done
+	chmod +x "$rexdir"/bin/*
+	# A Subagent starts in a login shell of the server: Rex has put the directory
+	# of the real rex first on PATH there and passes no REX_SERVER on.
+	rexenv
+	{
+		echo 'unset REX_BIN_DIR'
+		for v in "${x[@]}"; do printf 'export %s=%q\n' "${v%%=*}" "${v#*=}"; done
+	} >"$RV/local/.profile"
+
+	printf '[user]\n\tname = verify\n\temail = verify@example.invalid\n' >"$RV/local/.gitconfig"
+	local git=(env -i "HOME=$RV/local" PATH=/usr/bin:/bin git -C "$repodir")
+	"${git[@]}" init -q -b main
+	echo 'verify run' >"$repodir/README"
+	"${git[@]}" add README
+	"${git[@]}" commit -qm start
+	"${git[@]}" worktree add -q -b work "$treedir"
+
+	cleanenv local
+	nohup "${e[@]}" "$real" server run --listen "$endpoint" --state-dir "$rexdir" --restore=false \
+		--config "$rexdir/init.lua" >"$RV/rex.log" 2>&1 </dev/null &
+	echo $! >"$rexdir/pid"
+	for _ in $(seq 100); do
+		if rx whoami --json 2>/dev/null | grep -F "\"$endpoint\"" >/dev/null; then
+			rx new run -c "$repodir" --json >/dev/null
+			return
+		fi
+		sleep 0.1
+	done
+	die "the run's Rex server did not answer: $(cat "$RV/rex.log")"
+}
+blockof() { # WINDOW: the block of the window so labelled on the run's Rex server
+	local s
+	serverpid >/dev/null || return 0
+	for s in $(rx ls -q); do
+		rx session inspect "$s" --json | jq -r --arg n "$1" '.windows[] | select(.label == $n) | .focused_block_id'
+	done | sed -n 1p
+}
+where() { # WINDOW: sets block to its Rex block, or to nothing for a tmux window
+	block=
+	tm has-session -t "=$1:" 2>/dev/null && return
+	block=$(blockof "$1")
+	[ -n "$block" ] || die "window $1 does not exist"
+}
+capture() { # WINDOW [tmux capture flags]: the screen with its scrollback
+	local w=$1
+	shift
+	where "$w"
+	if [ -z "$block" ]; then
+		tm capture-pane -p "$@" -S -200 -t "=$w:"
+	else
+		rx capture -b "$block" --trim ${1:+--unwrap}
+	fi
+}
+enter() { # WINDOW TEXT: type TEXT, press Enter and log it
+	where "$1"
+	if [ -z "$block" ]; then
+		tm send-keys -t "=$1:" -l "$2"
+		sleep 0.3
+		tm send-keys -t "=$1:" Enter
+	else
+		printf %s "$2" | rx send -b "$block"
+		sleep 0.3
+		rx send-key -b "$block" enter
+	fi
+	printf '\n$ [type into %s] %s\n' "$1" "$2" | append
+}
+registered() { # SIDE NAME: waits until recado lists the agent
+	cleanenv "$1"
+	for _ in $(seq 100); do
+		if "${e[@]}" recado agents --json 2>/dev/null | jq -e --arg n "$2" '.. | objects | select(.id? == $n)' >/dev/null; then
+			echo "$2 is live on $1"
+			exit 0
+		fi
+		sleep 0.2
+	done
+	capture "$2" >&2 || true
+	die "$2 did not register within 20s"
 }
 open() { # WINDOW DIR COMMAND...
 	local w=$1 dir=$2
@@ -136,6 +300,18 @@ doctor)
 	check "pi runs: $("${e[@]}" pi --version 2>&1)" "${e[@]}" pi --version
 	check "Pi shim installed and current" sh -c "$(printf '%q ' "${e[@]}") recado skill status | grep -E '^Pi extension +current'"
 	echo "     windows: $(tm ls -F '#S' 2>/dev/null | tr '\n' ' ')"
+	if [ -e "$rexdir" ]; then
+		check "Rex server is ours and alive" serverpid
+		check "Rex server answers on the run's socket" sh -c "$(printf '%q ' "${e[@]}") rex --autostart=false whoami --json | grep -qF '\"$endpoint\"'"
+		check "rex refuses another server" sh -c "$(printf '%q ' "${e[@]}") REX_SERVER=unix:///nowhere rex ls; test \$? = 97"
+		check "a Subagent's login shell finds the guarded rex" test "$(env -i "HOME=$RV/local" "PATH=$(dirname "$(command -v rex)"):/usr/bin:/bin" /bin/sh -lc 'command -v rex')" = "$rexdir/bin/rex"
+		check "pi refuses every model but stub/stub" sh -c "$(printf '%q ' "${e[@]}") pi --model other/model -p hi; test \$? = 97"
+		if serverpid >/dev/null; then
+			echo "     Rex windows: $(for s in $(rx ls -q); do rx session inspect "$s" --json | jq -r '.windows[].label'; done | tr '\n' ' ')"
+		fi
+	else
+		echo "     no Rex server (\`caller\` starts one)"
+	fi
 	echo "     evidence: $evidence"
 	exit $bad
 	;;
@@ -144,44 +320,97 @@ agent)
 	mkdir -p "$RV/$side/work/$name"
 	cleanenv "$side"
 	open "$name" "$RV/$side/work/$name" "${e[@]}" "RECADO_ADDR=$name" pi --model stub/stub --tui-mode regular
-	for _ in $(seq 100); do
-		if "${e[@]}" recado agents --json 2>/dev/null | jq -e --arg n "$name" '.. | objects | select(.id? == $n)' >/dev/null; then
-			echo "$name is live on $side"
-			exit 0
-		fi
-		sleep 0.2
+	registered "$side" "$name"
+	;;
+caller)
+	name=${1:?NAME}
+	rexup
+	[ -z "$(blockof "$name")" ] || die "window $name already exists"
+	cleanenv local
+	# env -i drops what Rex set; a launch needs the block it runs in.
+	rx window new -s run "$name" -c "$repodir" --focus=false --keep-open --shell=none --json -- \
+		/bin/sh -c 'exec env -i "$@" "REX_BLOCK=$REX_BLOCK" pi --model stub/stub --tui-mode regular' \
+		sh "${e[@]:2}" "RECADO_ADDR=$name" >/dev/null
+	printf '\n$ [caller %s] in a window of the run'\''s Rex server, cwd %s\n' "$name" "$repodir" | append
+	registered local "$name"
+	;;
+launch)
+	caller=${1:?CALLER} item=${2:?ITEM}
+	shift 2
+	f=$evidence/launch-$item
+	[ ! -e "$f.brief.md" ] || die "item $item was already launched in this run"
+	cat >"$f.brief.md"
+	line="run: recado subagent launch --host local --item $(printf %q "$item") --cwd $treedir --model stub/stub"
+	for arg; do line+=" $(printf %q "$arg")"; done
+	enter "$caller" "$line <$f.brief.md >$f.json 2>$f.err; echo \$? >$f.exit"
+	for _ in $(seq 300); do [ -s "$f.exit" ] && break; sleep 0.2; done
+	if [ ! -s "$f.exit" ]; then
+		capture "$caller" >&2 || true
+		die "$caller did not finish the launch within 60s"
+	fi
+	mkdir -p "$evidence/records"
+	cp -R "$RV/local/.local/state/subagent/." "$evidence/records/" 2>/dev/null || true
+	{
+		printf '\n$ [launch by %s] item %s\n' "$caller" "$item"
+		cat "$f.json"
+		sed 's/^/stderr: /' "$f.err"
+		printf 'exit: %s\n' "$(cat "$f.exit")"
+	} | append
+	cat "$f.json"
+	cat "$f.err" >&2
+	exit "$(cat "$f.exit")"
+	;;
+rex)
+	serverpid >/dev/null || die "this run has no Rex server; \`caller\` starts one"
+	code=0
+	out=$(rx "$@" 2>&1) || code=$?
+	{
+		printf '\n$ rex'
+		printf ' %q' "$@"
+		printf '\n%s\nexit: %s\n' "$out" "$code"
+	} | append
+	printf '%s\n' "$out"
+	exit $code
+	;;
+procs)
+	out=
+	for pid in $(marked "${1:-}"); do
+		out+=$(ps -p "$pid" -o pid=,args= | cut -c1-200)$'\n'
 	done
-	tm capture-pane -p -t "=$name:" >&2 || true
-	die "$name did not register within 20s"
+	printf '\n$ procs %s\n%s' "${1:-}" "$out" | append
+	printf %s "$out"
 	;;
 tui)
 	cleanenv local
 	open tui "$RV/local" "${e[@]}" recado tui
 	;;
 type)
-	tm send-keys -t "=${1:?WINDOW}:" -l "${2:?TEXT}"
-	sleep 0.3
-	tm send-keys -t "=$1:" Enter
-	printf '\n$ [type into %s] %s\n' "$1" "$2" | append
+	enter "${1:?WINDOW}" "${2:?TEXT}"
 	;;
 key)
 	w=${1:?WINDOW}
 	shift
-	tm send-keys -t "=$w:" "$@"
+	where "$w"
+	if [ -z "$block" ]; then tm send-keys -t "=$w:" "$@"; else rx send-key -b "$block" "$@"; fi
 	printf '\n$ [keys to %s] %s\n' "$w" "$*" | append
 	;;
 screen)
-	tm capture-pane -p -S -200 -t "=${1:?WINDOW}:" | sed '/^[[:space:]]*$/d' | tee "$evidence/screen-$1${2:+-$2}.txt"
+	capture "${1:?WINDOW}" | sed '/^[[:space:]]*$/d' | tee "$evidence/screen-$1${2:+-$2}.txt"
 	;;
 wait)
 	for _ in $(seq $((${3:-20} * 5))); do
-		if tm capture-pane -p -J -S -200 -t "=${1:?WINDOW}:" | grep -qF -- "${2:?TEXT}"; then exit 0; fi
+		if capture "${1:?WINDOW}" -J | grep -F -- "${2:?TEXT}" >/dev/null; then exit 0; fi
 		sleep 0.2
 	done
-	tm capture-pane -p -t "=$1:" >&2 || true
+	capture "$1" >&2 || true
 	die "\"$2\" did not appear in $1"
 	;;
 stop)
+	where "${1:?WINDOW}"
+	if [ -n "$block" ]; then
+		rx window close "$(rx block inspect "$block" --json | jq -r .block.window_id)"
+		exit
+	fi
 	pid=$(tm display-message -p -t "=${1:?WINDOW}:" '#{pane_pid}' 2>/dev/null || true)
 	tm kill-session -t "=$1:"
 	[ -n "$pid" ] || exit 0
@@ -259,6 +488,19 @@ machine)
 	;;
 down)
 	sock=${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$(basename "$RV")
+	if pid=$(serverpid); then
+		# Keep the last screens, then end every session before the server.
+		for s in $(rx ls -q 2>/dev/null); do
+			rx session inspect "$s" --json 2>/dev/null |
+				jq -r '.windows[] | select(.label | startswith("Window ") | not) | .label + " " + .focused_block_id' |
+				while read -r w b; do
+					rx capture -b "$b" --trim </dev/null >"$evidence/screen-$w-down.txt" 2>/dev/null || true
+				done || true
+			rx kill "$s" >/dev/null 2>&1 || true
+		done
+		kill "$pid" 2>/dev/null || true
+		for _ in $(seq 50); do ps -p "$pid" >/dev/null || break; sleep 0.1; done
+	fi
 	tm kill-server 2>/dev/null || true
 	rm -f -- "$sock"
 	if [ -s "$RV/stub.pid" ]; then
@@ -268,12 +510,24 @@ down)
 	# Relays leave by themselves once no Sender is live; stop any that linger.
 	for _ in $(seq 25); do [ -z "$(owned)" ] && break; sleep 0.2; done
 	for pid in $(owned); do kill "$pid" 2>/dev/null || true; done
+	# Whatever else still carries the run's mark, the server included.
+	for sig in TERM KILL; do
+		for pid in $(marked); do kill -s "$sig" "$pid" 2>/dev/null || true; done
+		for _ in $(seq 25); do [ -z "$(marked)" ] && break; sleep 0.2; done
+	done
+	left=$(marked)
+	[ -z "$left" ] || die "processes of this run are still alive: ${left//$'\n'/ }; $RV is kept, run down again"
 	for side in local remote; do
 		if [ -d "$RV/$side/.local/state/recado" ]; then
 			mkdir -p "$evidence/state-$side"
 			cp -R "$RV/$side/.local/state/recado/." "$evidence/state-$side/" 2>/dev/null || true
 		fi
 	done
+	if [ -d "$repodir/.agents/reports" ]; then
+		mkdir -p "$evidence/reports"
+		cp "$repodir/.agents/reports/"* "$evidence/reports/" 2>/dev/null || true
+	fi
+	if [ -s "$RV/rex.log" ]; then cp "$RV/rex.log" "$evidence/"; fi
 	rm -rf "$RV"
 	echo "evidence kept in $evidence"
 	;;
