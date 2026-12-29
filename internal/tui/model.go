@@ -40,6 +40,10 @@ type LaunchRecord struct {
 // RecordSource reads this Machine's launch records.
 type RecordSource func() ([]LaunchRecord, error)
 
+// HeldSource counts the messages waiting on this Machine for other ones, by
+// their names here.
+type HeldSource func() (map[string]int, error)
+
 // Jump shows the agent at address in the owner's Rex app, as recado focus does.
 type Jump func(address string) error
 
@@ -137,6 +141,7 @@ type loadMsg struct {
 	list     []agents.Agent
 	damaged  []error
 	err      error
+	held     map[string]int // on reads of this Machine
 }
 
 type recordsMsg struct {
@@ -177,6 +182,7 @@ type machineView struct {
 	recordsErr  error
 	err         error     // of the last read
 	readAt      time.Time // of the last good read
+	held        int       // messages held here for this Machine
 }
 
 func (v *machineView) local() bool { return addr.IsLocalMachine(v.name) }
@@ -194,17 +200,22 @@ func (v *machineView) interval() time.Duration {
 
 // heading is the line above the Machine's agents.
 func (v *machineView) heading(now time.Time) string {
-	switch {
-	case v.local():
+	if v.local() {
 		return v.name
-	case v.err != nil && v.loaded:
-		return fmt.Sprintf("%s   unreachable, as of %s ago: %s", v.name, formatAge(now, v.readAt, true), printable(v.err.Error()))
-	case v.err != nil:
-		return fmt.Sprintf("%s   unreachable: %s", v.name, printable(v.err.Error()))
-	case !v.loaded:
-		return v.name + "   connecting"
 	}
-	return v.name
+	name := v.name
+	if v.held > 0 {
+		name = fmt.Sprintf("%s   %d held", name, v.held)
+	}
+	switch {
+	case v.err != nil && v.loaded:
+		return fmt.Sprintf("%s   unreachable, as of %s ago: %s", name, formatAge(now, v.readAt, true), printable(v.err.Error()))
+	case v.err != nil:
+		return fmt.Sprintf("%s   unreachable: %s", name, printable(v.err.Error()))
+	case !v.loaded:
+		return name + "   connecting"
+	}
+	return name
 }
 
 // Model is the Bubble Tea model of the agent view.
@@ -218,6 +229,7 @@ type Model struct {
 	jumpRunning    bool
 	copy           Copy
 	upstream       Upstream
+	held           HeldSource
 	copyGen        uint64
 	notice         string
 
@@ -262,6 +274,13 @@ func (m *Model) currentSelfID() string {
 func (m *Model) WithClipboard(copy Copy, upstream Upstream) *Model {
 	m.copy = copy
 	m.upstream = upstream
+	return m
+}
+
+// WithHeld sets how the view counts held messages. It reads them with each
+// listing of this Machine.
+func (m *Model) WithHeld(read HeldSource) *Model {
+	m.held = read
 	return m
 }
 
@@ -314,9 +333,20 @@ func (m *Model) load(machine int) tea.Cmd {
 	v.refreshing = true
 	source := v.source
 	withGone := m.needsGone(v)
+	var held HeldSource
+	if v.local() {
+		held = m.held
+	}
 	return func() tea.Msg {
 		list, damaged, err := source(withGone)
-		return loadMsg{machine: machine, withGone: withGone, list: list, damaged: damaged, err: err}
+		msg := loadMsg{machine: machine, withGone: withGone, list: list, damaged: damaged, err: err}
+		if held != nil {
+			// Counts that can't be read are left out of the headings.
+			if counts, err := held(); err == nil {
+				msg.held = counts
+			}
+		}
+		return msg
 	}
 }
 
@@ -466,6 +496,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		v := m.machines[msg.machine]
 		v.refreshing = false
 		v.err = msg.err
+		if v.local() {
+			for _, mv := range m.machines[1:] {
+				mv.held = msg.held[mv.name]
+			}
+		}
 		followUp := false
 		if msg.err == nil {
 			if msg.withGone {
