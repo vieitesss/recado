@@ -10,9 +10,9 @@ import (
 
 const (
 	maxLoadPerCore     = 0.75
-	memoryReserveRatio = 0.15
+	MemoryReserveRatio = 0.15
 	kbPerGB            = 1048576
-	subagentBudgetKB   = 3 * kbPerGB
+	SubagentBudgetKB   = 3 * kbPerGB
 	maxTempMilliC      = 75000
 	recentLaunchWindow = 2 * time.Minute
 )
@@ -101,17 +101,17 @@ func decide(now time.Time, hosts []hostMeasurement, records []state.Record, open
 		loadPerCore := (h.load1 + float64(recentLaunches)) / float64(h.cores)
 		loadOK := loadPerCore <= maxLoadPerCore
 
-		var chargeKB int64 = subagentBudgetKB
+		var chargeKB int64 = SubagentBudgetKB
 		for _, block := range openBlocks {
 			rssKB := h.blockRSSKB[block]
-			if rssKB < subagentBudgetKB {
-				chargeKB += subagentBudgetKB - rssKB
+			if rssKB < SubagentBudgetKB {
+				chargeKB += SubagentBudgetKB - rssKB
 			}
 		}
 
 		availKB := h.availBytes / 1024
 		totalKB := h.totalBytes / 1024
-		leftAfterReserveKB := float64(availKB) - memoryReserveRatio*float64(totalKB)
+		leftAfterReserveKB := float64(availKB) - MemoryReserveRatio*float64(totalKB)
 		memoryOK := leftAfterReserveKB >= float64(chargeKB)
 
 		var why []string

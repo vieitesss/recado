@@ -36,9 +36,19 @@ func TestSubagentsGuideDocumentsQuotaDialog(t *testing.T) {
 func TestSubagentsGuideDocumentsPlacementLimits(t *testing.T) {
 	for _, want := range []string{
 		"3 GB per Subagent",
-		"60% of RAM and 2 GB of swap",
-		"OOMPolicy=continue",
+		"macOS\nhas no limits",
+		"1024 tasks",
+		"25% of the Machine's RAM",
+		"Resource temporarily unavailable",
+		"signal 9",
+		"exit status 137",
+		"/tmp",
+		"2 GB of swap",
+		"60% of RAM",
+		"15% reserve",
+		"shared cap only",
 		"systemd-run",
+		"without limits",
 		"TMPDIR",
 		"~/.cache/recado/tmp/<suffix>",
 	} {

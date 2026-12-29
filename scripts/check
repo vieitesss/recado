@@ -3,7 +3,7 @@
 #   scripts/check                   everything (the merge gate)
 #   scripts/check --fast            skip tests (the pre-commit hook)
 #   scripts/check ./internal/ui/... vet, lint and test only these packages
-#   scripts/check --contract        only the contract tests, against the rex on PATH
+#   scripts/check --contract        only the contract tests, against the rex on PATH and systemd
 #   scripts/check --race [packages] only the tests, with the race detector (all packages by default)
 set -eu
 cd "$(dirname "$0")/.."
@@ -47,9 +47,11 @@ if [ "${1:-}" = "--contract" ]; then
 	rex version
 	echo "==> contract tests"
 	packages=$(grep -rl '^func TestContract' --include='*_test.go' cmd internal | xargs -n1 dirname | sort -u | sed 's|^|./|')
+	# The systemd user manager is only reached through the owner's runtime folder.
+	systemd_runtime=${XDG_RUNTIME_DIR:-}
 	throwaway_home
 	# shellcheck disable=SC2086 # one argument per package
-	CONTRACT_TESTS=1 go test -count=1 -run '^TestContract' $packages
+	CONTRACT_TESTS=1 CONTRACT_SYSTEMD_RUNTIME_DIR=$systemd_runtime go test -count=1 -run '^TestContract' $packages
 	exit
 fi
 

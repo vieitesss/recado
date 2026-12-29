@@ -1066,6 +1066,12 @@ if [ "$old" = 1 ]; then expand=0; fi
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --user|--scope|--quiet|--collect|--slice=*|--property=OOMPolicy=continue) shift ;;
+        --property=TasksMax=*|--property=MemoryMax=*)
+            if [ -f "$FIXTURE_DIR/systemd-run-no-limits" ]; then
+                printf '%s\n' "Unknown assignment: ${1#--property=}" >&2
+                exit 1
+            fi
+            shift ;;
         --expand-environment=no)
             if [ "$old" = 1 ]; then
                 printf '%s\n' "systemd-run: unrecognized option '$1'" >&2
@@ -1145,6 +1151,13 @@ const systemctlStub = `#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$FIXTURE_DIR/systemctl.log"
 if [ -f "$FIXTURE_DIR/systemctl-fail" ]; then exit 1; fi
+if [ "${2:-}" = show ]; then
+    if [ -f "$FIXTURE_DIR/slice-show" ]; then
+        cat "$FIXTURE_DIR/slice-show"
+    else
+        printf '%s\n' "MemoryCurrent=[not set]" "ControlGroup="
+    fi
+fi
 exit 0
 `
 

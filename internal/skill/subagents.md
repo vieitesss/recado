@@ -158,10 +158,30 @@ until recado subagent place >/dev/null; do sleep 30; done
 
 Placement budgets 3 GB per Subagent: a new launch needs 3 GB, and each open
 Subagent charges 3 GB minus its measured block RSS, after a 15% memory reserve.
-On a Linux Machine with a working systemd user manager, all Subagents run in
-one shared user slice capped at 60% of RAM and 2 GB of swap
-(`OOMPolicy=continue`); when `systemd-run`, its user manager, or `timeout` is
-absent or fails, or a manager step takes over 5 seconds, the launch still runs
-without the cap and prints one warning on stderr. Each Subagent gets `TMPDIR`
-at `~/.cache/recado/tmp/<suffix>` on its Machine, where `<suffix>` is the 6
-characters ending its name; `recado subagent close` deletes it.
+
+Subagent limits need a Linux Machine with a working systemd user manager; macOS
+has no limits. Each launch applies these limits:
+
+- Each Subagent gets 1024 tasks and a memory limit of 25% of the Machine's RAM,
+  at least 3 GB. systemd counts threads as tasks.
+- At the task limit, starting a process fails with an ordinary error such as
+  `Resource temporarily unavailable`. The Subagent can stop what it started and
+  carry on.
+- At the memory limit, the kernel kills a process of that Subagent, usually the
+  largest. That command ends with signal 9 and exit status 137. The rest of the
+  Subagent keeps running where the kernel's choice allows it, and other
+  Subagents are not touched. Files in a RAM-backed folder such as `/tmp` can
+  count as the Subagent's memory.
+- All Subagents together share 2 GB of swap and a shared memory cap set at each
+  launch. That cap is the lower of 60% of RAM and what the Subagents use plus
+  what the Machine has available, minus the 15% reserve. It is never set below
+  what the Subagents use plus 3 GB. On a small Machine, the shared cap can be
+  lower than a Subagent's own limit.
+- When an older systemd rejects the limits per Subagent, the launch runs with
+  the shared cap only. When `systemd-run`, its user manager, or `timeout` is
+  absent or fails, or a manager step takes over 5 seconds, the launch runs
+  without limits. Either way, it prints one warning on stderr.
+
+Each Subagent gets `TMPDIR` at `~/.cache/recado/tmp/<suffix>` on its Machine,
+where `<suffix>` is the 6 characters ending its name; `recado subagent close`
+deletes it.
