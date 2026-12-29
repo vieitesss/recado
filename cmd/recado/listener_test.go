@@ -37,7 +37,10 @@ func listenerLoopbackAddr(t *testing.T) string {
 	t.Helper()
 	for i := range 2000 {
 		n := int(listenerPortCounter.Add(1)) + os.Getpid()*31 + i*7919
-		port := 20000 + n%30000
+		// Below the ports the system gives outgoing connections: a try to a
+		// listener not up yet could get its port, connect to itself and leave
+		// it in use.
+		port := 20000 + n%12000
 		if port == machine.DefaultPeerPort {
 			continue
 		}
