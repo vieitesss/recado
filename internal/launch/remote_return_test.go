@@ -334,10 +334,12 @@ func TestWaitRemoteCopiesReportAndAsksHost(t *testing.T) {
 			t.Fatalf("wait returned while final copy failed: code=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
 		default:
 		}
+		// The report is finished before the Host returns: the first copy that
+		// succeeds ends wait, so it must find the whole report there.
+		writeRemoteReport(t, rec.RemoteReport, "partial\ncomplete\n")
 		if err := os.Remove(filepath.Join(rf.root, "ssh-fail-pi-ssh")); err != nil {
 			t.Fatalf("remove ssh fail: %v", err)
 		}
-		writeRemoteReport(t, rec.RemoteReport, "partial\ncomplete\n")
 
 		var res runResult
 		select {
