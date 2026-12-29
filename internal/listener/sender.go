@@ -105,7 +105,8 @@ func (s *sender) tick(peers []machine.Peer, queued map[string]string, now time.T
 				continue
 			}
 			st.blocked, st.delay = false, 0
-		} else if !arrived && now.Before(st.due) {
+		} else if !arrived && now.Before(st.due) && st.due.Sub(now) <= s.max {
+			// A longer wait than that means the clock was set back.
 			continue
 		}
 		s.try(p, st, newest)

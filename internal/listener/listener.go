@@ -210,11 +210,13 @@ func (l Listener) withinLimit() bool {
 	}
 	data, err := os.ReadFile(l.lastAgentPath())
 	at, parseErr := time.Parse(time.RFC3339Nano, string(data))
-	if err != nil || parseErr != nil {
+	since := l.clock().Sub(at)
+	// A time in the future, left by a clock set back, is no usable time.
+	if err != nil || parseErr != nil || since < 0 {
 		l.noteAgent() // none seen yet: count from now
 		return true
 	}
-	return l.clock().Sub(at) < l.limit()
+	return since < l.limit()
 }
 
 // Wake is for a session start and for a send that left its message held: the
