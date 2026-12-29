@@ -589,3 +589,31 @@ func finishAs(t *testing.T, s *sender, result deliver.HeldSend, now time.Time) {
 	d := <-s.done
 	s.finish(sendDone{id: d.id, result: result}, now)
 }
+
+func TestSenderDoublesTheDelayUpToTheLongestAndStartsOverOnceSent(t *testing.T) {
+	const first = 100 * time.Millisecond
+	s, p, queued := heldSender(t, first, 10*first)
+	now := time.Now()
+	s.tick(p, queued, now)
+	off := &deliver.PeerResult{Err: errors.New("off")}
+	for i, step := range []struct {
+		sent  int // messages that got through before the try failed
+		times time.Duration
+	}{
+		{0, 1}, {0, 2}, {0, 4}, {0, 8}, {0, 10}, {0, 10},
+		{1, 1}, {0, 2},
+	} {
+		finishAs(t, s, deliver.HeldSend{Sent: step.sent, Failed: off}, now)
+		due := now.Add(step.times * first)
+		s.tick(p, queued, due.Add(-time.Millisecond))
+		if trying(s) {
+			t.Fatalf("try %d came before %d times the first delay", i+1, step.times)
+		}
+		now = due
+		s.tick(p, queued, now)
+		if !trying(s) {
+			t.Fatalf("try %d did not come after %d times the first delay", i+1, step.times)
+		}
+	}
+	fail(t, s, now)
+}
