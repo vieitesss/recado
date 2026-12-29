@@ -133,6 +133,7 @@ func (c childScriptCase) run(t *testing.T, shellPath, name, outName, brief strin
 		"PATH=" + os.Getenv("PATH"),
 		"FIXTURE_DIR=" + c.root,
 		"TEST_OUT=" + out,
+		"SUBAGENT_PLACE_ROOT=" + c.root,
 		"KEEP_ME=kept",
 		"TMPDIR=" + filepath.Join(c.root, "host-tmp"),
 	}
@@ -240,6 +241,109 @@ func TestChildScriptRunsInSharedMemorySlice(t *testing.T) {
 	}
 }
 
+func TestChildScriptLimitsEachSubagent(t *testing.T) {
+	const name = "subagent-build-lim001"
+	tests := []struct {
+		name    string
+		meminfo string // empty: no /proc/meminfo to read
+		want    string
+	}{
+		{"small Machine", "MemTotal:        4194304 kB\n", "3145728K"},
+		{"medium Machine", "MemTotal:       28311552 kB\nMemFree:         1048576 kB\n", "7077888K"},
+		{"large Machine", "MemFree:         1048576 kB\nMemTotal:       67108864 kB\n", "16777216K"},
+		{"no meminfo", "", "3145728K"},
+		{"no MemTotal", "MemFree:        67108864 kB\n", "3145728K"},
+		{"MemTotal is not a number", "MemTotal:       unknown kB\n", "3145728K"},
+	}
+	for _, sh := range childScriptShells(t) {
+		t.Run(sh.name, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					c := newChildScriptCase(t, systemdRunStub, systemctlStub)
+					if tc.meminfo != "" {
+						if err := os.Mkdir(filepath.Join(c.root, "proc"), 0o755); err != nil {
+							t.Fatalf("mkdir proc: %v", err)
+						}
+						writeAttachment(t, c.root, "proc/meminfo", tc.meminfo)
+					}
+					stderr, _, _, _, _ := c.run(t, sh.path, name, "out", "brief\n")
+					if stderr != "" {
+						t.Fatalf("unexpected stderr:\n%s", stderr)
+					}
+					scopes := scopeCalls(t, c)
+					if len(scopes) != 2 || !strings.Contains(scopes[0], "-- /bin/sh -c true") || !strings.Contains(scopes[1], c.agent) {
+						t.Fatalf("want one probe then the Subagent, got:\n%s", strings.Join(scopes, "\n"))
+					}
+					for _, line := range scopes {
+						for _, want := range []string{"--property=TasksMax=1024 ", "--property=MemoryMax=" + tc.want + " ", "--property=OOMPolicy=continue "} {
+							if !strings.Contains(line, want) {
+								t.Fatalf("scope line missing %q: %s", want, line)
+							}
+						}
+						if strings.Contains(line, "MemorySwapMax") {
+							t.Fatalf("scope limits swap: %s", line)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// scopeCalls returns the systemd-run calls that asked for a scope.
+func scopeCalls(t *testing.T, c childScriptCase) []string {
+	t.Helper()
+	var scopes []string
+	for _, line := range nonEmptyLines(readFileString(t, filepath.Join(c.root, "systemd-run.log"))) {
+		if strings.Contains(line, "--scope") {
+			scopes = append(scopes, line)
+		}
+	}
+	return scopes
+}
+
+func TestChildScriptKeepsSharedCapWhenLimitsAreRejected(t *testing.T) {
+	const (
+		name  = "subagent-build-rej001"
+		brief = "line one: ${HOME} $HOME $$ `id`\nline two"
+	)
+	tests := []struct {
+		name  string
+		flags []string
+	}{
+		{"expanding systemd-run", nil},
+		{"systemd without expand option", []string{"systemd-run-no-expand-option"}},
+	}
+	for _, sh := range childScriptShells(t) {
+		t.Run(sh.name, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					c := newChildScriptCase(t, systemdRunStub, systemctlStub)
+					for _, flag := range append(tc.flags, "systemd-run-no-limits") {
+						writeAttachment(t, c.root, flag, "")
+					}
+					stderr, prompt, keep, addr, _ := c.run(t, sh.path, name, "out", brief)
+					if prompt != brief || keep != "kept" || addr != name {
+						t.Fatalf("prompt=%q keep=%q addr=%q", prompt, keep, addr)
+					}
+					lines := nonEmptyLines(stderr)
+					if len(lines) != 1 || !strings.Contains(lines[0], "warning") || !strings.Contains(lines[0], "limits per Subagent are missing") {
+						t.Fatalf("want one warning that the limits are missing, got:\n%s", stderr)
+					}
+					scopes := scopeCalls(t, c)
+					last := scopes[len(scopes)-1]
+					if !strings.Contains(last, c.agent) || !strings.Contains(last, "--slice=recado-subagents.slice") || !strings.Contains(last, "--property=OOMPolicy=continue") {
+						t.Fatalf("Subagent did not start under the shared cap: %s", last)
+					}
+					if strings.Contains(last, "TasksMax") || strings.Contains(last, "MemoryMax") {
+						t.Fatalf("Subagent started with rejected limits: %s", last)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestChildScriptPreservesBrief(t *testing.T) {
 	const (
 		name  = "subagent-build-br0001"
@@ -308,7 +412,7 @@ for arg in "$@"; do
 done
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --user|--scope|--quiet|--collect|--slice=*|--property=OOMPolicy=continue|--expand-environment=no) shift ;;
+        --user|--scope|--quiet|--collect|--slice=*|--property=OOMPolicy=continue|--property=TasksMax=*|--property=MemoryMax=*|--expand-environment=no) shift ;;
         --help) printf '%s\n' "--expand-environment=BOOL"; exit 0 ;;
         --) shift; break ;;
         *) printf '%s\n' "systemd-run: unrecognized option '$1'" >&2; exit 1 ;;
@@ -391,8 +495,8 @@ exec "$@"
 					start := time.Now()
 					stderr, prompt, keep, addr, _ := c.run(t, sh.path, name, "out", "brief\n")
 					elapsed := time.Since(start)
-					if elapsed >= 12*time.Second {
-						t.Fatalf("childScript took %s with a manager that never answers, want under 12s", elapsed)
+					if elapsed >= 17*time.Second {
+						t.Fatalf("childScript took %s with a manager that never answers, want under 17s", elapsed)
 					}
 					if prompt != "brief" || keep != "kept" || addr != name {
 						t.Fatalf("fallback agent did not run as today: prompt=%q keep=%q addr=%q", prompt, keep, addr)

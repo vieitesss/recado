@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -50,29 +51,53 @@ const (
 	subagentSlice = "recado-subagents.slice"
 	// subagentScopeArgs are spliced into the script so zsh never splits a variable.
 	subagentScopeArgs = "--user --scope --quiet --collect --slice=" + subagentSlice + " --property=OOMPolicy=continue"
+	// subagentTasksMax stops a runaway: systemd counts threads as tasks, and the highest measured peak was 184.
+	subagentTasksMax = 1024
+	// subagentRAMDivisor lets a Subagent use 25% of the Machine's RAM, so big builds grow with the Machine.
+	subagentRAMDivisor = 4
+	// subagentMemoryMinKB is the budget Placement charges for a Subagent, so no limit is below it.
+	subagentMemoryMinKB = placement.SubagentBudgetKB
 )
 
-// memoryCapScript runs the Subagent in the shared capped slice, probing before exec because there is no way back.
+// memoryCapScript runs the Subagent in its own limited scope inside the shared capped slice, probing before exec because there is no way back.
 var memoryCapScript = `
 subagent_timeout=5
+# The Machine may be remote, so the memory limit is worked out here.
+subagent_memory_kb=` + strconv.Itoa(subagentMemoryMinKB) + `
+if [ -r "${SUBAGENT_PLACE_ROOT:-}/proc/meminfo" ]; then
+	while read -r subagent_key subagent_value subagent_unit; do
+		[ "$subagent_key" = MemTotal: ] || continue
+		case $subagent_value in
+		"" | *[!0-9]*) ;;
+		*)
+			if [ "$((subagent_value / ` + strconv.Itoa(subagentRAMDivisor) + `))" -gt "$subagent_memory_kb" ]; then
+				subagent_memory_kb=$((subagent_value / ` + strconv.Itoa(subagentRAMDivisor) + `))
+			fi
+			;;
+		esac
+	done <"${SUBAGENT_PLACE_ROOT:-}/proc/meminfo"
+fi
 # Probe before exec: after exec there is no way back to an uncapped start.
 if command -v systemd-run >/dev/null 2>&1 &&
 	command -v systemctl >/dev/null 2>&1 &&
 	command -v timeout >/dev/null 2>&1 &&
 	timeout "$subagent_timeout" systemctl --user set-property --runtime ` + subagentSlice + ` MemoryMax=60% MemorySwapMax=2G >/dev/null 2>&1; then
 	# Older systemd-run lacks --expand-environment=no and rejects it, so ask before passing it.
+	subagent_expand=
 	case "$(timeout "$subagent_timeout" systemd-run --help 2>/dev/null)" in
-	*--expand-environment*)
-		if timeout "$subagent_timeout" systemd-run ` + subagentScopeArgs + ` --expand-environment=no -- /bin/sh -c true >/dev/null 2>&1; then
-			exec systemd-run ` + subagentScopeArgs + ` --expand-environment=no -- "$@" "$prompt"
-		fi
-		;;
-	*)
-		if timeout "$subagent_timeout" systemd-run ` + subagentScopeArgs + ` -- /bin/sh -c true >/dev/null 2>&1; then
-			exec systemd-run ` + subagentScopeArgs + ` -- "$@" "$prompt"
-		fi
-		;;
+	*--expand-environment*) subagent_expand=--expand-environment=no ;;
 	esac
+	# Each of these holds one option or nothing, so no shell needs to split them.
+	subagent_tasks=--property=TasksMax=` + strconv.Itoa(subagentTasksMax) + `
+	subagent_memory=--property=MemoryMax=${subagent_memory_kb}K
+	# First with the limits per Subagent, then with the shared cap only.
+	for subagent_warning in "" "[subagent] warning: the limits per Subagent are missing: systemd could not start a scope with them, so only the shared memory cap applies"; do
+		if timeout "$subagent_timeout" systemd-run ` + subagentScopeArgs + ` $subagent_tasks $subagent_memory $subagent_expand -- /bin/sh -c true >/dev/null 2>&1; then
+			[ -z "$subagent_warning" ] || printf "%s\n" "$subagent_warning" >&2
+			exec systemd-run ` + subagentScopeArgs + ` $subagent_tasks $subagent_memory $subagent_expand -- "$@" "$prompt"
+		fi
+		subagent_tasks= subagent_memory=
+	done
 fi
 printf "%s\n" "[subagent] warning: systemd-run or its user manager is unavailable; running without the Subagent memory cap" >&2
 exec "$@" "$prompt"
