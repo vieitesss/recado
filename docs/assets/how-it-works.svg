@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 430" width="920" height="430" role="img" aria-label="How recado works: harnesses with shims, local mailboxes and outboxes on disk with no daemon, and cross-machine delivery via Relay or direct mutual-TLS Peer">
+  <defs>
+    <radialGradient id="dotGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffcf33" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#ffcf33" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="claudeGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#e9a086" />
+      <stop offset="100%" stop-color="#c46242" />
+    </linearGradient>
+    <linearGradient id="codexGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#c4baff" />
+      <stop offset="100%" stop-color="#424af2" />
+    </linearGradient>
+    <linearGradient id="opencodeGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#faf7f5" />
+      <stop offset="100%" stop-color="#cac4c4" />
+    </linearGradient>
+    <linearGradient id="piGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fafafc" />
+      <stop offset="100%" stop-color="#c6c6ce" />
+    </linearGradient>
+    <linearGradient id="agyGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4f8bff" />
+      <stop offset="35%" stop-color="#8c7aff" />
+      <stop offset="70%" stop-color="#ff6458" />
+      <stop offset="100%" stop-color="#ffb23e" />
+    </linearGradient>
+    <marker id="arrowYellow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#ffcf33" />
+    </marker>
+    <marker id="arrowDim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#8a8894" />
+    </marker>
+  </defs>
+
+  <style>
+    .mono { font-family: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif; }
+  </style>
+
+  <!-- Outer dark canvas -->
+  <rect x="0" y="0" width="920" height="430" rx="16" fill="#0d0d10" />
+  <rect x="1" y="1" width="918" height="428" rx="15" fill="none" stroke="#262630" stroke-width="1.5" />
+
+  <!-- ==================== LEFT: LOCAL MACHINE ==================== -->
+  <rect x="24" y="24" width="388" height="344" rx="12" fill="#131317" stroke="#3e3e49" stroke-width="1.5" />
+  <rect x="40" y="14" width="156" height="20" rx="4" fill="#0d0d10" />
+  <text x="48" y="28" fill="#e9e6df" class="mono" font-size="12" font-weight="600">your laptop · local</text>
+
+  <!-- Pane 1: Claude Code -->
+  <rect x="42" y="48" width="166" height="118" rx="8" fill="#0d0d10" stroke="#3e3e49" stroke-width="1.2" />
+  <text x="52" y="65" fill="#8a8894" class="mono" font-size="10.5">claude ~/shop</text>
+  <!-- Claude icon -->
+  <g transform="translate(52, 78) scale(1.38)">
+    <path fill="url(#claudeGrad)" fill-rule="evenodd" clip-rule="evenodd" d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z" />
+  </g>
+  <circle cx="90" cy="84" r="9" fill="url(#dotGlow)" />
+  <rect x="86" y="80" width="8" height="8" rx="2" fill="#ffcf33" />
+  <text x="102" y="96" fill="#e9e6df" class="mono" font-size="11.5" font-weight="600">Claude Code</text>
+  <text x="102" y="112" fill="#8a8894" class="mono" font-size="10">shim: hooks</text>
+  <rect x="52" y="130" width="146" height="24" rx="5" fill="#18181f" stroke="#2d2d37" stroke-width="1" />
+  <text x="60" y="146" fill="#ffcf33" class="mono" font-size="10">$ recado ask codex …</text>
+
+  <!-- Pane 2: Codex -->
+  <rect x="228" y="48" width="166" height="118" rx="8" fill="#0d0d10" stroke="#3e3e49" stroke-width="1.2" />
+  <text x="238" y="65" fill="#8a8894" class="mono" font-size="10.5">codex ~/shop</text>
+  <!-- Codex icon -->
+  <g transform="translate(242, 77) scale(1.42)">
+    <path fill="url(#codexGrad)" fill-rule="evenodd" clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z" />
+  </g>
+  <circle cx="280" cy="84" r="9" fill="url(#dotGlow)" />
+  <rect x="276" y="80" width="8" height="8" rx="2" fill="#ffcf33" />
+  <text x="292" y="96" fill="#e9e6df" class="mono" font-size="12" font-weight="600">Codex</text>
+  <text x="292" y="112" fill="#8a8894" class="mono" font-size="10">shim: hooks</text>
+  <rect x="238" y="130" width="146" height="24" rx="5" fill="#18181f" stroke="#2d2d37" stroke-width="1" />
+  <text x="246" y="146" fill="#e9e6df" class="mono" font-size="10">woken as next turn</text>
+
+  <!-- Connectors: Panes <-> Local Disk Store -->
+  <line x1="125" y1="166" x2="125" y2="210" stroke="#ffcf33" stroke-width="1.8" marker-end="url(#arrowYellow)" />
+  <line x1="311" y1="210" x2="311" y2="168" stroke="#ffcf33" stroke-width="1.8" marker-end="url(#arrowYellow)" />
+  <text x="134" y="193" fill="#ffcf33" class="mono" font-size="9.5">stores</text>
+  <text x="240" y="193" fill="#ffcf33" class="mono" font-size="9.5">delivers turn</text>
+
+  <!-- Local Disk Box: Mailboxes & Outbox -->
+  <rect x="42" y="214" width="352" height="92" rx="8" fill="#18181f" stroke="#ffcf33" stroke-opacity="0.65" stroke-width="1.4" />
+  <rect x="54" y="226" width="10" height="10" rx="2.5" fill="#ffcf33" />
+  <text x="72" y="236" fill="#ffffff" class="mono" font-size="12.5" font-weight="600">Mailboxes &amp; Outbox on disk</text>
+  <text x="54" y="256" fill="#8a8894" class="mono" font-size="10.5">~/.local/state/recado · plain files · no daemon</text>
+  <rect x="54" y="268" width="156" height="26" rx="5" fill="#0d0d10" stroke="#3e3e49" stroke-width="1" />
+  <text x="64" y="285" fill="#e9e6df" class="mono" font-size="10">Mailbox: stored → read</text>
+  <rect x="220" y="268" width="162" height="26" rx="5" fill="#0d0d10" stroke="#3e3e49" stroke-width="1" />
+  <text x="230" y="285" fill="#ffcf33" class="mono" font-size="10">Outbox: held if off</text>
+
+  <!-- Other harnesses footer strip -->
+  <g transform="translate(46, 326)">
+    <g transform="translate(0, 0) scale(0.75)">
+      <path fill="url(#piGrad)" fill-rule="evenodd" clip-rule="evenodd" d="M1 1h16.5v11H12v5.5H6.5V23H1V1zm5.5 5.5V12H12V6.5H6.5z" />
+      <path fill="url(#piGrad)" d="M17.5 12H23v11h-5.5V12z" />
+    </g>
+    <g transform="translate(26, 0) scale(0.75)">
+      <path fill="url(#agyGrad)" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" />
+    </g>
+    <g transform="translate(52, 0) scale(0.75)">
+      <path fill="url(#opencodeGrad)" d="M16 6H8v12h8V6zm4 16H4V2h16v20z" />
+    </g>
+    <text x="80" y="13" fill="#8a8894" class="mono" font-size="10.5">also Pi, Antigravity, OpenCode + any CLI</text>
+  </g>
+
+  <!-- ==================== CENTER: CROSS-MACHINE TRANSPORT ==================== -->
+  <line x1="422" y1="260" x2="614" y2="260" stroke="#ffcf33" stroke-width="2.2" marker-start="url(#arrowYellow)" marker-end="url(#arrowYellow)" />
+  <circle cx="412" cy="260" r="3.5" fill="#ffcf33" />
+  <circle cx="624" cy="260" r="3.5" fill="#ffcf33" />
+
+  <!-- Route card 1: Relay -->
+  <rect x="430" y="114" width="176" height="62" rx="8" fill="#131317" stroke="#3e3e49" stroke-width="1.2" />
+  <text x="442" y="134" fill="#ffcf33" class="mono" font-size="11.5" font-weight="600">Relay (default)</text>
+  <text x="442" y="151" fill="#e9e6df" class="mono" font-size="10">SSH · Docker · Podman</text>
+  <text x="442" y="166" fill="#8a8894" class="mono" font-size="9.5">pulls replies while live</text>
+
+  <!-- Route card 2: Peer -->
+  <rect x="430" y="186" width="176" height="58" rx="8" fill="#131317" stroke="#3e3e49" stroke-width="1.2" />
+  <text x="442" y="206" fill="#e9e6df" class="mono" font-size="11.5" font-weight="600">Peer (optional)</text>
+  <text x="442" y="222" fill="#8a8894" class="mono" font-size="10">direct mutual TLS 1.3</text>
+  <text x="442" y="236" fill="#8a8894" class="mono" font-size="9.5">pinned keys, both ways</text>
+
+  <text x="518" y="284" text-anchor="middle" fill="#ffcf33" class="mono" font-size="10.5">machine off?</text>
+  <text x="518" y="299" text-anchor="middle" fill="#8a8894" class="mono" font-size="10">messages wait in Outbox</text>
+
+  <!-- ==================== RIGHT: REMOTE MACHINE ==================== -->
+  <rect x="624" y="24" width="272" height="344" rx="12" fill="#131317" stroke="#3e3e49" stroke-width="1.5" />
+  <rect x="640" y="14" width="166" height="20" rx="4" fill="#0d0d10" />
+  <text x="648" y="28" fill="#e9e6df" class="mono" font-size="12" font-weight="600">remote machine · rpi</text>
+
+  <!-- Remote Pane: OpenCode -->
+  <rect x="644" y="48" width="232" height="118" rx="8" fill="#0d0d10" stroke="#3e3e49" stroke-width="1.2" />
+  <text x="654" y="65" fill="#8a8894" class="mono" font-size="10.5">opencode ~/shop</text>
+  <!-- OpenCode icon -->
+  <g transform="translate(662, 79) scale(1.45)">
+    <path fill="url(#opencodeGrad)" d="M16 6H8v12h8V6zm4 16H4V2h16v20z" />
+  </g>
+  <circle cx="702" cy="84" r="9" fill="url(#dotGlow)" />
+  <rect x="698" y="80" width="8" height="8" rx="2" fill="#ffcf33" />
+  <text x="718" y="96" fill="#e9e6df" class="mono" font-size="12.5" font-weight="600">OpenCode</text>
+  <text x="718" y="112" fill="#8a8894" class="mono" font-size="10">shim: plugin</text>
+  <rect x="654" y="130" width="212" height="24" rx="5" fill="#18181f" stroke="#2d2d37" stroke-width="1" />
+  <text x="664" y="146" fill="#ffcf33" class="mono" font-size="10">$ recado reply 7k2q "shipped"</text>
+
+  <!-- Connector: Remote Disk <-> Remote Pane -->
+  <line x1="760" y1="210" x2="760" y2="168" stroke="#ffcf33" stroke-width="1.8" marker-start="url(#arrowYellow)" marker-end="url(#arrowYellow)" />
+  <text x="770" y="193" fill="#ffcf33" class="mono" font-size="9.5">turns &amp; replies</text>
+
+  <!-- Remote Disk Box -->
+  <rect x="644" y="214" width="232" height="92" rx="8" fill="#18181f" stroke="#ffcf33" stroke-opacity="0.65" stroke-width="1.4" />
+  <rect x="656" y="226" width="10" height="10" rx="2.5" fill="#ffcf33" />
+  <text x="674" y="236" fill="#ffffff" class="mono" font-size="12.5" font-weight="600">Mailbox &amp; Outbox</text>
+  <text x="656" y="256" fill="#8a8894" class="mono" font-size="10.5">same recado binary · no daemon</text>
+  <rect x="656" y="268" width="208" height="26" rx="5" fill="#0d0d10" stroke="#3e3e49" stroke-width="1" />
+  <text x="666" y="285" fill="#e9e6df" class="mono" font-size="10">replies route back via Outbox</text>
+
+  <!-- Remote status footer -->
+  <circle cx="656" cy="336" r="8" fill="url(#dotGlow)" />
+  <circle cx="656" cy="336" r="4" fill="#ffcf33" />
+  <text x="668" y="340" fill="#e9e6df" class="mono" font-size="11">on</text>
+  <text x="702" y="340" fill="#8a8894" class="mono" font-size="10.5">works behind NAT &amp; containers</text>
+
+  <!-- ==================== BOTTOM TERMINAL PROMPT BAR ==================== -->
+  <text x="28" y="405" fill="#ffcf33" class="mono" font-size="15" font-weight="700">&gt;</text>
+  <text x="48" y="405" fill="#e9e6df" class="mono" font-size="13">no daemon · no terminal typing · replies find their way back</text>
+  <rect x="454" y="392" width="8" height="15" rx="1" fill="#ffcf33" />
+</svg>

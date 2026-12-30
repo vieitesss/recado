@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 120" width="420" height="120" role="img" aria-label="recado">
+  <defs>
+    <radialGradient id="yellowGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffcf33" stop-opacity="0.52" />
+      <stop offset="55%" stop-color="#ffcf33" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#ffcf33" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="yellowNote" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffe169" />
+      <stop offset="55%" stop-color="#ffcf33" />
+      <stop offset="100%" stop-color="#e5ae10" />
+    </linearGradient>
+    <linearGradient id="foldShade" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#c9930c" />
+      <stop offset="100%" stop-color="#a87a0a" />
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#17171d" />
+      <stop offset="100%" stop-color="#0d0d10" />
+    </linearGradient>
+    <linearGradient id="railLeft" gradientUnits="userSpaceOnUse" x1="12" y1="60" x2="66" y2="60">
+      <stop offset="0%" stop-color="#ffcf33" stop-opacity="0" />
+      <stop offset="100%" stop-color="#ffcf33" stop-opacity="0.95" />
+    </linearGradient>
+    <linearGradient id="railRight" gradientUnits="userSpaceOnUse" x1="354" y1="60" x2="408" y2="60">
+      <stop offset="0%" stop-color="#ffcf33" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#ffcf33" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Yellow connector rails matching the video's pane links -->
+  <rect x="12" y="58.75" width="54" height="2.5" rx="1.25" fill="url(#railLeft)" />
+  <rect x="354" y="58.75" width="54" height="2.5" rx="1.25" fill="url(#railRight)" />
+  <circle cx="66" cy="60" r="3.5" fill="#ffcf33" />
+  <circle cx="354" cy="60" r="3.5" fill="#ffcf33" />
+
+  <!-- Dark terminal badge -->
+  <rect x="66" y="14" width="288" height="92" rx="16" fill="url(#cardBg)" stroke="#3e3e49" stroke-width="1.5" />
+
+  <!-- Glowing yellow recado note-icon (46x46; shrinks cleanly to the iconic yellow square) -->
+  <circle cx="141" cy="60" r="38" fill="url(#yellowGlow)" />
+  <g transform="translate(118, 37)">
+    <!-- Rounded square note body with folded top-right corner -->
+    <path d="M 9 0 H 33 L 46 13 V 37 A 9 9 0 0 1 37 46 H 9 A 9 9 0 0 1 0 37 V 9 A 9 9 0 0 1 9 0 Z" fill="url(#yellowNote)" />
+    <!-- Subtle inner highlight -->
+    <path d="M 9 0.9 H 32.6 L 45.1 13.4 V 37 A 8.1 8.1 0 0 1 37 45.1 H 9 A 8.1 8.1 0 0 1 0.9 37 V 9 A 8.1 8.1 0 0 1 9 0.9 Z" fill="none" stroke="#fff3b8" stroke-opacity="0.45" stroke-width="1.2" />
+    <!-- Folded dog-ear flap -->
+    <path d="M 33 0 V 9 A 4 4 0 0 0 37 13 H 46 Z" fill="url(#foldShade)" />
+    <path d="M 33 0 L 46 13" stroke="#131317" stroke-opacity="0.28" stroke-width="1" />
+
+    <!-- Top message: outgoing terminal prompt > and line -->
+    <path d="M 9.5 14 L 15 18.5 L 9.5 23" fill="none" stroke="#131317" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    <line x1="20" y1="18.5" x2="31" y2="18.5" stroke="#131317" stroke-width="3" stroke-linecap="round" />
+
+    <!-- Bottom message: incoming reply line and terminal prompt < -->
+    <line x1="15" y1="30.5" x2="26" y2="30.5" stroke="#131317" stroke-width="3" stroke-linecap="round" />
+    <path d="M 36.5 26 L 31 30.5 L 36.5 35" fill="none" stroke="#131317" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <!-- Monospace wordmark -->
+  <text x="182" y="74" fill="#ffffff" font-family="'IBM Plex Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="42" font-weight="700" letter-spacing="-0.5">recado</text>
+</svg>
