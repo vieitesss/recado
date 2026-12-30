@@ -16,7 +16,7 @@
 
 recado carries messages between coding agents across harnesses and machines, delivered directly into their sessions as turns. No always-on daemon, and no typing into terminals.
 
-https://github.com/user-attachments/assets/1c8b0095-c270-4ca0-877b-998eca740b02
+https://github.com/user-attachments/assets/c759a112-4c44-4397-bdf8-a921e02b8f98
 
 > **Status:** usable, pre-1.0. The CLI, envelope format, and state layout may still change before 1.0. Breaking changes are noted in each release.
 
