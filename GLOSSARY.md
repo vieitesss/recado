@@ -107,6 +107,11 @@ A **Relay** reading an Upstream's **Outbox** again from an earlier position.
 Messages already dealt with are skipped.
 _Avoid_: resend, retry
 
+**Multiplexer**:
+The program that keeps an agent's terminal open and lets its owner return to it,
+such as Rex, Herdr or tmux. An agent can run without one.
+_Avoid_: terminal (that is the app on screen), host, backend
+
 **Rex session**:
 The session of the Rex terminal multiplexer an agent runs in, shown by its
 label.
